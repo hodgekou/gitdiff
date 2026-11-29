@@ -327,8 +327,12 @@ install_macos() {
   mkdir "$mount_point"
   # Output is kept out of the way (newer macOS prints a deprecation notice for hdiutil)
   # and shown only when attaching fails. The image was already checked, so -noverify.
-  if ! hdiutil attach "$dmg" -nobrowse -readonly -noautoopen -noverify -mountpoint "$mount_point" -quiet \
-    </dev/null >"$tmp_dir/hdiutil.log" 2>&1; then
+  # The image carries the license as a click-through agreement (MIT). hdiutil declines it
+  # under -quiet or with no answer on stdin and cancels the attach, so no -quiet and answer
+  # "Y" from a file (a pipe from `yes` would end with SIGPIPE and fail under pipefail).
+  printf 'Y\n' >"$tmp_dir/agree"
+  if ! hdiutil attach "$dmg" -nobrowse -readonly -noautoopen -noverify -mountpoint "$mount_point" \
+    <"$tmp_dir/agree" >"$tmp_dir/hdiutil.log" 2>&1; then
     sed 's/^/    /' "$tmp_dir/hdiutil.log" >&2
     die "Could not open the disk image. (If macOS says \"Resource busy\", unlock the screen and try again.)"
   fi
