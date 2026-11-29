@@ -1,6 +1,6 @@
 // Context-menu builders for sidebar items.
 import {
-  ArrowDownToLine, ArrowUpFromLine, Check, Copy, Eye, EyeOff, GitBranchPlus, GitMerge, Pencil, CloudDownload, Trash2, Link,
+  ArrowDownToLine, ArrowUpFromLine, Check, Copy, Eye, EyeOff, GitBranchPlus, GitMerge, Pencil, CloudDownload, Plus, Trash2, Link,
 } from "lucide-react";
 import { git, type RefInfo, type StashInfo } from "../../api/git";
 import { useRepos } from "../../store/repo";
@@ -91,6 +91,8 @@ export function remoteMenu(root: string, ref: RefInfo, hidden: boolean): MenuIte
 }
 
 export function remoteNodeMenu(root: string, remote: string, fulls: string[], allHidden: boolean): MenuItem[] {
+  // Leftover refs/remotes/<name>/* of a remote that is no longer configured can't be edited or removed.
+  const configured = useRepos.getState().repos[root]?.state?.remotes.includes(remote) ?? false;
   return [
     {
       label: m.t("fetchRemote", { remote }),
@@ -109,7 +111,16 @@ export function remoteNodeMenu(root: string, remote: string, fulls: string[], al
       onClick: () => setRefsHidden(root, fulls, !allHidden),
     },
     { label: m.t("copyName"), icon: <Copy size={16} />, onClick: () => void ops.copy(remote, m.t("whatRemoteName")) },
+    "sep",
+    { label: m.t("editRemote"), icon: <Pencil size={16} />, disabled: !configured, onClick: () => void ops.editRemote(root, remote) },
+    { label: m.t("addRemote"), icon: <Plus size={16} />, onClick: () => void ops.addRemote(root) },
+    { label: m.t("removeRemote"), icon: <Trash2 size={16} />, danger: true, disabled: !configured, onClick: () => void ops.removeRemote(root, remote) },
   ];
+}
+
+/** Context menu of the REMOTE section header. */
+export function remoteSectionMenu(root: string): MenuItem[] {
+  return [{ label: m.t("addRemote"), icon: <Plus size={16} />, onClick: () => void ops.addRemote(root) }];
 }
 
 export function stashMenu(root: string, s: StashInfo): MenuItem[] {

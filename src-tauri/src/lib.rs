@@ -81,6 +81,7 @@ pub fn run() {
             commands::init_repo,
             commands::clone_repo,
             commands::repo_state,
+            commands::remote_urls,
             commands::log,
             commands::commit_detail,
             commands::status,

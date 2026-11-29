@@ -32,6 +32,7 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
             arg(a, "name")?,
         ))),
         "repo_state" => val(block_on(c::repo_state(arg(a, "repo")?))),
+        "remote_urls" => val(block_on(c::remote_urls(arg(a, "repo")?, arg(a, "name")?))),
         "log" => block_on(c::log_json(
             arg(a, "repo")?,
             arg(a, "tips")?,

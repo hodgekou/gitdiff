@@ -716,6 +716,112 @@ export async function deleteTag(root: string, ref: RefInfo) {
   });
 }
 
+// ---------------------------------------------------------------- remotes
+/** Same rules as the backend (`validate::remote`), so mistakes show up in the dialog. */
+function remoteNameError(name: string, taken: string[]): string | null {
+  const bad =
+    !name || name.length > 256 || /^[-/]|[/.]$|\.lock$|\.\.|\/\/|@\{|[\s:~^?*[\\\x00-\x1f\x7f]/.test(name) ||
+    name === "@" || name.split("/").some((c) => c.startsWith("."));
+  if (bad) return m.t("remoteNameInvalid");
+  return taken.includes(name) ? m.t("remoteExists", { name }) : null;
+}
+/** Same rules as the backend (`validate::clone_url`). */
+function remoteUrlError(url: string): string | null {
+  if (!url) return m.t("remoteUrlRequired");
+  const ok =
+    url.length <= 2048 && !url.startsWith("-") && !url.includes("::") && !/[\s\x00-\x1f\x7f]/.test(url) &&
+    (/^(https?|ssh|git|file):\/\/./i.test(url) || /^[^-@/:][^@/:]*@[^-@/:][^@/:]*:./.test(url));
+  return ok ? null : m.t("remoteUrlInvalid");
+}
+
+export async function addRemote(root: string) {
+  const taken = st(root)?.remotes ?? [];
+  const r = await openDialog({
+    title: m.t("addRemote"),
+    fields: [
+      { key: "name", label: m.t("remoteName"), initial: taken.includes("origin") ? "" : "origin", placeholder: "origin" },
+      { key: "url", label: m.t("remoteUrl"), placeholder: "https://… / git@host:owner/repo.git" },
+    ],
+    checks: [{ key: "fetch", label: m.t("fetchAfterAdd"), initial: true }],
+    okText: common.t("add"),
+    validate: (v) => remoteNameError(v.name.trim(), taken) ?? remoteUrlError(v.url.trim()),
+  });
+  if (!r) return false;
+  const name = r.values.name.trim();
+  const url = r.values.url.trim();
+  // config only: no refs move, the undo history stays valid
+  const ok = await run(root, m.t("addRemote"), () => act(root, { type: "addRemote", name, url }), {
+    success: m.t("remoteAdded", { name }),
+    barrier: false,
+  });
+  if (!ok) return false;
+  void repos().refreshBinding(root);
+  if (r.checks.fetch) {
+    await run(root, m.t("fetchNamed", { remote: name }), () => act(root, { type: "fetch", remote: name, prune: true }), {
+      success: m.t("fetchedNamed", { remote: name }),
+      network: true,
+    });
+  }
+  return true;
+}
+
+export async function editRemote(root: string, name: string) {
+  let cur;
+  try {
+    cur = await git.remoteUrls(root, name);
+  } catch (e) {
+    toast.error(m.t("opFailed", { label: m.t("editRemote"), error: errMsg(e) }));
+    return false;
+  }
+  const taken = (st(root)?.remotes ?? []).filter((x) => x !== name);
+  const r = await openDialog({
+    title: m.t("editRemoteTitle", { name }),
+    fields: [
+      { key: "name", label: m.t("remoteName"), initial: name },
+      { key: "url", label: m.t("remoteUrl"), initial: cur.url },
+      { key: "pushUrl", label: m.t("remotePushUrl"), initial: cur.pushUrl ?? "", placeholder: m.t("remotePushUrlHint") },
+    ],
+    okText: common.t("save"),
+    // An untouched URL is never re-validated: existing remotes may use forms the dialog would not accept.
+    validate: (v) =>
+      remoteNameError(v.name.trim(), taken) ??
+      (v.url.trim() === cur.url ? null : remoteUrlError(v.url.trim())) ??
+      (!v.pushUrl.trim() || v.pushUrl.trim() === cur.pushUrl ? null : remoteUrlError(v.pushUrl.trim())),
+  });
+  if (!r) return false;
+  const newName = r.values.name.trim();
+  const url = r.values.url.trim();
+  const pushUrl = r.values.pushUrl.trim();
+  const renamed = newName !== name;
+  const urlChanged = url !== cur.url;
+  const pushChanged = pushUrl !== (cur.pushUrl ?? "");
+  if (!renamed && !urlChanged && !pushChanged) return false;
+  const ok = await run(
+    root,
+    m.t("editRemote"),
+    () => act(root, { type: "editRemote", name, newName, url: urlChanged ? url : null, pushUrl: pushChanged ? pushUrl : null }),
+    // A rename moves refs/remotes/<name>/* and branch upstreams; URL changes are config only.
+    { success: m.t("remoteSaved", { name: newName }), barrier: renamed },
+  );
+  if (ok) void repos().refreshBinding(root);
+  return ok;
+}
+
+export async function removeRemote(root: string, name: string) {
+  const ok = await confirmDialog({
+    title: m.t("removeRemote"),
+    message: m.t("removeRemoteMsg", { name }),
+    okText: common.t("remove"),
+    danger: true,
+  });
+  if (!ok) return false;
+  const done = await run(root, m.t("removeRemote"), () => act(root, { type: "removeRemote", name }), {
+    success: m.t("remoteRemoved", { name }),
+  });
+  if (done) void repos().refreshBinding(root);
+  return done;
+}
+
 async function pickRemote(root: string, title: string): Promise<string | null> {
   const remotes = st(root)?.remotes ?? [];
   if (remotes.length === 0) {

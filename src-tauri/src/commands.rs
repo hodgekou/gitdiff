@@ -466,6 +466,34 @@ pub async fn clone_repo(url: String, parent: String, name: String) -> CmdResult<
     .await
 }
 
+/// Configured URLs of one remote, as written in the repo config (no `insteadOf`
+/// rewriting), for the edit dialog.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteUrls {
+    url: String,
+    /// Separate push URL, when one is configured.
+    push_url: Option<String>,
+}
+
+#[tauri::command]
+pub async fn remote_urls(repo: String, name: String) -> CmdResult<RemoteUrls> {
+    blocking(move || {
+        let repo = v::dir(&repo)?;
+        let n = v::remote(&name)?;
+        let get = |key: &str| {
+            git::try_run(&repo, &["config", "--get", &format!("remote.{n}.{key}")])
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        Ok(RemoteUrls {
+            url: get("url").ok_or_else(|| format!("remote {n} 不存在或没有配置 URL"))?,
+            push_url: get("pushurl"),
+        })
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn repo_state(repo: String) -> CmdResult<RepoState> {
     blocking(move || repo_state_sync(&v::dir(&repo)?)).await
@@ -1634,6 +1662,23 @@ pub enum Action {
         sha: String,
         message: String,
     },
+    AddRemote {
+        name: String,
+        url: String,
+    },
+    /// Rename and / or change the URLs of a remote. `url` / `push_url`: None = leave
+    /// as is; an empty `push_url` removes the separate push URL.
+    EditRemote {
+        name: String,
+        new_name: String,
+        #[serde(default)]
+        url: Option<String>,
+        #[serde(default)]
+        push_url: Option<String>,
+    },
+    RemoveRemote {
+        name: String,
+    },
     Fetch {
         remote: Option<String>,
         prune: bool,
@@ -2160,6 +2205,45 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
                 let s = v::sha(&sha)?;
                 let m = v::message(&message)?;
                 git::run_verbose(r, &["stash", "store", "-m", &m, &s])
+            }
+            Action::AddRemote { name, url } => {
+                let n = v::remote(name.trim())?;
+                let u = v::clone_url(&url)?;
+                git::run_verbose(r, &["remote", "add", &n, &u])
+            }
+            Action::EditRemote { name, new_name, url, push_url } => {
+                // Validate everything first: nothing changes unless all of it can.
+                let old = v::remote(&name)?;
+                let new = v::remote(new_name.trim())?;
+                let url = url.as_deref().map(v::clone_url).transpose()?;
+                let push = match push_url.as_deref().map(str::trim) {
+                    None => None,
+                    Some("") => Some(None),
+                    Some(p) => Some(Some(v::clone_url(p)?)),
+                };
+                if new != old {
+                    // Also moves refs/remotes/<old>/* and the upstream of local branches.
+                    git::run_verbose(r, &["remote", "rename", &old, &new])?;
+                }
+                if let Some(u) = &url {
+                    git::run_verbose(r, &["remote", "set-url", &new, u])?;
+                }
+                match &push {
+                    Some(Some(p)) => {
+                        git::run_verbose(r, &["remote", "set-url", "--push", &new, p])?;
+                    }
+                    Some(None) => {
+                        // Exit code 5 when there is none: nothing to remove.
+                        let key = format!("remote.{new}.pushurl");
+                        let _ = git::try_run(r, &["config", "--local", "--unset-all", &key]);
+                    }
+                    None => {}
+                }
+                Ok(String::new())
+            }
+            Action::RemoveRemote { name } => {
+                let n = v::remote(&name)?;
+                git::run_verbose(r, &["remote", "remove", &n])
             }
             Action::Fetch { remote, prune, background } => {
                 if background {

@@ -1,8 +1,8 @@
 // Left panel: local/remote branches, stashes, tags, submodules. Collapses into an icon rail.
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
   Archive, Check, ChevronDown, ChevronRight, Cloud, CloudOff, Eye, EyeOff, Folder, FolderOpen, GitBranch, Globe,
-  Laptop, Layers, PanelLeftClose, PanelLeftOpen, Search, Tag, X,
+  Laptop, Layers, PanelLeftClose, PanelLeftOpen, Plus, Search, Tag, X,
 } from "lucide-react";
 import type { RefInfo, RepoState, StashInfo } from "../api/git";
 import { useRepos } from "../store/repo";
@@ -15,7 +15,7 @@ import { isImeKey } from "../lib/keys";
 import { useVisibleRows, VIRTUAL_MIN } from "./panel/FileList";
 import { FOCUS_FILTER_EVENT, formatKeys, isMac } from "./shortcuts";
 import {
-  REF_MIME, dropMenu, localMenu, remoteMenu, remoteNodeMenu, setRefsHidden, showAllRefs, stashMenu, tagMenu,
+  REF_MIME, dropMenu, localMenu, remoteMenu, remoteNodeMenu, remoteSectionMenu, setRefsHidden, showAllRefs, stashMenu, tagMenu,
 } from "./sidebar/menus";
 import { useT } from "../i18n";
 import { m } from "../i18n/locales/sidebar";
@@ -369,7 +369,22 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
         <Section k="local" icon={<Laptop size={16} />} title={t("sectionLocal")} count={countLabel(local, g.local)} open={localOpen} onToggle={toggleSection}>
           {localRows.length ? <RowList rows={localRows} render={renderRow} /> : <Empty filtered={!!needle} />}
         </Section>
-        <Section k="remote" icon={<Cloud size={16} />} title={t("sectionRemote")} count={countLabel(remote, g.remote)} open={remoteOpen} onToggle={toggleSection}>
+        <Section k="remote" icon={<Cloud size={16} />} title={t("sectionRemote")} count={countLabel(remote, g.remote)} open={remoteOpen} onToggle={toggleSection}
+          onContextMenu={(e) => showMenu(e, remoteSectionMenu(root))}
+          action={
+            <button
+              className="sb-section-action"
+              title={t("addRemote")}
+              aria-label={t("addRemote")}
+              onClick={(e) => {
+                e.stopPropagation();
+                void ops.addRemote(root);
+              }}
+            >
+              <Plus size={15} />
+            </button>
+          }
+        >
           {remoteRows.length ? <RowList rows={remoteRows} render={renderRow} /> : <Empty filtered={!!needle} />}
         </Section>
         <Section k="stashes" icon={<Archive size={16} />} title={t("sectionStashes")} count={String(stashes.length)} open={isOpen("stashes")} onToggle={toggleSection}>
@@ -443,17 +458,20 @@ function Empty({ filtered }: { filtered: boolean }) {
 }
 
 function Section({
-  k, icon, title, count, open, onToggle, children,
+  k, icon, title, count, open, onToggle, action, onContextMenu, children,
 }: {
-  k: SectionKey; icon: ReactNode; title: string; count: string; open: boolean; onToggle: (k: SectionKey) => void; children: ReactNode;
+  k: SectionKey; icon: ReactNode; title: string; count: string; open: boolean; onToggle: (k: SectionKey) => void;
+  /** button shown in the header, before the count */
+  action?: ReactNode; onContextMenu?: (e: ReactMouseEvent) => void; children: ReactNode;
 }) {
   return (
     <div className="sb-section" data-section={k}>
-      <div className="sb-section-head" role="button" aria-expanded={open} onClick={() => onToggle(k)}>
+      <div className="sb-section-head" role="button" aria-expanded={open} onClick={() => onToggle(k)} onContextMenu={onContextMenu}>
         {open ? <ChevronDown size={15} className="sb-caret" /> : <ChevronRight size={15} className="sb-caret" />}
         {icon}
         <span className="sb-section-title">{title}</span>
         <span className="spacer" />
+        {action}
         <span className="sb-section-count">{count}</span>
       </div>
       {open && <div className="sb-section-body">{children}</div>}
