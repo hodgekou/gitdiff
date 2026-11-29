@@ -5,6 +5,8 @@
 import type { CustomEditor } from "../api/editors";
 
 export type Theme = "system" | "light" | "dark";
+/** UI language: follow the OS, or a fixed locale. */
+export type Language = "system" | "zh-CN" | "en";
 export type DiffMode = "hunk" | "inline" | "split";
 export type PullMode = "ff-only" | "merge" | "rebase";
 
@@ -12,6 +14,7 @@ export interface Columns { ref: number; graph: number; author: number; date: num
 
 export interface Settings {
   theme: Theme;
+  language: Language;
   diffMode: DiffMode;
   showWhitespace: boolean;
   ignoreWhitespace: boolean;
@@ -44,6 +47,7 @@ export interface Settings {
 
 export const DEFAULTS: Settings = {
   theme: "system",
+  language: "system",
   diffMode: "hunk",
   showWhitespace: false,
   ignoreWhitespace: false,
@@ -161,6 +165,7 @@ export function migrateSettings(raw: unknown): Settings {
   }
   return {
     theme: oneOf(p.theme, ["system", "light", "dark"], d.theme),
+    language: oneOf(p.language, ["system", "zh-CN", "en"], d.language),
     diffMode: oneOf(p.diffMode, ["hunk", "inline", "split"], d.diffMode),
     showWhitespace: bool(p.showWhitespace, d.showWhitespace),
     ignoreWhitespace: bool(p.ignoreWhitespace, d.ignoreWhitespace),

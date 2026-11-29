@@ -22,6 +22,19 @@ import Welcome from "./components/Welcome";
 import BindDialogHost from "./components/BindDialog";
 import { loadAccounts } from "./store/accounts";
 import { routeUndo, useShortcuts } from "./components/shortcuts";
+import { resolveLocale, setLocale } from "./i18n";
+
+/** Apply the language setting; "system" follows the OS language and its changes. */
+function useLanguage() {
+  const language = useSettings((s) => s.language);
+  useEffect(() => {
+    const apply = () => setLocale(resolveLocale(language));
+    apply();
+    if (language !== "system") return;
+    window.addEventListener("languagechange", apply);
+    return () => window.removeEventListener("languagechange", apply);
+  }, [language]);
+}
 
 function useTheme() {
   const theme = useSettings((s) => s.theme);
@@ -144,6 +157,7 @@ function useBoot() {
 }
 
 export default function App() {
+  useLanguage();
   useTheme();
   useBoot();
   useShortcuts();
