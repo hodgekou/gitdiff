@@ -65,7 +65,7 @@ fn full_workflow() {
     let r = s(&dir);
 
     // empty repo
-    assert!(block(log(r.clone(), vec![], 100)).unwrap().is_empty());
+    assert!(log_value(&r).as_array().unwrap().is_empty());
     let st = block(repo_state(r.clone())).unwrap();
     assert!(st_head_none(&st));
 
@@ -103,7 +103,8 @@ fn full_workflow() {
     ))
     .unwrap();
 
-    let commits = block(log(r.clone(), vec![], 100)).unwrap();
+    let commits = log_value(&r);
+    let commits = commits.as_array().unwrap();
     assert_eq!(commits.len(), 4);
     let merge = &commits[0];
     let detail = block(commit_detail(r.clone(), merge_sha(merge))).unwrap();
@@ -733,7 +734,12 @@ fn check_ignore_filters_build_output() {
 fn st_head_none(st: &RepoState) -> bool {
     serde_json::to_value(st).unwrap()["head"]["sha"].is_null()
 }
-fn merge_sha(c: &Commit) -> String {
+/// `log` (all refs, 100 commits) as JSON.
+fn log_value(r: &str) -> serde_json::Value {
+    serde_json::from_str(&block(log_json(r.to_string(), vec![], 100)).unwrap()).unwrap()
+}
+
+fn merge_sha(c: &serde_json::Value) -> String {
     serde_json::to_value(c).unwrap()["sha"]
         .as_str()
         .unwrap()
@@ -960,7 +966,7 @@ fn log_and_history_survive_record_separator_bytes() {
         .output()
         .unwrap();
     assert!(o.status.success());
-    let commits = serde_json::to_value(block(log(r.clone(), vec![], 100)).unwrap()).unwrap();
+    let commits = log_value(&r);
     let commits = commits.as_array().unwrap();
     assert_eq!(commits.len(), 2, "{commits:?}");
     assert_eq!(commits[0]["author"], "Odd\u{1e}Author");
@@ -1495,7 +1501,7 @@ fn discard_all_snapshots_stay_reachable_and_hidden() {
         .unwrap()
         .iter()
         .any(|x| x["full"].as_str().unwrap().starts_with("refs/gitdiff/")));
-    let commits = serde_json::to_value(block(log(r.clone(), vec![], 100)).unwrap()).unwrap();
+    let commits = log_value(&r);
     assert!(!commits
         .as_array()
         .unwrap()
@@ -1723,5 +1729,68 @@ fn account_binding_is_not_a_trust_reason() {
         0
     );
     let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `maxBytes`: output above the soft limit isn't read and comes back `tooLarge`; the
+/// limit is clamped to the hard cap; staged and commit diffs are capped while reading.
+#[test]
+fn diff_honours_max_bytes() {
+    let dir = temp_repo("maxbytes");
+    let r = s(&dir);
+    let body: String = (0..5000).map(|i| format!("line {i}\n")).collect();
+    std::fs::write(dir.join("big.txt"), &body).unwrap();
+    commit_all(&dir, "one");
+    std::fs::write(dir.join("big.txt"), body.replace("line", "LINE")).unwrap();
+    let req = |kind: &str, max: Option<f64>| {
+        let mut j = serde_json::json!({
+            "kind": kind, "path": "big.txt", "context": 3, "ignoreWhitespace": false
+        });
+        if let Some(m) = max {
+            j["maxBytes"] = serde_json::json!(m);
+        }
+        if kind == "commit" {
+            j["sha"] = serde_json::json!(sh(&dir, &["rev-parse", "HEAD"]).trim());
+        }
+        serde_json::from_value::<DiffRequest>(j).unwrap()
+    };
+    for kind in ["unstaged", "staged", "commit"] {
+        if kind == "staged" {
+            sh(&dir, &["add", "big.txt"]);
+        }
+        if kind == "commit" {
+            sh(&dir, &["commit", "-qm", "two"]);
+        }
+        let full = diff_json(&r, req(kind, None)).unwrap();
+        assert_eq!(full["tooLarge"], false, "{kind}");
+        let len = full["text"].as_str().unwrap().len();
+        assert!(len > 50_000, "{kind}: {len}");
+        let small = diff_json(&r, req(kind, Some(10_000.0))).unwrap();
+        assert_eq!(small["tooLarge"], true, "{kind}");
+        assert_eq!(small["text"], "", "{kind}");
+        // Exactly the size of the diff: complete.
+        let exact = diff_json(&r, req(kind, Some(len as f64))).unwrap();
+        assert_eq!(exact["tooLarge"], false, "{kind}");
+        // Above the hard cap (clamped) / nonsense values: the default.
+        for max in [1e12, -1.0, f64::NAN] {
+            let d = diff_json(&r, req(kind, Some(max))).unwrap();
+            assert_eq!(d["tooLarge"], false, "{kind} {max}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Blobs bigger than the limit are refused without being read (no `cat-file -s` first).
+#[test]
+fn file_content_caps_blobs() {
+    let dir = temp_repo("blobcap");
+    let r = s(&dir);
+    std::fs::write(dir.join("big.txt"), "x".repeat(11 * 1024 * 1024)).unwrap();
+    std::fs::write(dir.join("small.txt"), "hello\n").unwrap();
+    commit_all(&dir, "one");
+    let fc = |p: &str| block(file_content(r.clone(), Some("HEAD".into()), p.into()));
+    assert_eq!(fc("small.txt").unwrap(), "hello\n");
+    assert_eq!(fc("big.txt").unwrap_err(), "文件过大");
+    assert!(fc("missing.txt").is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }

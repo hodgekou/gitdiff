@@ -10,10 +10,13 @@ import { useRepos } from "../store/repo";
 import { useSettings } from "../store/settings";
 import { loadSystemInfo } from "../store/system";
 import { isImeKey } from "../lib/keys";
+import { detachable } from "../lib/detachable";
 import { isMac } from "./shortcuts";
 import { useT } from "../i18n";
 import { m } from "../i18n/locales/chrome";
 
+/** Lines of scrollback per terminal (xterm keeps ~cols × 12 bytes per line in its buffer). */
+const SCROLLBACK = 2000;
 const FONT = '"SF Mono", "JetBrains Mono", Menlo, Consolas, "Cascadia Mono", "Microsoft YaHei Mono", monospace';
 
 let orphansKilled: Promise<void> | null = null;
@@ -132,7 +135,7 @@ export default function TerminalPanel({ root, visible }: { root: string; visible
       fontSize: 14,
       lineHeight: 1.15,
       cursorBlink: true,
-      scrollback: 5000,
+      scrollback: SCROLLBACK,
       allowTransparency: false,
       macOptionIsMeta: false,
       rightClickSelectsWord: isMac,
@@ -149,6 +152,8 @@ export default function TerminalPanel({ root, visible }: { root: string; visible
     let disposed = false;
     let exited = false;
     let pending: string[] = [];
+    /** cuts the current pty channel loose from this terminal (see below) */
+    let detachPty: (() => void) | null = null;
 
     const paste = () => {
       navigator.clipboard
@@ -188,8 +193,13 @@ export default function TerminalPanel({ root, visible }: { root: string; visible
       if (sys?.os === "windows" && sys.windowsBuild) term.options.windowsPty = { backend: "conpty", buildNumber: sys.windowsBuild };
       const shell = useSettings.getState().terminalShell.trim() || null;
       sizeRef.current = { cols: term.cols, rows: term.rows };
+      // The Channel behind pty.spawn stays registered globally until the backend ends it, and would keep
+      // `onEvent` → `term` (and its scrollback) alive after dispose; give it a handler we can cut loose.
+      detachPty?.();
+      const sink = detachable(onEvent);
+      detachPty = sink.detach;
       pty
-        .spawn(root, term.cols, term.rows, shell, onEvent)
+        .spawn(root, term.cols, term.rows, shell, sink.handler)
         .then((id) => {
           // disposed, or the shell already exited (its exit event can beat this reply)
           if (disposed || exited) {
@@ -284,6 +294,8 @@ export default function TerminalPanel({ root, visible }: { root: string; visible
 
     return () => {
       disposed = true;
+      detachPty?.();
+      detachPty = null;
       host.removeEventListener("contextmenu", onContextMenu);
       cancelAnimationFrame(raf);
       ro.disconnect();

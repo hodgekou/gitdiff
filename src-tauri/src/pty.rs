@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -23,16 +23,109 @@ type SharedMaster = Arc<Mutex<Box<dyn MasterPty + Send>>>;
 /// - writer: `input` channel -> PTY (a slow/stuck shell never blocks a command)
 /// - waiter: waits for the shell to exit, then removes the session and closes the PTY
 ///   (needed on Windows, where ConPTY output only reaches EOF once the PTY is closed).
+///
+/// The reader only ends at EOF, i.e. once *every* process holding the terminal is gone,
+/// not just the shell: a background job (`sleep 1000 &`, a dev server, ...) keeps it
+/// open. So closing a terminal hangs up everything attached to it (`hang_up`), and
+/// `closed` stops the reader from forwarding anything once the frontend is done.
 struct Session {
     master: SharedMaster,
     input: mpsc::Sender<Vec<u8>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    /// The shell's pid (= its session / process group id on Unix).
+    pid: Option<u32>,
+    /// The terminal device (`/dev/ttys003`, `/dev/pts/3`); Unix only.
+    #[cfg_attr(windows, allow(dead_code))]
+    tty: Option<PathBuf>,
+    closed: Arc<AtomicBool>,
+    #[cfg_attr(windows, allow(dead_code))]
+    reader_done: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
 pub struct PtyState {
     sessions: Arc<Mutex<HashMap<u32, Session>>>,
     next: AtomicU32,
+    /// Reader threads still running (diagnostics / tests).
+    readers: Arc<AtomicUsize>,
+}
+
+/// Unix: signal every process whose controlling terminal is `tty` (the shell, its
+/// jobs, whatever they started; listed with `ps -t`, as `pkill -t` doesn't work on every
+/// macOS), and the shell's process group.
+#[cfg(unix)]
+fn signal_terminal(tty: Option<&Path>, pid: Option<u32>, sig: &str) {
+    use std::process::{Command, Stdio};
+    let find = |names: &[&'static str]| names.iter().copied().find(|p| Path::new(p).exists());
+    let Some(kill) = find(&["/bin/kill", "/usr/bin/kill"]) else {
+        return;
+    };
+    // `ps -t` takes the name without /dev/ (`ttys003`, `pts/3`).
+    let name = tty
+        .and_then(|t| t.strip_prefix("/dev/").ok())
+        .map(|t| t.to_string_lossy().into_owned())
+        .filter(|t| !t.is_empty() && !t.starts_with('-'));
+    let mut targets: Vec<String> = Vec::new();
+    if let (Some(name), Some(ps)) = (name, find(&["/bin/ps", "/usr/bin/ps"])) {
+        let me = std::process::id();
+        if let Ok(o) = Command::new(ps)
+            .args(["-t", &name, "-o", "pid="])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        {
+            targets.extend(
+                String::from_utf8_lossy(&o.stdout)
+                    .split_whitespace()
+                    .filter_map(|p| p.parse::<u32>().ok())
+                    .filter(|p| *p > 1 && *p != me)
+                    .map(|p| p.to_string()),
+            );
+        }
+    }
+    if let Some(pid) = pid.filter(|p| *p > 1) {
+        targets.push(format!("-{pid}"));
+    }
+    if targets.is_empty() {
+        return;
+    }
+    let _ = Command::new(kill)
+        .arg(format!("-{sig}"))
+        .arg("--")
+        .args(&targets)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// End everything running in a closed terminal. Unix: SIGHUP (what closing a terminal
+/// window sends) to every process on the terminal, and SIGKILL 2 s later if something
+/// still holds it open (the reader hasn't reached EOF). While anything holds the
+/// terminal, its name and the shell's session id can't be reused, so the delayed signal
+/// can't hit an unrelated process. Windows: kill the shell's process tree.
+fn hang_up(s: &mut Session) {
+    s.closed.store(true, Ordering::SeqCst);
+    #[cfg(unix)]
+    {
+        signal_terminal(s.tty.as_deref(), s.pid, "HUP");
+        let _ = s.killer.kill();
+        let (tty, pid, done) = (s.tty.clone(), s.pid, s.reader_done.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            if !done.load(Ordering::SeqCst) {
+                signal_terminal(tty.as_deref(), pid, "KILL");
+            }
+        });
+    }
+    #[cfg(windows)]
+    {
+        // Before TerminateProcess: `taskkill /T` finds the children through the shell.
+        if let Some(pid) = s.pid {
+            crate::git::kill_tree(pid, true);
+        }
+        let _ = s.killer.kill();
+    }
 }
 
 /// Messages on the `pty_spawn` channel (`PtyEvent` in src/api/git.ts). The exit notice
@@ -252,6 +345,13 @@ impl PtyState {
         let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         drop(pair.slave);
         let killer = child.clone_killer();
+        let pid = child.process_id();
+        #[cfg(unix)]
+        let tty = pair.master.tty_name();
+        #[cfg(not(unix))]
+        let tty = None;
+        let closed = Arc::new(AtomicBool::new(false));
+        let reader_done = Arc::new(AtomicBool::new(false));
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
 
@@ -259,12 +359,19 @@ impl PtyState {
         let (reader_done_tx, reader_done_rx) = mpsc::channel::<()>();
         {
             let sink = sink.clone();
+            let (closed, done, readers) =
+                (closed.clone(), reader_done.clone(), self.readers.clone());
+            readers.fetch_add(1, Ordering::SeqCst);
             std::thread::spawn(move || {
                 let mut buf = [0u8; 16384];
                 let mut pending = Vec::new();
                 loop {
                     match reader.read(&mut buf) {
                         Ok(0) | Err(_) => break,
+                        // Closed: nobody listens any more. Keep draining until EOF
+                        // (that also keeps the terminal name reserved until everything
+                        // on it is gone, see `hang_up`), but forward nothing.
+                        Ok(_) if closed.load(Ordering::SeqCst) => pending.clear(),
                         Ok(n) => {
                             pending.extend_from_slice(&buf[..n]);
                             let s = drain_utf8(&mut pending);
@@ -274,6 +381,8 @@ impl PtyState {
                         }
                     }
                 }
+                done.store(true, Ordering::SeqCst);
+                readers.fetch_sub(1, Ordering::SeqCst);
                 let _ = reader_done_tx.send(());
             });
         }
@@ -301,6 +410,10 @@ impl PtyState {
                 master,
                 input,
                 killer,
+                pid,
+                tty,
+                closed: closed.clone(),
+                reader_done,
             },
         );
 
@@ -315,6 +428,8 @@ impl PtyState {
             // now); don't wait forever if something else still holds the PTY open (e.g.
             // a background job). Only the waiter sends `Exit`, so it is sent exactly once.
             let _ = reader_done_rx.recv_timeout(Duration::from_secs(2));
+            // Nothing after Exit.
+            closed.store(true, Ordering::SeqCst);
             sink(PtyEvent::Exit { code });
         });
         Ok(id)
@@ -348,7 +463,7 @@ impl PtyState {
         // Remove under the lock; kill and drop (closing the PTY) outside it.
         let session = self.sessions.lock().map_err(|e| e.to_string())?.remove(&id);
         if let Some(mut s) = session {
-            let _ = s.killer.kill();
+            hang_up(&mut s);
         }
         Ok(())
     }
@@ -360,7 +475,7 @@ impl PtyState {
         };
         let n = sessions.len() as u32;
         for mut s in sessions {
-            let _ = s.killer.kill();
+            hang_up(&mut s);
         }
         Ok(n)
     }
@@ -521,6 +636,55 @@ mod tests {
             assert_eq!(collect(rx).1, 1);
         }
         assert_eq!(state.kill_all().unwrap(), 0);
+    }
+
+    /// Closing a terminal ends everything on it, including a background job that
+    /// ignores SIGHUP and keeps the terminal open: the reader thread ends (no thread or
+    /// PTY leak) and nothing is forwarded after the close.
+    #[cfg(unix)]
+    #[test]
+    fn kill_ends_background_jobs_and_reader() {
+        let state = PtyState::default();
+        let (tx, rx) = mpsc::channel::<PtyEvent>();
+        let sink: Sink = Arc::new(move |e| tx.send(e).is_ok());
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        // The job ignores SIGHUP (inherited across exec) and prints every 100 ms.
+        cmd.args([
+            "-c",
+            "trap '' HUP; (while :; do echo tick; sleep 0.1; done) & echo ready; sleep 1000",
+        ]);
+        let id = state.spawn(cmd, 80, 24, sink).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut out = String::new();
+        while !out.contains("tick") {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if let PtyEvent::Data { data } = rx.recv_timeout(left).expect("output") {
+                out.push_str(&data);
+            }
+        }
+        assert_eq!(state.readers.load(Ordering::SeqCst), 1);
+        state.kill(id).unwrap();
+        // Up to the Exit event late data may still arrive; nothing after it.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if let PtyEvent::Exit { .. } = rx.recv_timeout(left).expect("exit") {
+                break;
+            }
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while state.readers.load(Ordering::SeqCst) > 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(
+            state.readers.load(Ordering::SeqCst),
+            0,
+            "reader thread ended"
+        );
+        assert!(
+            rx.recv_timeout(Duration::from_millis(500)).is_err(),
+            "nothing after close"
+        );
     }
 
     #[test]

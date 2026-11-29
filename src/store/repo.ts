@@ -5,6 +5,10 @@ import { accounts, type RepoBinding } from "../api/accounts";
 import { flushSettings, settings, useSettings } from "./settings";
 import { confirmDialog, toast } from "../components/ui";
 import { m } from "../i18n/locales/ops";
+import { hashJson } from "../lib/hash";
+import { createLimiter } from "../lib/limit";
+import { refSignature, statusKey } from "../lib/refSignature";
+import { pickUnload } from "../lib/unloadPolicy";
 
 /** What the center pane shows. */
 export type CenterView = { kind: "graph" } | { kind: "diff"; target: DiffTarget };
@@ -39,7 +43,13 @@ export interface RepoData {
   commits: Commit[];
   status: WorkStatus | null;
   logLimit: number;
+  /** the first load (or the reload after an unload) is running */
   loading: boolean;
+  /**
+   * `commits` / `status` are filled. Background tabs restored at startup aren't loaded until first
+   * activated, and inactive tabs drop that data after a while (see sweepInactiveTabs).
+   */
+  loaded: boolean;
   selection: Selection;
   center: CenterView;
   terminalOpen: boolean;
@@ -83,7 +93,13 @@ interface RepoStore {
   refreshState: (root: string) => Promise<void>;
   refreshLog: (root: string) => Promise<void>;
   refreshStatus: (root: string) => Promise<void>;
-  refreshAll: (root: string) => Promise<void>;
+  /**
+   * State, then the log if the refs it is drawn from changed (always with `forceLog`), plus the status.
+   * Inactive repos queue behind the background limit; unloaded ones are only marked stale.
+   */
+  refreshAll: (root: string, forceLog?: boolean) => Promise<void>;
+  /** State, then the log / status only if what they depend on changed (refs / HEAD). */
+  refreshRefs: (root: string) => Promise<void>;
   /** re-read the account binding (cheap: git config only); failures are silent */
   refreshBinding: (root: string) => Promise<RepoBinding | null | undefined>;
   loadMore: (root: string) => Promise<void>;
@@ -130,7 +146,8 @@ export const useRepos = create<RepoStore>((set, get) => ({
         commits: [],
         status: null,
         logLimit: settings().logLimit,
-        loading: true,
+        loading: false,
+        loaded: false,
         selection: { kind: "wip" },
         center: { kind: "graph" },
         terminalOpen: false,
@@ -143,16 +160,19 @@ export const useRepos = create<RepoStore>((set, get) => ({
         binding: undefined,
       };
       set({ repos: { ...get().repos, [root]: data } });
+      // Not active: loads on first activation (watcher events meanwhile only mark it stale).
+      if (!activate) stale.set(root, allStale());
       git.watchRepo(root, info.gitDir).catch(() => {});
     }
     const tabs = get().tabs.includes(root) ? get().tabs : insertOrdered(get().tabs, root, bootOrder);
     const missing = get().missing.filter((m) => m !== root && m !== path);
-    set({ tabs, missing, ...(activate ? { active: root } : {}) });
+    set({ tabs, missing, ...(activate ? switchPatch(get(), root) : {}) });
     settings().addRecent(root);
     persistTabs();
-    await get().refreshAll(root);
-    get().patch(root, { loading: false });
-    void get().refreshBinding(root);
+    if (activate) {
+      sweepInactiveTabs();
+      await ensureFresh(root);
+    }
     return { root };
   },
 
@@ -167,15 +187,28 @@ export const useRepos = create<RepoStore>((set, get) => ({
     const repos = { ...get().repos };
     delete repos[root];
     git.unwatchRepo(root).catch(() => {});
+    if (get().active !== root) {
+      set({ tabs, repos });
+      persistTabs();
+      return;
+    }
     const idx = get().tabs.indexOf(root);
-    const active = get().active === root ? (tabs[Math.min(idx, tabs.length - 1)] ?? null) : get().active;
-    set({ tabs, repos, active });
+    const next = tabs[Math.min(idx, tabs.length - 1)] ?? null;
+    // (the closed tab is gone from `repos`, so switchPatch has nothing to reset for it)
+    set({ tabs, ...switchPatch({ active: null, repos }, next) });
     persistTabs();
+    if (next) void ensureFresh(next);
   },
 
   setActive: (root) => {
-    set({ active: root });
+    if (root === get().active) {
+      if (root) void ensureFresh(root);
+      return;
+    }
+    set(switchPatch(get(), root));
     persistTabs();
+    sweepInactiveTabs();
+    if (root) void ensureFresh(root);
   },
 
   moveTab: (from, to) => {
@@ -195,7 +228,7 @@ export const useRepos = create<RepoStore>((set, get) => ({
   refreshState: (root) =>
     singleFlight(root, "state", () => git.repoState(root), (state) => {
       const cur = get().repos[root];
-      if (!cur || sameJson(root, "state", cur.state, state)) return;
+      if (!cur || sameValue(root, "state", cur.state, state)) return;
       get().patch(root, { state });
     }),
 
@@ -207,33 +240,64 @@ export const useRepos = create<RepoStore>((set, get) => ({
         // Read the inputs when the request actually starts (a trailing run sees the latest limit / hidden refs).
         const r = get().repos[root];
         if (!r) return Promise.resolve(null);
-        const hidden = new Set(useSettings.getState().hiddenRefs[root] ?? []);
+        const hiddenList = useSettings.getState().hiddenRefs[root] ?? [];
+        const hidden = new Set(hiddenList);
         let tips: string[] = [];
         if (hidden.size > 0 && r.state) {
           tips = r.state.refs.filter((x) => !hidden.has(x.full)).map((x) => x.full);
           if (r.state.head.sha) tips.push("HEAD");
         }
-        return git.log(root, tips, r.logLimit);
+        // what this log is drawn from (refs read at most as new as the log itself)
+        const sig = refSignature(r.state, hiddenList);
+        return git.log(root, tips, r.logLimit).then((commits) => ({ commits, sig }));
       },
-      (commits) => {
+      (res) => {
         const cur = get().repos[root];
+        if (!cur || !res || !holdsData(cur)) return; // unloaded meanwhile: drop it
+        logSigs.set(root, res.sig);
         // Same commits in the same order: keep the old array so the graph layout isn't rebuilt.
-        if (!cur || !commits || sameCommits(cur.commits, commits)) return;
-        get().patch(root, { commits });
+        if (sameCommits(cur.commits, res.commits)) return;
+        get().patch(root, { commits: res.commits });
       },
     ),
 
   refreshStatus: (root) =>
-    singleFlight(root, "status", () => git.status(root), (status) => {
-      const cur = get().repos[root];
-      if (!cur) return;
-      if (!sameJson(root, "status", cur.status, status)) get().patch(root, { status });
-      bumpStatusTick(root);
-    }),
+    singleFlight(
+      root,
+      "status",
+      () => {
+        const key = statusKey(get().repos[root]?.state ?? null);
+        return git.status(root).then((status) => ({ status, key }));
+      },
+      (res) => {
+        const cur = get().repos[root];
+        if (!cur || !holdsData(cur)) return; // unloaded meanwhile: drop it
+        statusKeys.set(root, res.key);
+        if (!sameValue(root, "status", cur.status, res.status)) get().patch(root, { status: res.status });
+        bumpStatusTick(root);
+      },
+    ),
 
-  refreshAll: async (root) => {
-    await get().refreshState(root);
-    await Promise.all([get().refreshLog(root), get().refreshStatus(root)]);
+  refreshAll: async (root, forceLog = false) => {
+    const r = get().repos[root];
+    if (!r) return;
+    if (!holdsData(r)) {
+      markStale(root, { state: true, log: true, status: true });
+      return;
+    }
+    const work = () => refreshRefsThen(root, true, forceLog);
+    await (get().active === root ? work() : backgroundLimit.run(work));
+  },
+
+  refreshRefs: async (root) => {
+    const r = get().repos[root];
+    if (!r) return;
+    if (!holdsData(r)) {
+      markStale(root, { state: true });
+      return;
+    }
+    const work = () => refreshRefsThen(root, false, false);
+    await (get().active === root ? work() : backgroundLimit.run(work));
   },
 
   refreshBinding: async (root) => {
@@ -255,6 +319,7 @@ export const useRepos = create<RepoStore>((set, get) => ({
   loadMore: async (root) => {
     const r = get().repos[root];
     if (!r) return;
+    // per visit: back to the default when the tab is deactivated (see switchPatch)
     get().patch(root, { logLimit: r.logLimit + settings().logLimit });
     await get().refreshLog(root);
   },
@@ -415,7 +480,13 @@ const bindingSeq: Record<string, number> = {};
 function forgetRefresh(root: string) {
   flights.delete(root);
   delete bindingSeq[root];
-  jsonCache.delete(root);
+  valueHashes.delete(root);
+  logSigs.delete(root);
+  statusKeys.delete(root);
+  stale.delete(root);
+  inactiveSince.delete(root);
+  quiet.delete(root);
+  loads.delete(root);
   const { [root]: _gone, ...ticks } = useStatusTick.getState().ticks;
   useStatusTick.setState({ ticks });
   window.clearTimeout(refreshTimers[root]);
@@ -440,25 +511,219 @@ function sameCommits(a: Commit[], b: Commit[]): boolean {
   return true;
 }
 
-/** JSON of the last applied value per repo/kind, so the current value isn't re-serialised on every refresh. */
-const jsonCache = new Map<string, Partial<Record<RefreshKind, { ref: unknown; json: string }>>>();
-function sameJson(root: string, kind: RefreshKind, cur: unknown, next: unknown): boolean {
-  let byKind = jsonCache.get(root);
-  if (!byKind) jsonCache.set(root, (byKind = {}));
+/**
+ * Fingerprint (hash of the JSON, not the JSON itself) of the last applied value per repo/kind, so the
+ * current value is neither re-serialised on every refresh nor kept around a second time as a string.
+ */
+const valueHashes = new Map<string, Partial<Record<RefreshKind, { ref: unknown; hash: string }>>>();
+function sameValue(root: string, kind: RefreshKind, cur: unknown, next: unknown): boolean {
+  let byKind = valueHashes.get(root);
+  if (!byKind) valueHashes.set(root, (byKind = {}));
   const cached = byKind[kind];
-  const curJson = cached && cached.ref === cur ? cached.json : JSON.stringify(cur ?? null);
-  const nextJson = JSON.stringify(next ?? null);
-  const same = curJson === nextJson;
-  byKind[kind] = same ? { ref: cur, json: curJson } : { ref: next, json: nextJson };
+  const curHash = cached && cached.ref === cur ? cached.hash : hashJson(cur);
+  const nextHash = hashJson(next);
+  const same = curHash === nextHash;
+  byKind[kind] = same ? { ref: cur, hash: curHash } : { ref: next, hash: nextHash };
   return same;
+}
+
+// ---------------------------------------------------------------- what needs re-reading
+/** Fingerprint of the refs / HEAD / stashes / hidden refs the current log was read from (see refSignature). */
+const logSigs = new Map<string, string>();
+/** HEAD commit + operation the current status was read with (see statusKey). */
+const statusKeys = new Map<string, string>();
+
+const logOutdated = (root: string) =>
+  logSigs.get(root) !== refSignature(useRepos.getState().repos[root]?.state ?? null, useSettings.getState().hiddenRefs[root] ?? []);
+const statusOutdated = (root: string) => statusKeys.get(root) !== statusKey(useRepos.getState().repos[root]?.state ?? null);
+
+/**
+ * Re-read the state, then the log only if its inputs changed (or `forceLog`), and the status if asked
+ * (`status`) or if HEAD's commit / the in-progress operation moved (staged = index vs HEAD).
+ */
+async function refreshRefsThen(root: string, status: boolean, forceLog: boolean) {
+  const s = useRepos.getState();
+  await s.refreshState(root);
+  if (!useRepos.getState().repos[root]) return; // closed meanwhile
+  const tasks: Promise<void>[] = [];
+  if (forceLog || logOutdated(root)) tasks.push(s.refreshLog(root));
+  if (status || statusOutdated(root)) tasks.push(s.refreshStatus(root));
+  await Promise.all(tasks);
+}
+
+/** Has (or is loading) commits / status; unloaded tabs drop late responses. */
+const holdsData = (r: RepoData) => r.loaded || r.loading;
+
+/** At most this many repos refresh in the background at once (startup restore, inactive tabs). */
+export const backgroundLimit = createLimiter(3);
+
+// ---------------------------------------------------------------- lazy / inactive tabs
+/** What an inactive tab must re-read when it is activated next (set by watcher events meanwhile). */
+interface Stale {
+  state: boolean;
+  /** forced (e.g. its log was cut back to the default length); otherwise decided by the ref signature */
+  log: boolean;
+  status: boolean;
+  binding: boolean;
+}
+const stale = new Map<string, Stale>();
+const allStale = (): Stale => ({ state: true, log: true, status: true, binding: true });
+function markStale(root: string, p: Partial<Stale>) {
+  const cur = stale.get(root) ?? { state: false, log: false, status: false, binding: false };
+  stale.set(root, {
+    state: cur.state || !!p.state,
+    log: cur.log || !!p.log,
+    status: cur.status || !!p.status,
+    binding: cur.binding || !!p.binding,
+  });
+}
+
+/** When each inactive tab was last active (LRU for unloading). */
+const inactiveSince = new Map<string, number>();
+/** Running (re)loads per repo, so a quick A → B → A doesn't load A twice. */
+const loads = new Map<string, Promise<void>>();
+
+/**
+ * Store patch that makes `next` the active tab. The tab being left gets its per-visit "load more" reset
+ * (commits cut back to the default page; the log is re-read on its next activation); an unloaded `next`
+ * shows its loading state right away.
+ */
+function switchPatch(s: { active: string | null; repos: Record<string, RepoData> }, next: string | null): Pick<RepoStore, "active" | "repos"> {
+  let repos = s.repos;
+  if (s.active === next) return { active: next, repos };
+  const now = Date.now();
+  const prev = s.active;
+  const p = prev ? repos[prev] : undefined;
+  if (prev && p) {
+    inactiveSince.set(prev, now);
+    const limit = settings().logLimit;
+    if (p.logLimit !== limit) {
+      repos = { ...repos, [prev]: { ...p, logLimit: limit, commits: p.commits.length > limit ? p.commits.slice(0, limit) : p.commits } };
+      markStale(prev, { log: true });
+    }
+  }
+  if (next) {
+    inactiveSince.delete(next);
+    const n = repos[next];
+    if (n && !n.loaded && !n.loading) repos = { ...repos, [next]: { ...n, loading: true } };
+  }
+  return { active: next, repos };
+}
+
+/** Bring a (just activated) tab up to date: a full load if unloaded, else only what went stale while inactive. */
+function ensureFresh(root: string): Promise<void> {
+  const running = loads.get(root);
+  if (running) return running;
+  const p = (async () => {
+    const s = useRepos.getState();
+    const r = s.repos[root];
+    if (!r) return;
+    if (!r.loaded) {
+      stale.delete(root);
+      if (!r.loading) s.patch(root, { loading: true });
+      await s.refreshAll(root, true);
+      s.patch(root, { loading: false, loaded: true });
+      void s.refreshBinding(root);
+      return;
+    }
+    const st = stale.get(root);
+    if (!st) return;
+    stale.delete(root);
+    if (st.binding) void s.refreshBinding(root);
+    if (st.state) await refreshRefsThen(root, st.status, st.log);
+    else await Promise.all([st.log ? s.refreshLog(root) : null, st.status ? s.refreshStatus(root) : null]);
+  })();
+  loads.set(root, p);
+  void p.finally(() => {
+    if (loads.get(root) === p) loads.delete(root);
+  });
+  return p;
+}
+
+/** Drop the heavy data of a tab (kept: info, state, selection, undo history, terminal); reloads on activation. */
+function unload(root: string) {
+  const s = useRepos.getState();
+  const r = s.repos[root];
+  if (!r || !r.loaded || s.active === root) return;
+  s.patch(root, { commits: [], status: null, loaded: false, loading: false, logLimit: settings().logLimit });
+  logSigs.delete(root);
+  statusKeys.delete(root);
+  const hashes = valueHashes.get(root);
+  if (hashes) delete hashes.status;
+  stale.set(root, allStale());
+}
+
+/** Unload inactive tabs idle for too long / beyond the LRU cap (see pickUnload). */
+export function sweepInactiveTabs(now = Date.now()) {
+  const { active, repos } = useRepos.getState();
+  const tabs = Object.keys(repos)
+    .filter((root) => root !== active)
+    .map((root) => {
+      const r = repos[root];
+      return { root, inactiveSince: inactiveSince.get(root) ?? now, loaded: r.loaded, busy: !!r.busy || r.loading || loads.has(root) };
+    });
+  for (const root of pickUnload(tabs, now)) unload(root);
+}
+
+/** Periodic unload sweep (one interval for all tabs); returns its disposer. */
+export function startTabSweep(everyMs = 60_000): () => void {
+  const id = window.setInterval(() => sweepInactiveTabs(), everyMs);
+  return () => window.clearInterval(id);
+}
+
+// ---------------------------------------------------------------- app-initiated refresh vs. the watcher
+/**
+ * After the app itself changed a repo and re-read it, the fs watcher reports the same change again
+ * (~350 ms debounce in the backend + 250 ms here). Events arriving while such a refresh runs and up to
+ * QUIET_MS after it are dropped for the kinds it covered. Trade-off: an unrelated external change landing
+ * in exactly that window shows up with the next fs event (or ⌘R) instead.
+ */
+const QUIET_MS = 1000;
+const quiet = new Map<string, { running: number; until: number; refs: boolean; worktree: boolean }>();
+
+export async function refreshAfterWrite(root: string, covers: { refs: boolean; worktree: boolean }, refresh: () => Promise<void>) {
+  const q = quiet.get(root);
+  const cur = q && (q.running > 0 || Date.now() < q.until) ? q : { running: 0, until: 0, refs: false, worktree: false };
+  cur.running++;
+  cur.refs ||= covers.refs;
+  cur.worktree ||= covers.worktree;
+  quiet.set(root, cur);
+  try {
+    await refresh();
+  } finally {
+    cur.running--;
+    cur.until = Date.now() + QUIET_MS;
+  }
+}
+
+function quietCovers(root: string): { refs: boolean; worktree: boolean } {
+  const q = quiet.get(root);
+  if (!q) return { refs: false, worktree: false };
+  if (q.running > 0 || Date.now() < q.until) return q;
+  quiet.delete(root);
+  return { refs: false, worktree: false };
 }
 
 // ---------------------------------------------------------------- live refresh
 const refreshTimers: Record<string, number> = {};
 const pending: Record<string, { refs: boolean; worktree: boolean }> = {};
-/** Coalesce refresh requests coming from the fs watcher (debounce; the refreshes themselves are single-flight). */
+/**
+ * Coalesce refresh requests coming from the fs watcher (debounce; the refreshes themselves are single-flight).
+ * Only the active tab re-reads anything: an inactive one is just marked stale (no git process) and catches
+ * up when activated. A refs-only event (e.g. FETCH_HEAD) re-reads the status only if HEAD moved, and the
+ * log only if a ref / HEAD / stash changed.
+ */
 export function scheduleRefresh(root: string, refs: boolean, worktree: boolean) {
-  if (!useRepos.getState().repos[root]) return;
+  const s0 = useRepos.getState();
+  if (!s0.repos[root]) return;
+  const covered = quietCovers(root);
+  if (covered.refs) refs = false;
+  if (covered.worktree) worktree = false;
+  if (!refs && !worktree) return;
+  if (s0.active !== root) {
+    markStale(root, { state: refs, binding: refs, status: worktree });
+    return;
+  }
   const p = pending[root] ?? { refs: false, worktree: false };
   pending[root] = { refs: p.refs || refs, worktree: p.worktree || worktree };
   window.clearTimeout(refreshTimers[root]);
@@ -468,11 +733,15 @@ export function scheduleRefresh(root: string, refs: boolean, worktree: boolean) 
     delete refreshTimers[root];
     const s = useRepos.getState();
     if (!what || !s.repos[root]) return;
+    if (s.active !== root) {
+      // switched away during the debounce
+      markStale(root, { state: what.refs, binding: what.refs, status: what.worktree });
+      return;
+    }
     if (what.refs) {
       // refs covers .git/config too: the binding lives there (also changed from a terminal)
       void s.refreshBinding(root);
-      await s.refreshState(root);
-      await Promise.all([s.refreshLog(root), s.refreshStatus(root)]);
+      await refreshRefsThen(root, what.worktree, false);
     } else {
       await s.refreshStatus(root);
     }

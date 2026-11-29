@@ -2,7 +2,7 @@
 // Each op: asks for input/confirmation if needed, runs git, toasts the result,
 // records undo where it's safe, and refreshes the repo.
 import { git, errMsg, FETCH_SKIPPED, type Action, type CommitResult, type HeadGuard, type HeadInfo, type RefInfo } from "../api/git";
-import { repos, type RepoData, type UndoEntry } from "./repo";
+import { refreshAfterWrite, repos, type RepoData, type UndoEntry } from "./repo";
 import { settings } from "./settings";
 import { toast, promptDialog, confirmDialog, chooseDialog, openDialog } from "../components/ui";
 import { isLeaseFailure, isNonFastForward } from "../lib/pushErrors";
@@ -135,8 +135,15 @@ export async function run(root: string, label: string, fn: () => Promise<unknown
     if (entry && !opts.history) pushUndo(root, entry);
   }
   // Refresh outside the lock: a burst of quick ops (stage, stage, stage…) coalesces into one refresh.
+  // The fs watcher reports this op's own writes right after: refreshAfterWrite drops that echo (the
+  // log is re-read only if a ref / HEAD / stash moved). "status" ops leave ref events to the watcher.
   const r = repos();
-  if (r.repos[root]) await (opts.refresh === "status" ? r.refreshStatus(root) : r.refreshAll(root));
+  if (r.repos[root]) {
+    const statusOnly = opts.refresh === "status";
+    await refreshAfterWrite(root, { refs: !statusOnly, worktree: true }, () =>
+      statusOnly ? r.refreshStatus(root) : r.refreshAll(root),
+    );
+  }
   return ok;
 }
 
@@ -781,11 +788,10 @@ async function backgroundFetch(root: string): Promise<boolean> {
   } finally {
     bgFetches.delete(root);
   }
+  // One refresh path: re-read here and drop the watcher's echo of FETCH_HEAD / the remote refs. A fetch
+  // doesn't move HEAD, so the status is left alone and the log is re-read only if a ref changed.
   const r = repos();
-  if (ok && r.repos[root]) {
-    await r.refreshState(root);
-    await r.refreshLog(root);
-  }
+  if (ok && r.repos[root]) await refreshAfterWrite(root, { refs: true, worktree: false }, () => r.refreshRefs(root));
   return ok;
 }
 
@@ -1069,6 +1075,9 @@ export async function closeTab(root: string) {
   }
   // nobody will see the result of a background fetch any more
   if (bgFetches.has(root)) void git.cancelNetwork(root).catch(() => 0);
+  // per-repo bookkeeping (queues / bgFetches remove their own entries when they settle)
+  cancelled.delete(root);
+  fetchSkipToldFor.delete(root);
   repos().closeTab(root);
 }
 

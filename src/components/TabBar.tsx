@@ -133,12 +133,14 @@ export default function TabBar() {
   );
 }
 
-/** Icon + name of one tab: subscribes to just that repo's name / busy flag (not the whole repos map). */
+/** Icon + name of one tab: subscribes to just that repo's name / busy / loaded flags (not the whole repos map). */
 const TabLabel = memo(function TabLabel({ root }: { root: string }) {
-  const { name, busy } = useRepos(
+  const t = useT(m);
+  const { name, busy, unloaded } = useRepos(
     useShallow((s) => {
       const r = s.repos[root];
-      return { name: r?.info.name ?? "", busy: !!r?.busy };
+      // restored at startup and not opened yet, or unloaded after being inactive for long: loads on activation
+      return { name: r?.info.name ?? "", busy: !!r?.busy, unloaded: !!r && !r.loaded && !r.loading };
     }),
   );
   // the tab menu's "在 IDE 中打开" names this repo's editor, which depends on its project type
@@ -147,8 +149,18 @@ const TabLabel = memo(function TabLabel({ root }: { root: string }) {
   }, [root]);
   return (
     <>
-      {busy ? <LoaderCircle size={15} className="spin repo-tab-icon" /> : <GitBranch size={15} className="repo-tab-icon" />}
-      <span className="repo-tab-name ellipsis">{name || basename(root)}</span>
+      {busy ? (
+        <LoaderCircle size={15} className="spin repo-tab-icon" />
+      ) : (
+        <GitBranch size={15} className="repo-tab-icon" style={unloaded ? { opacity: 0.5 } : undefined} />
+      )}
+      <span
+        className="repo-tab-name ellipsis"
+        style={unloaded ? { opacity: 0.7 } : undefined}
+        title={unloaded ? t("tabNotLoaded", { path: root }) : undefined}
+      >
+        {name || basename(root)}
+      </span>
     </>
   );
 });

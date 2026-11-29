@@ -32,11 +32,12 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
             arg(a, "name")?,
         ))),
         "repo_state" => val(block_on(c::repo_state(arg(a, "repo")?))),
-        "log" => val(block_on(c::log(
+        "log" => block_on(c::log_json(
             arg(a, "repo")?,
             arg(a, "tips")?,
             arg(a, "limit")?,
-        ))),
+        ))
+        .and_then(|json| serde_json::from_str(&json).map_err(|e| e.to_string())),
         "commit_detail" => val(block_on(c::commit_detail(arg(a, "repo")?, arg(a, "sha")?))),
         "status" => val(block_on(c::status(arg(a, "repo")?))),
         "diff" => val(block_on(c::diff(arg(a, "repo")?, arg(a, "req")?))),
