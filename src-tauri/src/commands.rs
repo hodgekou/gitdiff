@@ -466,14 +466,85 @@ pub async fn clone_repo(url: String, parent: String, name: String) -> CmdResult<
     .await
 }
 
-/// Configured URLs of one remote, as written in the repo config (no `insteadOf`
-/// rewriting), for the edit dialog.
+/// URLs of one remote for the edit dialog, as git reads them from its config (no
+/// `insteadOf` rewriting).
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteUrls {
+    /// The URL git fetches from (the first one when several are configured).
     url: String,
-    /// Separate push URL, when one is configured.
+    /// Separate push URL, when one is configured (the first of several).
     push_url: Option<String>,
+    /// False when the URL can't be changed here (see `RemoteConfig`).
+    url_editable: bool,
+    push_url_editable: bool,
+}
+
+/// What git's config holds for one remote. A key is editable only when the repository's
+/// own config file is the single source of at most one value: `git remote set-url`
+/// and `git config --local` cannot change values that come from an included, global
+/// or per-worktree file, and with several values there is no telling which one a
+/// single text field stands for.
+struct RemoteConfig {
+    url: Vec<String>,
+    push_url: Vec<String>,
+    /// Defined in the repository's own config file (needed to rename it).
+    local: bool,
+    url_editable: bool,
+    push_url_editable: bool,
+}
+
+fn remote_config(repo: &Path, name: &str) -> RemoteConfig {
+    let values = |key: &str, local: bool| -> Vec<String> {
+        let key = format!("remote.{name}.{key}");
+        let mut args = vec!["config"];
+        if local {
+            args.push("--local");
+        }
+        args.extend(["--get-all", &key]);
+        git::try_run(repo, &args)
+            .map(|out| {
+                out.lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let (url, local_url) = (values("url", false), values("url", true));
+    let (push_url, local_push) = (values("pushurl", false), values("pushurl", true));
+    RemoteConfig {
+        local: !local_url.is_empty(),
+        url_editable: url.len() == 1 && url == local_url,
+        push_url_editable: push_url.len() <= 1 && push_url == local_push,
+        url,
+        push_url,
+    }
+}
+
+/// Hide the user-info part of URLs (`https://user:token@host/…` -> `https://***@host/…`)
+/// in text shown to the user: git echoes the URL it was given in its error messages.
+pub(crate) fn redact_credentials(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("://") {
+        let (head, tail) = rest.split_at(i + 3);
+        out.push_str(head);
+        let end = tail
+            .find(|c: char| c == '/' || c == '\'' || c == '"' || c.is_whitespace())
+            .unwrap_or(tail.len());
+        let authority = &tail[..end];
+        match authority.rfind('@') {
+            Some(at) => {
+                out.push_str("***");
+                out.push_str(&authority[at..]);
+            }
+            None => out.push_str(authority),
+        }
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 #[tauri::command]
@@ -481,17 +552,88 @@ pub async fn remote_urls(repo: String, name: String) -> CmdResult<RemoteUrls> {
     blocking(move || {
         let repo = v::dir(&repo)?;
         let n = v::remote(&name)?;
-        let get = |key: &str| {
-            git::try_run(&repo, &["config", "--get", &format!("remote.{n}.{key}")])
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        };
+        let cfg = remote_config(&repo, &n);
         Ok(RemoteUrls {
-            url: get("url").ok_or_else(|| format!("remote {n} 不存在或没有配置 URL"))?,
-            push_url: get("pushurl"),
+            url: cfg
+                .url
+                .first()
+                .cloned()
+                .ok_or_else(|| format!("remote {n} 不存在或没有配置 URL"))?,
+            push_url: cfg.push_url.first().cloned(),
+            url_editable: cfg.url_editable,
+            push_url_editable: cfg.push_url_editable,
         })
     })
     .await
+}
+
+/// Rename a remote and / or change its URLs. Everything that can be checked is checked
+/// before the first write, so a refused edit leaves the remote exactly as it was.
+fn edit_remote(
+    r: &Path,
+    name: &str,
+    new_name: &str,
+    url: Option<&str>,
+    push_url: Option<&str>,
+) -> Result<String, String> {
+    let old = v::remote(name)?;
+    let new = v::remote(new_name.trim())?;
+    let url = url.map(v::clone_url).transpose()?;
+    // None = leave as is, Some(None) = remove the separate push URL.
+    let push = match push_url.map(str::trim) {
+        None => None,
+        Some("") => Some(None),
+        Some(p) => Some(Some(v::clone_url(p)?)),
+    };
+    let cfg = remote_config(r, &old);
+    if cfg.url.is_empty() {
+        return Err(format!("remote {old} 不存在或没有配置 URL"));
+    }
+    let locked = |what: &str| {
+        format!(
+            "remote {old} 的{what}有多个值，或定义在仓库配置文件之外（include / 全局配置），无法在这里修改，请直接编辑 git 配置。未做任何改动。"
+        )
+    };
+    if new != old {
+        if !cfg.local {
+            return Err(locked("配置"));
+        }
+        let taken = git::run(r, &["remote"])?;
+        if taken.lines().any(|l| l.trim() == new) {
+            return Err(format!("remote {new} 已存在"));
+        }
+    }
+    if url.is_some() && !cfg.url_editable {
+        return Err(locked(" URL "));
+    }
+    if push.is_some() && !cfg.push_url_editable {
+        return Err(locked("推送 URL "));
+    }
+
+    if new != old {
+        // Also moves refs/remotes/<old>/* and the upstream of local branches.
+        git::run_verbose(r, &["remote", "rename", &old, &new])?;
+    }
+    if let Some(u) = &url {
+        git::run_verbose(r, &["remote", "set-url", &new, u])?;
+    }
+    match &push {
+        Some(Some(p)) => {
+            git::run_verbose(r, &["remote", "set-url", "--push", &new, p])?;
+        }
+        Some(None) => {
+            let key = format!("remote.{new}.pushurl");
+            if !cfg.push_url.is_empty() {
+                git::run_verbose(r, &["config", "--local", "--unset-all", &key])?;
+            }
+            // Never report success while git would still push somewhere else.
+            if !remote_config(r, &new).push_url.is_empty() {
+                return Err(format!("remote {new} 仍然配置了单独的推送 URL，未能移除"));
+            }
+        }
+        None => {}
+    }
+    Ok(String::new())
 }
 
 #[tauri::command]
@@ -2210,36 +2352,11 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
                 let n = v::remote(name.trim())?;
                 let u = v::clone_url(&url)?;
                 git::run_verbose(r, &["remote", "add", &n, &u])
+                    .map_err(|e| redact_credentials(&e))
             }
             Action::EditRemote { name, new_name, url, push_url } => {
-                // Validate everything first: nothing changes unless all of it can.
-                let old = v::remote(&name)?;
-                let new = v::remote(new_name.trim())?;
-                let url = url.as_deref().map(v::clone_url).transpose()?;
-                let push = match push_url.as_deref().map(str::trim) {
-                    None => None,
-                    Some("") => Some(None),
-                    Some(p) => Some(Some(v::clone_url(p)?)),
-                };
-                if new != old {
-                    // Also moves refs/remotes/<old>/* and the upstream of local branches.
-                    git::run_verbose(r, &["remote", "rename", &old, &new])?;
-                }
-                if let Some(u) = &url {
-                    git::run_verbose(r, &["remote", "set-url", &new, u])?;
-                }
-                match &push {
-                    Some(Some(p)) => {
-                        git::run_verbose(r, &["remote", "set-url", "--push", &new, p])?;
-                    }
-                    Some(None) => {
-                        // Exit code 5 when there is none: nothing to remove.
-                        let key = format!("remote.{new}.pushurl");
-                        let _ = git::try_run(r, &["config", "--local", "--unset-all", &key]);
-                    }
-                    None => {}
-                }
-                Ok(String::new())
+                edit_remote(r, &name, &new_name, url.as_deref(), push_url.as_deref())
+                    .map_err(|e| redact_credentials(&e))
             }
             Action::RemoveRemote { name } => {
                 let n = v::remote(&name)?;

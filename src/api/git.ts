@@ -106,6 +106,9 @@ export interface RemoteUrls {
   url: string;
   /** separate push URL, when one is configured */
   pushUrl: string | null;
+  /** false: several values, or defined outside the repo's own config file; can't be changed here */
+  urlEditable: boolean;
+  pushUrlEditable: boolean;
 }
 
 /** Error prefix of a background fetch the backend skipped for safety. */

@@ -774,24 +774,29 @@ export async function editRemote(root: string, name: string) {
     return false;
   }
   const taken = (st(root)?.remotes ?? []).filter((x) => x !== name);
+  // A URL that can't be changed here (several values, or defined outside the repo's own config file)
+  // gets no field: the backend would refuse the whole edit.
   const r = await openDialog({
     title: m.t("editRemoteTitle", { name }),
+    message: cur.urlEditable && cur.pushUrlEditable ? undefined : m.t("remoteUrlsLocked"),
     fields: [
       { key: "name", label: m.t("remoteName"), initial: name },
-      { key: "url", label: m.t("remoteUrl"), initial: cur.url },
-      { key: "pushUrl", label: m.t("remotePushUrl"), initial: cur.pushUrl ?? "", placeholder: m.t("remotePushUrlHint") },
+      ...(cur.urlEditable ? [{ key: "url", label: m.t("remoteUrl"), initial: cur.url }] : []),
+      ...(cur.pushUrlEditable
+        ? [{ key: "pushUrl", label: m.t("remotePushUrl"), initial: cur.pushUrl ?? "", placeholder: m.t("remotePushUrlHint") }]
+        : []),
     ],
     okText: common.t("save"),
     // An untouched URL is never re-validated: existing remotes may use forms the dialog would not accept.
     validate: (v) =>
       remoteNameError(v.name.trim(), taken) ??
-      (v.url.trim() === cur.url ? null : remoteUrlError(v.url.trim())) ??
-      (!v.pushUrl.trim() || v.pushUrl.trim() === cur.pushUrl ? null : remoteUrlError(v.pushUrl.trim())),
+      (!cur.urlEditable || v.url.trim() === cur.url ? null : remoteUrlError(v.url.trim())) ??
+      (!cur.pushUrlEditable || !v.pushUrl.trim() || v.pushUrl.trim() === cur.pushUrl ? null : remoteUrlError(v.pushUrl.trim())),
   });
   if (!r) return false;
   const newName = r.values.name.trim();
-  const url = r.values.url.trim();
-  const pushUrl = r.values.pushUrl.trim();
+  const url = cur.urlEditable ? r.values.url.trim() : cur.url;
+  const pushUrl = cur.pushUrlEditable ? r.values.pushUrl.trim() : (cur.pushUrl ?? "");
   const renamed = newName !== name;
   const urlChanged = url !== cur.url;
   const pushChanged = pushUrl !== (cur.pushUrl ?? "");

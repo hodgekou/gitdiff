@@ -1876,6 +1876,88 @@ fn remotes_can_be_added_edited_and_removed() {
     .unwrap();
     assert!(sh(&dir, &["remote"]).trim().is_empty());
     assert!(block(remote_urls(r.clone(), "upstream".into())).is_err());
+
+    // Several push URLs: one text field can't stand for them, so the URL part of an
+    // edit is refused before anything is written (no half-applied rename / fetch URL).
+    sh(&dir, &["remote", "add", "multi", url2]);
+    for p in [
+        "https://example.invalid/p1.git",
+        "https://example.invalid/p2.git",
+    ] {
+        sh(&dir, &["config", "--add", "remote.multi.pushurl", p]);
+    }
+    let before = sh(&dir, &["config", "--get-regexp", "^remote\\."]);
+    assert_eq!(urls("multi")["urlEditable"], true);
+    assert_eq!(urls("multi")["pushUrlEditable"], false);
+    assert_eq!(urls("multi")["pushUrl"], "https://example.invalid/p1.git");
+    for push in ["https://user:secret@example.invalid/new.git", ""] {
+        let err = act(
+            &r,
+            serde_json::json!({"type":"editRemote","name":"multi","newName":"renamed","url":"https://example.invalid/other.git","pushUrl":push}),
+        )
+        .unwrap_err();
+        assert!(!err.contains("secret"), "{err}");
+    }
+    assert_eq!(sh(&dir, &["config", "--get-regexp", "^remote\\."]), before);
+    // renaming it alone is fine
+    act(
+        &r,
+        serde_json::json!({"type":"editRemote","name":"multi","newName":"renamed"}),
+    )
+    .unwrap();
+    assert_eq!(sh(&dir, &["remote"]).trim(), "renamed");
+    // a name that is taken is refused before the URL is touched
+    sh(&dir, &["remote", "add", "taken", url2]);
+    assert!(act(
+        &r,
+        serde_json::json!({"type":"editRemote","name":"taken","newName":"renamed","url":"https://example.invalid/other.git"}),
+    )
+    .is_err());
+    assert_eq!(urls("taken")["url"], url2);
+
+    // A push URL that comes from an included file can't be removed from here: the edit
+    // must fail instead of reporting success while git still pushes to it.
+    let inc = dir.join("inc.gitconfig");
+    std::fs::write(
+        &inc,
+        "[remote \"taken\"]\n\tpushurl = https://example.invalid/included.git\n",
+    )
+    .unwrap();
+    sh(&dir, &["config", "include.path", &s(&inc)]);
+    assert_eq!(
+        urls("taken")["pushUrl"],
+        "https://example.invalid/included.git"
+    );
+    assert_eq!(urls("taken")["pushUrlEditable"], false);
+    assert!(act(
+        &r,
+        serde_json::json!({"type":"editRemote","name":"taken","newName":"taken","pushUrl":""}),
+    )
+    .is_err());
+    assert_eq!(
+        sh(&dir, &["remote", "get-url", "--push", "taken"]).trim(),
+        "https://example.invalid/included.git"
+    );
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&origin);
+}
+
+#[test]
+fn credentials_in_urls_are_redacted() {
+    for (text, want) in [
+        (
+            "fatal: could not set 'remote.x.pushurl' to 'https://user:tok@host.example/o/r.git'",
+            "fatal: could not set 'remote.x.pushurl' to 'https://***@host.example/o/r.git'",
+        ),
+        (
+            "ssh://git@host:22/a.git and https://host/a@b",
+            "ssh://***@host:22/a.git and https://host/a@b",
+        ),
+        ("https://a:p@ss@host/x", "https://***@host/x"),
+        ("git@host:o/r.git, no scheme", "git@host:o/r.git, no scheme"),
+        ("ends with https://u:p@host", "ends with https://***@host"),
+        ("中文 https://host/路径 ok", "中文 https://host/路径 ok"),
+    ] {
+        assert_eq!(redact_credentials(text), want);
+    }
 }
