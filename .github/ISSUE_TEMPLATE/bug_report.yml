@@ -11,6 +11,16 @@ body:
         - Windows
     validations:
       required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How GitDiff was installed
+      options:
+        - Install script (install.sh / install.ps1)
+        - Disk image (.dmg)
+        - Setup program (-setup.exe)
+        - MSI package (.msi)
+        - Built from source
   - type: textarea
     id: what
     attributes:
