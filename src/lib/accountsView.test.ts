@@ -169,8 +169,24 @@ test("apply-to-all summary", () => {
   const r = (status: string): ApplyResult => ({ repo: "/r", status: status as ApplyResult["status"], detail: null });
   const c = countApply([r("applied"), r("applied"), r("bound"), r("no_github"), r("other_owner"), r("error"), r("from-the-future")]);
   assert.deepEqual(c, { applied: 2, bound: 1, no_github: 1, other_owner: 1, error: 2 });
-  assert.equal(applySummary(countApply([r("applied")]), "octocat"), "已将 1 个仓库绑定到 @octocat");
-  assert.equal(applySummary(c, "octocat").split("\n").length, 5);
+  assert.equal(applySummary([r("applied")], "octocat"), "已将 1 个仓库绑定到 @octocat");
+  const all = [r("applied"), r("bound"), r("no_github"), r("other_owner"), { repo: "/x", status: "error" as const, detail: "boom" }];
+  const lines = applySummary(all, "octocat").split("\n");
+  assert.equal(lines.length, 6);
+  assert.equal(lines[5], "/x: boom");
+});
+
+test("bind form follows the backend's name / email rules", () => {
+  const ok = { login: "octocat", alias: "gh", name: "Octo Cat", email: "1+octocat@users.noreply.github.com" };
+  assert.equal(validateBind(ok), null);
+  assert.equal(validateBind({ ...ok, name: "  Octo  " }), null);
+  for (const name of ["-n", "--author=x", "a<b", "a>b", "a\nb", "a\u0007b", "a\u0085b", "x".repeat(201)]) {
+    assert.notEqual(validateBind({ ...ok, name }), null, JSON.stringify(name));
+  }
+  assert.equal(validateBind({ ...ok, name: "名".repeat(200) }), null);
+  for (const email of ["-x@a.b", "a@b", "a b@c.d", "a@b@c.d", "@c.d", "a@.c.d", "a@-c.d", "a@c.d.", "a@c..d", "a,b@c.d", "a;b@c.d", "<a@c.d>"]) {
+    assert.notEqual(validateBind({ ...ok, email }), null, email);
+  }
 });
 
 test("English texts", () => {

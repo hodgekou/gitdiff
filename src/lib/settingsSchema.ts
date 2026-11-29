@@ -4,6 +4,7 @@
 // crash a consumer (e.g. `hiddenRefs: null` used to break every log refresh).
 import type { CustomEditor } from "../api/editors";
 import { m } from "../i18n/locales/lib.ts";
+import { validateBind } from "./accountsView.ts";
 
 export type Theme = "system" | "light" | "dark";
 /** UI language: follow the OS, or a fixed locale. */
@@ -163,8 +164,9 @@ function defaultAccount(v: unknown): DefaultAccount | null {
   const text = (x: unknown, max: number): x is string => typeof x === "string" && x.length > 0 && x.length <= max && !/[\u0000-\u001f]/.test(x);
   if (!text(login, 39) || !/^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/.test(login)) return null;
   if (!text(alias, 253) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(alias)) return null;
-  if (!text(name, 200) || /[<>]/.test(name)) return null;
-  if (!text(email, 254) || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)) return null;
+  if (!text(name, 800) || !text(email, 254) || name !== name.trim() || email !== email.trim()) return null;
+  // the same name / email rules as the form (and the backend): a stored default is always applicable
+  if (validateBind({ login, alias, name, email }) !== null) return null;
   return { login, alias, name, email };
 }
 

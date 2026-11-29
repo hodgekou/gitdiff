@@ -101,16 +101,30 @@ export function suggestedEmail(noreply: string | null): { email: string; hint: s
   return { email: "", hint: m.t("noreplyUnavailable") };
 }
 
-/** Validation error of the bind form, or null. */
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+
+/** Same rule as the backend's `validate_email` (accounts.rs): what passes here is never refused there. */
+function validEmail(email: string): boolean {
+  if (!email || email.length > 254 || email.startsWith("-") || CONTROL.test(email) || /[\s<>,;]/.test(email)) return false;
+  const at = email.indexOf("@");
+  if (at <= 0) return false;
+  const domain = email.slice(at + 1);
+  return domain.includes(".") && !domain.includes("@") && !/^[.-]/.test(domain) && !domain.endsWith(".") && !domain.includes("..");
+}
+
+/**
+ * Validation error of the bind form, or null. Mirrors the backend's `validate_name` / `validate_email`:
+ * a default account saved from this form must be one the backend accepts when it is applied later.
+ */
 export function validateBind(req: Partial<BindRequest>): string | null {
   const name = req.name?.trim() ?? "";
   const email = req.email?.trim() ?? "";
   if (!req.login) return m.t("bindNoAccount");
   if (!req.alias) return m.t("bindNoAlias");
   if (!name) return m.t("bindNoName");
-  if (name.length > 200 || /[<>\r\n]/.test(name)) return m.t("bindBadName");
+  if ([...name].length > 200 || name.startsWith("-") || CONTROL.test(name) || /[<>]/.test(name)) return m.t("bindBadName");
   if (!email) return m.t("bindNoEmail");
-  if (email.length > 254 || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)) return m.t("bindBadEmail");
+  if (!validEmail(email)) return m.t("bindBadEmail");
   return null;
 }
 
@@ -142,12 +156,17 @@ export function countApply(results: readonly ApplyResult[]): ApplyCounts {
   return c;
 }
 
-/** One line per non-empty outcome of "apply the default account to all repositories". */
-export function applySummary(c: ApplyCounts, login: string): string {
+/** One line per non-empty outcome of "apply the default account to all repositories" (+ the first error). */
+export function applySummary(results: readonly ApplyResult[], login: string): string {
+  const c = countApply(results);
   const lines = [m.t("applyApplied", { n: c.applied, login })];
   if (c.bound) lines.push(m.t("applyBound", { n: c.bound }));
   if (c.other_owner) lines.push(m.t("applyOtherOwner", { n: c.other_owner }));
   if (c.no_github) lines.push(m.t("applyNoGithub", { n: c.no_github }));
-  if (c.error) lines.push(m.t("applyError", { n: c.error }));
+  if (c.error) {
+    lines.push(m.t("applyError", { n: c.error }));
+    const first = results.find((r) => !(r.status in c) || r.status === "error");
+    if (first?.detail) lines.push(`${first.repo}: ${first.detail}`);
+  }
   return lines.join("\n");
 }

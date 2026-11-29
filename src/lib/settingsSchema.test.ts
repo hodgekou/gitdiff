@@ -166,6 +166,10 @@ test("default account: kept when well-formed, dropped otherwise", () => {
     { ...ok, alias: "" },
     { ...ok, name: "a\nb" },
     { ...ok, name: "<x>" },
+    { ...ok, name: "-n" },
+    { ...ok, name: " padded " },
+    { ...ok, email: "-x@a.b" },
+    { ...ok, email: "a@b..c" },
     { ...ok, email: "nope" },
     { ...ok, email: undefined },
   ]) {

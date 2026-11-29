@@ -23,9 +23,9 @@ export const m = defineMessages({
     // accountsView.ts — toolbar badge
     applyApplied: "已将 {n} 个仓库绑定到 @{login}",
     applyBound: "{n} 个已绑定其他账号，保持不变",
-    applyOtherOwner: "{n} 个属于你的其他账号，未绑定（可在工具栏单独绑定）",
+    applyOtherOwner: "{n} 个属于你的其他账号，保持不变（可在工具栏单独绑定）",
     applyNoGithub: "{n} 个没有 GitHub 远程，已跳过",
-    applyError: "{n} 个处理失败（目录不存在或不是 git 仓库）",
+    applyError: "{n} 个处理失败",
     badgeUnbound: "未绑定账号",
     badgeUnboundTitle: "此仓库未绑定 GitHub 账号\n点击绑定，提交时会校验作者邮箱",
     badgeOkTitle: "已绑定 {who}（SSH 别名 {alias}）\n提交身份：{identity}",
@@ -45,7 +45,7 @@ export const m = defineMessages({
     bindNoAccount: "请选择账号",
     bindNoAlias: "请选择 SSH 别名",
     bindNoName: "请填写提交姓名",
-    bindBadName: "提交姓名不能包含 < > 或换行",
+    bindBadName: "提交姓名不能以 - 开头，不能包含 < > 或换行，最多 200 个字符",
     bindNoEmail: "请填写提交邮箱",
     bindBadEmail: "提交邮箱格式不正确",
 
@@ -76,9 +76,9 @@ export const m = defineMessages({
 
     applyApplied: "Bound {n} repositories to @{login}",
     applyBound: "{n} already bound to an account, left as they are",
-    applyOtherOwner: "{n} belong to another of your accounts, left unbound (bind them from the toolbar)",
+    applyOtherOwner: "{n} belong to another of your accounts, left as they are (bind them from the toolbar)",
     applyNoGithub: "{n} have no GitHub remote, skipped",
-    applyError: "{n} failed (folder missing or not a git repository)",
+    applyError: "{n} failed",
     badgeUnbound: "No account",
     badgeUnboundTitle: "This repository isn't bound to a GitHub account\nClick to bind one; commits will then check the author email",
     badgeOkTitle: "Bound to {who} (SSH alias {alias})\nCommit identity: {identity}",
@@ -96,7 +96,7 @@ export const m = defineMessages({
     bindNoAccount: "Choose an account",
     bindNoAlias: "Choose an SSH alias",
     bindNoName: "Enter a commit name",
-    bindBadName: "The commit name can't contain <, > or line breaks",
+    bindBadName: "The commit name can't start with -, contain <, > or line breaks, or exceed 200 characters",
     bindNoEmail: "Enter a commit email",
     bindBadEmail: "The commit email is not valid",
 

@@ -103,7 +103,8 @@ pub enum ApplyStatus {
     Bound,
     /// no github.com remote: nothing to bind
     NoGithub,
-    /// a remote's owner is another detected account (kept unbound, unless `overwrite`)
+    /// a remote's owner is another detected account (kept as it is, unless `overwrite`),
+    /// or a remote is written with another account's ssh alias (always kept as it is)
     OtherOwner,
     Error,
 }
@@ -849,6 +850,11 @@ impl Repo<'_> {
         out
     }
 
+    /// The push URL git actually uses (pushurl, insteadOf / pushInsteadOf applied).
+    fn effective_push_url(&self, remote: &str) -> Option<String> {
+        self.get(&["remote", "get-url", "--push", remote])
+    }
+
     /// The fetch URL git actually uses (insteadOf applied).
     fn effective_url(&self, remote: &str) -> Option<String> {
         self.get(&["remote", "get-url", remote])
@@ -1090,9 +1096,85 @@ fn suggest_login(repo: &Repo, report: &AccountsReport) -> Option<String> {
     owner_login(repo, report)
 }
 
+/// The account behind a remote that is written with an ssh alias other than `req`'s and
+/// not authenticating as `req.login` (the alias itself when its login is unknown). The
+/// insteadOf rules of a binding only rewrite github.com URLs, so such a remote would keep
+/// fetching and pushing as that account whatever the repository is bound to.
+fn foreign_alias(repo: &Repo, req: &BindRequest, report: &AccountsReport) -> Option<String> {
+    for (_, raw) in repo.remotes() {
+        let Some(u) = parse_remote_url(&raw) else {
+            continue;
+        };
+        if is_github_host(&u.host)
+            || u.host == req.alias
+            || !report.probes.iter().any(|p| p.alias == u.host)
+        {
+            continue;
+        }
+        let login = report
+            .accounts
+            .iter()
+            .find(|a| a.aliases.iter().any(|x| x == &u.host))
+            .map(|a| a.login.as_str());
+        match login {
+            Some(l) if l.eq_ignore_ascii_case(&req.login) => {}
+            Some(l) => return Some(l.to_string()),
+            None => return Some(u.host),
+        }
+    }
+    None
+}
+
+/// A detected account other than `login` that owns one of the GitHub remotes (every
+/// remote is checked, not only the first whose owner is a detected account).
+fn foreign_owner(repo: &Repo, login: &str, report: &AccountsReport) -> Option<String> {
+    for (_, raw) in repo.remotes() {
+        let Some(u) = parse_remote_url(&raw).filter(|u| is_github_remote(&u.host, report)) else {
+            continue;
+        };
+        if u.owner.eq_ignore_ascii_case(login) {
+            continue;
+        }
+        if let Some(a) = report
+            .accounts
+            .iter()
+            .find(|a| a.login.eq_ignore_ascii_case(&u.owner))
+        {
+            return Some(a.login.clone());
+        }
+    }
+    None
+}
+
+/// Remotes written with a github.com URL whose effective fetch or push URL does not go
+/// through `alias` (a higher-priority insteadOf / pushInsteadOf rule, a pushurl…).
+fn off_alias_remotes(repo: &Repo, alias: &str) -> Vec<String> {
+    if alias.eq_ignore_ascii_case(GITHUB) {
+        return Vec::new();
+    }
+    let base = format!("git@{alias}:");
+    let mut out = Vec::new();
+    for (name, raw) in repo.remotes() {
+        if !parse_remote_url(&raw).is_some_and(|u| is_github_host(&u.host)) {
+            continue;
+        }
+        for eff in [repo.effective_url(&name), repo.effective_push_url(&name)] {
+            let eff = eff.unwrap_or_default();
+            if !eff.starts_with(&base) {
+                out.push(format!("{name} → {eff}"));
+                break;
+            }
+        }
+    }
+    out
+}
+
 /// Bind `repo` to the default account `req` (already validated) when that is safe to do
 /// without asking: it has a GitHub remote, is not bound yet, and no remote belongs to
-/// another detected account. `overwrite` skips the last two checks.
+/// another detected account. `overwrite` skips the "not bound" and "owner" checks, but
+/// never binds a repository with a remote on another account's ssh alias: its transport
+/// would stay on that account. `Applied` means the commit identity *and* the transport
+/// of every github.com remote now belong to the default account.
 fn apply_default(
     repo: &Repo,
     req: &BindRequest,
@@ -1107,19 +1189,37 @@ fn apply_default(
     if !has_github {
         return (ApplyStatus::NoGithub, None);
     }
+    let bound = repo.local("gitdiff.account");
     if !overwrite {
-        if let Some(bound) = repo.local("gitdiff.account") {
+        if let Some(bound) = bound {
             return (ApplyStatus::Bound, Some(bound));
         }
-        if let Some(owner) =
-            owner_login(repo, report).filter(|o| !o.eq_ignore_ascii_case(&req.login))
-        {
+    }
+    if let Some(other) = foreign_alias(repo, req, report) {
+        return (ApplyStatus::OtherOwner, Some(other));
+    }
+    if !overwrite {
+        if let Some(owner) = foreign_owner(repo, &req.login, report) {
             return (ApplyStatus::OtherOwner, Some(owner));
         }
     }
-    match apply_binding(repo, req) {
-        Ok(()) => (ApplyStatus::Applied, None),
-        Err(e) => (ApplyStatus::Error, Some(e)),
+    if let Err(e) = apply_binding(repo, req) {
+        return (ApplyStatus::Error, Some(e));
+    }
+    let off = off_alias_remotes(repo, &req.alias);
+    if off.is_empty() {
+        (ApplyStatus::Applied, None)
+    } else {
+        // The identity is written, the transport is not the account's: the toolbar badge
+        // shows the binding as broken (read_binding reports the same remotes).
+        (
+            ApplyStatus::Error,
+            Some(format!(
+                "远程没有经过 git@{}:（{}）",
+                req.alias,
+                off.join("，")
+            )),
+        )
     }
 }
 
@@ -2013,6 +2113,113 @@ mod tests {
         unbind_repo(&repo).unwrap();
         f.git(&["remote", "set-url", "origin", "git@gh-work:o/r.git"]);
         assert_eq!(status(false), (ApplyStatus::Applied, None));
+    }
+
+    fn two_account_report() -> AccountsReport {
+        let probes = vec![
+            probe_ok("gh-work", "work-user", &[]),
+            probe_ok("gh-work2", "work-user", &[]),
+            probe_ok("gh-me", "me", &[]),
+        ];
+        AccountsReport {
+            accounts: group_accounts(&probes),
+            probes,
+            ssh_config: None,
+        }
+    }
+
+    /// A remote written with another account's ssh alias keeps fetching and pushing as
+    /// that account: the default account must not take over the commit identity.
+    #[test]
+    fn default_account_never_takes_a_repo_on_another_alias() {
+        let f = Fixture::new("default-alias", "");
+        let env = f.env();
+        let repo = Repo {
+            dir: &f.repo,
+            env: &env,
+        };
+        let report = two_account_report();
+        let r = req("gh-work");
+        f.git(&["remote", "add", "origin", "git@gh-me:o/r.git"]);
+        for overwrite in [false, true] {
+            assert_eq!(
+                apply_default(&repo, &r, &report, overwrite),
+                (ApplyStatus::OtherOwner, Some("me".into()))
+            );
+        }
+        assert!(read_binding(&repo, &[]).is_none());
+        assert!(!f.local_config().contains("[user]"), "{}", f.local_config());
+        assert_eq!(f.url("origin"), "git@gh-me:o/r.git");
+        assert_eq!(
+            f.git(&["remote", "get-url", "--push", "origin"]),
+            "git@gh-me:o/r.git"
+        );
+
+        // another alias of the default account itself is no conflict
+        f.git(&["remote", "set-url", "origin", "git@gh-work2:o/r.git"]);
+        assert_eq!(
+            apply_default(&repo, &r, &report, false),
+            (ApplyStatus::Applied, None)
+        );
+    }
+
+    /// Every remote is checked for another account's owner, not only the first match.
+    #[test]
+    fn default_account_checks_every_remote_owner() {
+        let f = Fixture::new("default-owners", "");
+        let env = f.env();
+        let repo = Repo {
+            dir: &f.repo,
+            env: &env,
+        };
+        let report = two_account_report();
+        let r = req("gh-work");
+        f.git(&["remote", "add", "origin", "git@github.com:work-user/r.git"]);
+        f.git(&["remote", "add", "fork", "https://github.com/ME/r.git"]);
+        assert_eq!(
+            apply_default(&repo, &r, &report, false),
+            (ApplyStatus::OtherOwner, Some("me".into()))
+        );
+        assert!(read_binding(&repo, &[]).is_none());
+        f.git(&["remote", "remove", "fork"]);
+        assert_eq!(
+            apply_default(&repo, &r, &report, false),
+            (ApplyStatus::Applied, None)
+        );
+    }
+
+    /// `Applied` is only reported when fetch and push really go through the alias.
+    #[test]
+    fn default_account_reports_transport_left_elsewhere() {
+        let f = Fixture::new("default-push", "");
+        let env = f.env();
+        let repo = Repo {
+            dir: &f.repo,
+            env: &env,
+        };
+        let report = two_account_report();
+        f.git(&["remote", "add", "origin", "https://github.com/o/r.git"]);
+        // a pushurl no insteadOf rule of the binding matches
+        f.git(&[
+            "config",
+            "remote.origin.pushurl",
+            "git@ssh.github.com:o/r.git",
+        ]);
+        let (status, detail) = apply_default(&repo, &req("gh-work"), &report, false);
+        assert_eq!(status, ApplyStatus::Error);
+        assert!(
+            detail.as_deref().is_some_and(|d| d.contains("origin")),
+            "{detail:?}"
+        );
+        f.git(&["config", "--unset", "remote.origin.pushurl"]);
+        assert_eq!(
+            apply_default(&repo, &req("gh-work"), &report, true),
+            (ApplyStatus::Applied, None)
+        );
+        assert_eq!(
+            f.git(&["remote", "get-url", "--push", "origin"]),
+            "git@gh-work:o/r.git"
+        );
     }
 
     /// Detection against this machine's real ~/.ssh/config (network). Prints logins,
