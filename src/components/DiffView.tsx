@@ -1,10 +1,12 @@
-// Center-pane file viewer: diff in hunk / inline / split mode with hunk & line staging,
+// Center-pane file viewer: diff (unified or split layout, changed hunks only or the full file) with
+// hunk & line staging,
 // plus File View, Blame and History of the file. Reads the active repo's center.target.
 //
 // Layout: a header (status, path, Staged / Unstaged badge, the one primary action, close) and ONE toolbar
-// row: [Diff | File | Blame | History] [diff layout]  ···  [↑] [↓] [editor] [⋯]. The toolbar never
-// scrolls: as the pane narrows the layout control becomes a dropdown, the view labels become icons, and
-// finally prev / next and the layout move into the "⋯" menu (tiers measured with a ResizeObserver).
+// row: [Diff | File | Blame | History] [Unified | Split] [Changes | Full]  ···  [↑] [↓] [editor] [⋯].
+// Layout and range are independent (e.g. split + changes only, like GitHub). The toolbar never scrolls:
+// as the pane narrows the two diff controls merge into one dropdown, the view labels become icons, and
+// finally prev / next and the diff options move into the "⋯" menu (tiers measured with a ResizeObserver).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
 import {
   ArrowDown,
@@ -15,16 +17,18 @@ import {
   Ellipsis,
   FileDiff,
   FileText,
+  FoldVertical,
   History as HistoryIcon,
-  ListCollapse,
   Rows3,
+  UnfoldVertical,
   SquarePen,
   UserRound,
   X,
 } from "lucide-react";
 import { git, errMsg, type Conflict, type WorkStatus } from "../api/git";
 import { useRepos, useStatusTick, type DiffTarget } from "../store/repo";
-import { useSettings, type DiffMode } from "../store/settings";
+import { useSettings, type DiffLayout, type DiffMode, type DiffRange } from "../store/settings";
+import { DIFF_CONTEXT_CHOICES } from "../lib/settingsSchema";
 import { resolveWith, stageFiles, unstageFiles } from "../store/ops";
 import { confirmDialog, showMenu, toast, type MenuItem } from "./ui";
 import { openInEditor, useChosenEditor } from "../store/editors";
@@ -53,10 +57,13 @@ const VIEWS: { view: View; label: MsgKey; tip: MsgKey; icon: typeof Rows3 }[] = 
   { view: "history", label: "viewHistory", tip: "viewHistoryTip", icon: HistoryIcon },
 ];
 
-const MODES: { mode: DiffMode; label: MsgKey; tip: MsgKey; icon: typeof Rows3 }[] = [
-  { mode: "hunk", label: "modeHunk", tip: "modeHunkTip", icon: ListCollapse },
-  { mode: "inline", label: "modeInline", tip: "modeInlineTip", icon: Rows3 },
-  { mode: "split", label: "modeSplit", tip: "modeSplitTip", icon: Columns2 },
+const LAYOUTS: { value: DiffLayout; label: MsgKey; tip: MsgKey; icon: typeof Rows3 }[] = [
+  { value: "unified", label: "layoutUnified", tip: "layoutUnifiedTip", icon: Rows3 },
+  { value: "split", label: "layoutSplit", tip: "layoutSplitTip", icon: Columns2 },
+];
+const RANGES: { value: DiffRange; label: MsgKey; tip: MsgKey; icon: typeof Rows3 }[] = [
+  { value: "hunks", label: "rangeHunks", tip: "rangeHunksTip", icon: FoldVertical },
+  { value: "full", label: "rangeFull", tip: "rangeFullTip", icon: UnfoldVertical },
 ];
 
 /**
@@ -68,9 +75,10 @@ const MODES: { mode: DiffMode; label: MsgKey; tip: MsgKey; icon: typeof Rows3 }[
  */
 type Tier = "full" | "labels" | "icons" | "tiny";
 function tierFor(width: number): Tier {
-  if (width >= 620) return "full";
-  if (width >= 540) return "labels";
-  if (width >= 360) return "icons";
+  // full: view labels + [Unified|Split] + [Changes|Full file] with labels
+  if (width >= 780) return "full";
+  if (width >= 560) return "labels";
+  if (width >= 380) return "icons";
   return "tiny";
 }
 
@@ -159,7 +167,10 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
   const conflict = live.conflict;
   const closeDiff = useRepos((s) => s.closeDiff);
   // narrow selectors: the settings store also holds splitter sizes etc. that change while dragging
-  const diffMode = useSettings((s) => s.diffMode);
+  const diffLayout = useSettings((s) => s.diffLayout);
+  const diffRange = useSettings((s) => s.diffRange);
+  const diffContext = useSettings((s) => s.diffContext);
+  const diffMode: DiffMode = useMemo(() => ({ layout: diffLayout, range: diffRange, context: diffContext }), [diffLayout, diffRange, diffContext]);
   const showWhitespace = useSettings((s) => s.showWhitespace);
   const ignoreWhitespace = useSettings((s) => s.ignoreWhitespace);
   const set = useSettings((s) => s.set);
@@ -302,18 +313,34 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
   };
   const iconsOnly = tier === "icons" || tier === "tiny";
 
-  // ---- diff layout (hunk / inline / split): only meaningful where a diff is shown
+  // ---- diff options (layout × range, context lines): only meaningful where a diff is shown
   const showModes = diffLike;
-  // narrowest pane: layout + prev / next move into "⋯"
+  // narrowest pane: diff options + prev / next move into "⋯"
   const tiny = tier === "tiny";
-  const curMode = MODES.find((x) => x.mode === diffMode) ?? MODES[0];
-  const setMode = (mode: DiffMode) => set({ diffMode: mode });
-  const modeItems = (): MenuItem[] =>
-    MODES.map(({ mode, label, icon: Icon }) => ({
+  const curLayout = LAYOUTS.find((x) => x.value === diffLayout) ?? LAYOUTS[0];
+  const curRange = RANGES.find((x) => x.value === diffRange) ?? RANGES[0];
+  const contextItem = (): MenuItem => ({
+    label: t("contextGroup"),
+    icon: <FoldVertical size={16} />,
+    disabled: diffRange !== "hunks",
+    submenu: DIFF_CONTEXT_CHOICES.map(
+      (n): MenuItem => ({ label: t("contextLines", { n }), icon: checkIcon(diffContext === n), onClick: () => set({ diffContext: n }) }),
+    ),
+  });
+  const modeItems = (): MenuItem[] => [
+    ...LAYOUTS.map(({ value, label, icon: Icon }): MenuItem => ({
       label: t(label),
-      icon: diffMode === mode ? <Check size={16} /> : <Icon size={16} />,
-      onClick: () => setMode(mode),
-    }));
+      icon: diffLayout === value ? <Check size={16} /> : <Icon size={16} />,
+      onClick: () => set({ diffLayout: value }),
+    })),
+    "sep",
+    ...RANGES.map(({ value, label, icon: Icon }): MenuItem => ({
+      label: t(label),
+      icon: diffRange === value ? <Check size={16} /> : <Icon size={16} />,
+      onClick: () => set({ diffRange: value }),
+    })),
+    contextItem(),
+  ];
 
   // ---- "⋯": less-used actions (+ whatever the current width pushed out of the row)
   const wsActive = ignoreWhitespace && diffLike;
@@ -327,6 +354,7 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
       );
     }
     if (tiny && showModes) items.push(...modeItems(), "sep");
+    else if (tier === "full" && showModes) items.push(contextItem(), "sep");
     items.push(
       { label: t("showWs"), icon: checkIcon(showWhitespace), hint: "¶", onClick: () => set({ showWhitespace: !showWhitespace }) },
       {
@@ -465,29 +493,47 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
         </div>
 
         {showModes && !tiny && tier === "full" && (
-          <div className="seg dv-seg" role="group" aria-label={t("modeGroup")}>
-            {MODES.map(({ mode, label, tip, icon: Icon }) => (
-              <button
-                key={mode}
-                className={diffMode === mode ? "active" : ""}
-                aria-pressed={diffMode === mode}
-                aria-label={t(label)}
-                title={t(tip)}
-                onClick={() => setMode(mode)}
-              >
-                <Icon size={15} />
-              </button>
-            ))}
-          </div>
+          <>
+            <div className="seg dv-seg" role="group" aria-label={t("layoutGroup")}>
+              {LAYOUTS.map(({ value, label, tip, icon: Icon }) => (
+                <button
+                  key={value}
+                  className={diffLayout === value ? "active" : ""}
+                  aria-pressed={diffLayout === value}
+                  aria-label={t(label)}
+                  title={t(tip)}
+                  onClick={() => set({ diffLayout: value })}
+                >
+                  <Icon size={15} />
+                </button>
+              ))}
+            </div>
+            <div className="seg dv-seg" role="group" aria-label={t("rangeGroup")}>
+              {RANGES.map(({ value, label, tip, icon: Icon }) => (
+                <button
+                  key={value}
+                  className={diffRange === value ? "active" : ""}
+                  aria-pressed={diffRange === value}
+                  aria-label={t(label)}
+                  title={t(tip)}
+                  onClick={() => set({ diffRange: value })}
+                >
+                  <Icon size={15} />
+                  <span>{t(label)}</span>
+                </button>
+              ))}
+            </div>
+          </>
         )}
         {showModes && !tiny && tier !== "full" && (
           <button
             className="dv-tbtn dv-dropdown"
             {...modeMenu}
-            aria-label={`${t("modeGroup")}: ${t(curMode.label)}`}
-            title={`${t("modeGroup")}: ${t(curMode.tip)}`}
+            aria-label={`${t("modeGroup")}: ${t(curLayout.label)} · ${t(curRange.label)}`}
+            title={`${t(curLayout.tip)}\n${t(curRange.tip)}`}
           >
-            <curMode.icon size={15} />
+            <curLayout.icon size={15} />
+            <curRange.icon size={15} />
             <ChevronDown size={12} className="dv-caret" />
           </button>
         )}

@@ -132,7 +132,16 @@
   align-items: center; background: var(--bg); color: var(--fg-muted);
   border-bottom: 1px solid var(--border);
 }
-.dv-mode-hunk .dv-hunk-row { margin-top: 0; box-shadow: inset 0 1px 0 var(--border); }
+.dv-range-hunks .dv-hunk-row { margin-top: 0; box-shadow: inset 0 1px 0 var(--border); }
+/* "N hidden" — expand the unchanged lines between hunks (changes-only range) */
+.dv-expand {
+  position: sticky; left: 0; z-index: 1; display: inline-flex; align-items: center; gap: 4px;
+  height: 22px; margin-left: 8px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg-soft); color: var(--fg-muted); font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer;
+}
+.dv-expand:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft, var(--bg-soft)); }
+.dv-expand:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.dv-expand + .dv-hunk-title { position: static; }
 .dv-hunk-title { position: sticky; left: 0; padding: 0 12px; overflow: hidden; text-overflow: ellipsis; background: inherit; }
 .dv-hunk-actions {
   position: sticky; right: 0; margin-left: auto; display: flex; gap: 6px; align-items: center;

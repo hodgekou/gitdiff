@@ -1,10 +1,10 @@
 // Fetches and renders the diff of one file in hunk / inline / split mode (virtualized), with hunk and
 // line staging for working-tree diffs.
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
-import { LoaderCircle } from "lucide-react";
+import { ChevronsUpDown, LoaderCircle } from "lucide-react";
 import { git, errMsg, type DiffRequest, type DiffResult } from "../../api/git";
 import type { DiffTarget } from "../../store/repo";
-import type { DiffMode } from "../../store/settings";
+import type { DiffLayout, DiffMode, DiffRange } from "../../store/settings";
 import { applyPatch, discardFiles, stageFiles } from "../../store/ops";
 import { confirmDialog, toast } from "../ui";
 import {
@@ -18,6 +18,7 @@ import {
   visualWidth,
   type DiffLine,
   type FileDiff,
+  hiddenAbove,
 } from "../../lib/diff";
 import { Code, MAX_DISPLAY_CHARS, charWidth, lineHeight, useHighlighted } from "./Code";
 import { VirtualScroller, prefixOffsets, rowAt, type VirtualHandle } from "./Virtual";
@@ -41,6 +42,8 @@ type Row =
 
 const HUNK_ROW_H = 30;
 const FULL_CONTEXT = 1_000_000;
+/** context lines added per gap each time the user expands the hidden lines between hunks */
+const EXPAND_STEP = 20;
 
 export function targetKey(t: DiffTarget): string {
   return [t.source, t.path, t.oldPath ?? "", t.status, t.sha ?? "", t.parent === undefined ? "u" : String(t.parent)].join("\u0000");
@@ -93,7 +96,9 @@ export default function DiffBody({
 }) {
   const t = useT(m);
   const tKey = targetKey(target);
-  const context = mode === "hunk" ? 3 : FULL_CONTEXT;
+  // "expand hidden lines": extra context for this file only (the component is keyed by the target)
+  const [extra, setExtra] = useState(0);
+  const context = mode.range === "hunks" ? Math.min(FULL_CONTEXT, mode.context + extra) : FULL_CONTEXT;
   const req = useMemo(() => requestFor(target, context, ignoreWs), [tKey, context, ignoreWs]);
   const reqKey = JSON.stringify(req);
 
@@ -147,12 +152,12 @@ export default function DiffBody({
     const files = parseDiff(text);
     return files.find((f) => f.newPath === target.path || f.oldPath === target.path) ?? files[0] ?? null;
   }, [text]);
-  const fullContext = shown ? shown.reqKey.includes(`"context":${FULL_CONTEXT}`) : false;
+  // While a range switch is loading, keep rendering the old data with the range it was fetched for.
+  const shownRange: DiffRange = shown && shown.reqKey.includes(`"context":${FULL_CONTEXT}`) ? "full" : "hunks";
   const lossy = !!shown?.res?.lossy;
   useEffect(() => {
     onLossy?.(lossy);
   }, [lossy, onLossy]);
-  const viewMode: DiffMode = mode !== "hunk" && !fullContext ? "hunk" : mode === "hunk" && fullContext ? "inline" : mode;
 
   if (!shown) {
     if (loadingKey || !data)
@@ -207,9 +212,11 @@ export default function DiffBody({
         target={target}
         file={file}
         text={text}
-        mode={viewMode}
+        layout={mode.layout}
+        range={shownRange}
+        onExpand={() => setExtra((x) => x + EXPAND_STEP)}
         showWs={showWs}
-        staging={staging && !ignoreWs && !blocked && viewMode === "hunk"}
+        staging={staging && !ignoreWs && !blocked && shownRange === "hunks"}
         stagingDisabledReason={staging ? (blocked ?? (ignoreWs ? t("ignoreWsNoStaging") : null)) : null}
         navRef={navRef}
         loadedSeq={shown?.seq ?? 0}
@@ -236,7 +243,9 @@ function DiffRows({
   target,
   file,
   text,
-  mode,
+  layout,
+  range,
+  onExpand,
   showWs,
   staging,
   stagingDisabledReason,
@@ -248,7 +257,10 @@ function DiffRows({
   target: DiffTarget;
   file: FileDiff;
   text: string;
-  mode: DiffMode;
+  layout: DiffLayout;
+  range: DiffRange;
+  /** show more context lines around every hunk */
+  onExpand: () => void;
   showWs: boolean;
   staging: boolean;
   stagingDisabledReason: string | null;
@@ -268,17 +280,17 @@ function DiffRows({
   const rows = useMemo(() => {
     const out: Row[] = [];
     file.hunks.forEach((hunk, h) => {
-      if (mode === "hunk" || file.hunks.length > 1) out.push({ k: "hunk", h });
-      if (mode === "split") {
+      if (range === "hunks" || file.hunks.length > 1) out.push({ k: "hunk", h });
+      if (layout === "split") {
         for (const p of splitPairs(hunk.lines)) out.push({ k: "pair", h, l: p.left, r: p.right });
       } else {
         hunk.lines.forEach((_, i) => out.push({ k: "line", h, i }));
       }
     });
     return out;
-  }, [file, mode]);
+  }, [file, layout, range]);
 
-  const hunkH = mode === "hunk" ? HUNK_ROW_H : lineH;
+  const hunkH = range === "hunks" ? HUNK_ROW_H : lineH;
   const offsets = useMemo(() => prefixOffsets(rows.length, (i) => (rows[i].k === "hunk" ? hunkH : lineH)), [rows, hunkH, lineH]);
 
   const isChange = useCallback(
@@ -333,17 +345,18 @@ function DiffRows({
     };
   }, [navRef, starts, offsets, rows, file]);
 
-  // full-file views: jump to the first change once per mode
+  // full-file views: jump to the first change once per layout
   const jumped = useRef<string>("");
   useEffect(() => {
-    if (mode === "hunk" || jumped.current === mode || starts.length === 0) return;
-    jumped.current = mode;
+    const key = `${layout}:${range}`;
+    if (range === "hunks" || jumped.current === key || starts.length === 0) return;
+    jumped.current = key;
     const id = requestAnimationFrame(() => {
       const vh = handle.current?.viewH() ?? 600;
       handle.current?.scrollToY(Math.max(0, offsets[starts[0]] - vh / 4));
     });
     return () => cancelAnimationFrame(id);
-  }, [mode, starts, offsets]);
+  }, [layout, range, starts, offsets]);
 
   // ---- highlighting
   const sides = useMemo(() => buildSides(file.hunks), [file]);
@@ -469,11 +482,20 @@ function DiffRows({
           ? `@@ +${hunk.newStart},${hunk.newCount} @@ ${hunk.section}`
           : `@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@ ${hunk.section}`;
     const n = selMap.get(h)?.size ?? 0;
-    const actions = mode === "hunk" && showActions && (staging || stagingDisabledReason);
+    const hunksView = range === "hunks";
+    // split layout: the hunk header is drawn in both panes — expand on the left, actions on the right
+    const actions = hunksView && side !== "old" && showActions && (staging || stagingDisabledReason);
+    const hidden = hunksView && side !== "new" ? hiddenAbove(file.hunks, h) : 0;
     const dis = busy || stale || !staging;
     const tip = stagingDisabledReason ?? undefined;
     return (
-      <div key={key} className={`dv-row dv-hunk-row${mode === "hunk" ? "" : " dv-sep"}`} style={{ height: mode === "hunk" ? HUNK_ROW_H : lineH }}>
+      <div key={key} className={`dv-row dv-hunk-row${hunksView ? "" : " dv-sep"}`} style={{ height: hunksView ? HUNK_ROW_H : lineH }}>
+        {hidden > 0 && (
+          <button className="dv-expand" onClick={onExpand} title={t("expandTip", { n: hidden, step: EXPAND_STEP })} aria-label={t("expandTip", { n: hidden, step: EXPAND_STEP })}>
+            <ChevronsUpDown size={14} />
+            <span>{t("hiddenLines", { n: hidden })}</span>
+          </button>
+        )}
         <div className="dv-hunk-title">{title}</div>
         {actions && (
           <div className="dv-hunk-actions">
@@ -502,10 +524,15 @@ function DiffRows({
   const newW = dims.lnW + 18 + dims.colsNew * chW + 32;
 
   return (
-    <VirtualScroller offsets={offsets} count={rows.length} handle={handle} className={`dv-body dv-mode-${mode}${showWs ? " dv-showws" : ""}`}>
+    <VirtualScroller
+      offsets={offsets}
+      count={rows.length}
+      handle={handle}
+      className={`dv-body dv-layout-${layout} dv-range-${range}${showWs ? " dv-showws" : ""}`}
+    >
       {({ first, last, offsetY }) => {
         const slice = rows.slice(first, last);
-        if (mode !== "split") {
+        if (layout !== "split") {
           return (
             <div className="dv-pane">
               <div className="dv-pane-inner" style={{ minWidth: unifiedW, marginTop: offsetY }}>
@@ -559,9 +586,15 @@ function DiffRows({
                 if (idx < 0) return <div key={key} className="dv-row dv-filler" style={{ height: lineH }} />;
                 const l = file.hunks[r.h].lines[idx];
                 const no = which === "old" ? l.oldNo : l.newNo;
+                const selected = !!selMap.get(r.h)?.has(idx);
+                const selectable = staging && l.type !== "ctx";
                 return (
-                  <div key={key} className={`dv-row dv-${l.type}`} style={{ height: lineH }}>
-                    <div className="dv-gutter">
+                  <div key={key} className={`dv-row dv-${l.type}${selected ? " dv-selected" : ""}`} style={{ height: lineH }}>
+                    <div
+                      className={`dv-gutter${selectable ? " dv-selectable" : ""}`}
+                      onMouseDown={selectable ? gutterClick(r.h, idx) : undefined}
+                      title={selectable ? t("selectLineTip") : undefined}
+                    >
                       <span className="dv-ln" style={{ width: dims.lnW }}>{no ?? ""}</span>
                       <span className="dv-mark">{l.type === "add" ? "+" : l.type === "del" ? "-" : ""}</span>
                     </div>

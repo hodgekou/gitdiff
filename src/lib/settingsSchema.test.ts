@@ -127,3 +127,26 @@ test("customEditorProblem in English", () => {
     setLocale("zh-CN");
   }
 });
+
+test("diff layout / range / context: defaults and migration from the old single diffMode", () => {
+  const d = migrateSettings({});
+  assert.equal(d.diffLayout, "unified");
+  assert.equal(d.diffRange, "hunks");
+  assert.equal(d.diffContext, 3);
+  assert.deepEqual(
+    [migrateSettings({ diffMode: "hunk" }), migrateSettings({ diffMode: "inline" }), migrateSettings({ diffMode: "split" })].map((s) => [
+      s.diffLayout,
+      s.diffRange,
+    ]),
+    [
+      ["unified", "hunks"],
+      ["unified", "full"],
+      ["split", "hunks"],
+    ],
+  );
+  // new fields win over the legacy one
+  const s = migrateSettings({ diffMode: "inline", diffLayout: "split", diffRange: "hunks", diffContext: 10 });
+  assert.deepEqual([s.diffLayout, s.diffRange, s.diffContext], ["split", "hunks", 10]);
+  assert.equal(migrateSettings({ diffContext: -4 }).diffContext, 1, "clamped: staging needs context");
+  assert.equal(migrateSettings({ diffContext: "x" }).diffContext, 3);
+});

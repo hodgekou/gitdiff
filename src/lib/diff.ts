@@ -724,3 +724,16 @@ export function newSideLine(hunk: Hunk, i: number): number {
   }
   return Math.max(1, hunk.newStart);
 }
+
+/**
+ * Unchanged lines hidden above hunk `h` in a changes-only view: between it and the previous hunk, or
+ * between the start of the file and the first hunk. (Below the last hunk is unknown: the diff doesn't
+ * say how long the file is.)
+ */
+export function hiddenAbove(hunks: readonly { oldStart: number; oldCount: number; newStart: number }[], h: number): number {
+  const cur = hunks[h];
+  if (!cur) return 0;
+  if (h === 0) return Math.max(0, Math.min(cur.oldStart, cur.newStart) - 1);
+  const prev = hunks[h - 1];
+  return Math.max(0, cur.oldStart - (prev.oldStart + prev.oldCount));
+}
