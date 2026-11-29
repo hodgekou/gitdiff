@@ -52,6 +52,9 @@ function useModalBehavior(box: RefObject<HTMLElement | null>, onClose: () => voi
     const onKey = (e: KeyboardEvent) => {
       if (isImeKey(e)) return;
       if (document.querySelector(".dialog-backdrop .dialog:not(.gd-modal)")) return;
+      // two modals stacked (the default-account form over Settings): only the top one, last in the DOM, reacts
+      const modals = document.querySelectorAll(".dialog-backdrop .gd-modal");
+      if (box.current && modals[modals.length - 1] !== box.current) return;
       if (e.key === "Tab") trapTab(e, box.current);
       else if (e.key === "Escape") {
         e.preventDefault();

@@ -1,10 +1,16 @@
 // Run: node --experimental-strip-types --test src/lib/accountsView.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { RepoBinding, SshProbe } from "../api/accounts.ts";
+import type { AccountsReport, ApplyResult, RepoBinding, SshProbe } from "../api/accounts.ts";
 import { setLocale } from "../i18n/index.ts";
 import {
+  aliasConfirmed,
+  applySummary,
+  listPaths,
   badgeState,
+  badgeVisible,
+  countApply,
+  hasMultipleAccounts,
   failedProbes,
   fileBase,
   findAccount,
@@ -140,6 +146,62 @@ test("suggest only for unbound, not dismissed repos", () => {
   assert.ok(!shouldSuggest(undefined, "a", "/r", []));
   assert.ok(!shouldSuggest(binding(), "a", "/r", []));
   assert.ok(!shouldSuggest(null, null, "/r", []));
+});
+
+test("account badge only when there is a choice", () => {
+  const report = (n: number): AccountsReport => ({
+    accounts: Array.from({ length: n }, (_, i) => ({ login: `u${i}`, aliases: [`gh-${i}`], identityFiles: [] })),
+    probes: [],
+    sshConfig: null,
+  });
+  assert.ok(!hasMultipleAccounts(null));
+  assert.ok(!hasMultipleAccounts(report(1)));
+  assert.ok(hasMultipleAccounts(report(2)));
+  // unbound: hidden with no / one account, shown with several or with a default account
+  assert.ok(!badgeVisible(null, null, false));
+  assert.ok(!badgeVisible(null, report(1), false));
+  assert.ok(badgeVisible(null, report(2), false));
+  assert.ok(badgeVisible(null, report(1), true));
+  // bound: always shown; not loaded: never
+  assert.ok(badgeVisible(binding(), report(0), false));
+  assert.ok(!badgeVisible(undefined, report(2), true));
+});
+
+test("apply-to-all summary", () => {
+  const r = (status: string): ApplyResult => ({ repo: "/r", status: status as ApplyResult["status"], detail: null });
+  const c = countApply([r("applied"), r("applied"), r("bound"), r("no_github"), r("other_owner"), r("error"), r("from-the-future")]);
+  assert.deepEqual(c, { applied: 2, bound: 1, no_github: 1, other_owner: 1, own_identity: 0, undetected: 0, error: 2 });
+  assert.equal(applySummary([r("applied")], "octocat"), "已将 1 个仓库绑定到 @octocat");
+  const all = [r("applied"), r("bound"), r("no_github"), r("other_owner"), { repo: "/x", status: "error" as const, detail: "boom" }];
+  const lines = applySummary(all, "octocat").split("\n");
+  assert.equal(lines.length, 6);
+  assert.equal(lines[5], "/x: boom");
+  const skipped = applySummary([r("own_identity"), r("undetected")], "octocat", 2).split("\n");
+  assert.deepEqual(skipped.map((l) => l.slice(0, 3)), ["已将 ", "2 个", "1 个", "1 个"]);
+  assert.match(skipped[1], /手动解除/);
+});
+
+test("confirmation list and confirmed alias", () => {
+  assert.equal(listPaths(["/a", "/b"]), "• /a\n• /b");
+  assert.equal(listPaths(["/a", "/b", "/c"], 2), "• /a\n• /b\n… 以及另外 1 个");
+  const accounts = [{ login: "Octocat", aliases: ["gh"], identityFiles: [] }];
+  assert.ok(aliasConfirmed(accounts, "octocat", "gh"));
+  assert.ok(!aliasConfirmed(accounts, "octocat", "gh-other"));
+  assert.ok(!aliasConfirmed(accounts, "someone", "gh"));
+  assert.ok(!aliasConfirmed(undefined, "octocat", "gh"));
+});
+
+test("bind form follows the backend's name / email rules", () => {
+  const ok = { login: "octocat", alias: "gh", name: "Octo Cat", email: "1+octocat@users.noreply.github.com" };
+  assert.equal(validateBind(ok), null);
+  assert.equal(validateBind({ ...ok, name: "  Octo  " }), null);
+  for (const name of ["-n", "--author=x", "a<b", "a>b", "a\nb", "a\u0007b", "a\u0085b", "x".repeat(201)]) {
+    assert.notEqual(validateBind({ ...ok, name }), null, JSON.stringify(name));
+  }
+  assert.equal(validateBind({ ...ok, name: "名".repeat(200) }), null);
+  for (const email of ["-x@a.b", "a@b", "a b@c.d", "a@b@c.d", "@c.d", "a@.c.d", "a@-c.d", "a@c.d.", "a@c..d", "a,b@c.d", "a;b@c.d", "<a@c.d>"]) {
+    assert.notEqual(validateBind({ ...ok, email }), null, email);
+  }
 });
 
 test("English texts", () => {

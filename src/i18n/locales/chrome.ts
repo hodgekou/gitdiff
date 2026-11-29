@@ -109,6 +109,10 @@ export const m = defineMessages({
     bindCancel: "取消",
     bindSaving: "绑定中…",
     bindSubmit: "绑定",
+    bindDefaultTitle: "默认 GitHub 账号",
+    bindDefaultIntro: "没有单独绑定账号的 GitHub 仓库会自动绑定到这个账号，使用下面的提交身份；推送 / 拉取走所选的 SSH 别名。个别仓库仍可在工具栏改绑到其他账号。",
+    bindDefaultSubmit: "设为默认",
+    bindDefaultSaved: "已将 @{login} 设为默认账号",
 
     // Open-in-editor menus
     editorCustom: "自定义",
@@ -219,6 +223,10 @@ export const m = defineMessages({
     bindCancel: "Cancel",
     bindSaving: "Binding…",
     bindSubmit: "Bind",
+    bindDefaultTitle: "Default GitHub Account",
+    bindDefaultIntro: "GitHub repositories without a binding of their own are bound to this account automatically and commit with the identity below; push / pull go through the selected SSH alias. A single repository can still be rebound to another account from the toolbar.",
+    bindDefaultSubmit: "Set as Default",
+    bindDefaultSaved: "@{login} is now the default account",
 
     editorCustom: "Custom",
     editorDetecting: "Detecting editors…",

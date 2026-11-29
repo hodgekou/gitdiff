@@ -42,7 +42,7 @@ import { shortEditorName } from "../lib/editorChoice";
 import { openInEditor, useChosenEditor } from "../store/editors";
 import { editorIcon, editorMenuItems } from "./editorMenu";
 import { accounts } from "../api/accounts";
-import { badgeState, sameLogin, shouldSuggest } from "../lib/accountsView";
+import { badgeState, badgeVisible, hasMultipleAccounts, sameLogin, shouldSuggest } from "../lib/accountsView";
 import { ensureAccounts, openBindDialog, useAccounts } from "../store/accounts";
 import { openSettingsAt } from "./shortcuts";
 import { useT } from "../i18n";
@@ -647,16 +647,28 @@ function OpBanner({ root }: { root: string }) {
 }
 
 // ---------------------------------------------------------------- GitHub account binding
-/** Bound GitHub account of the repo (or "未绑定账号"); red when the commit identity doesn't match it. */
+/**
+ * Bound GitHub account of the repo (or "未绑定账号"); red when the commit identity doesn't match it.
+ * Binding only matters with several accounts: an unbound repo shows nothing when there is one or none.
+ * An unbound repo is bound to the default account here, as soon as it is shown.
+ */
 function AccountBadge({ root }: { root: string }) {
   const binding = useRepos((s) => s.repos[root]?.binding);
   const busy = useRepos((s) => !!s.repos[root]?.busy);
+  const report = useAccounts((s) => s.report);
+  const hasDefault = useSettings((s) => !!s.defaultAccount);
+  const excluded = useSettings((s) => s.accountDefaultExcluded.includes(root));
   const badge = badgeState(binding);
   const t = useT(m);
-  if (badge.kind === "hidden") return null;
+  // after detection, so the backend checks the default's alias against a report that is already there
+  const applyDefault = binding === null && hasDefault && !excluded && !!report;
+  useEffect(() => {
+    if (applyDefault) void ops.applyDefaultAccount(root);
+  }, [root, applyDefault]);
+  if (!badgeVisible(binding, report, hasDefault)) return null;
 
   const openMenu = (el: HTMLElement) => {
-    const report = ensureAccounts();
+    ensureAccounts();
     const { loading, error } = useAccounts.getState();
     const accountItems: MenuItem[] = report?.accounts.length
       ? report.accounts.map((a) => ({
@@ -696,6 +708,8 @@ function AccountBadge({ root }: { root: string }) {
 
 /**
  * Unbound repo whose github.com remote owner matches a detected account: offer to bind it (non-blocking).
+ * Only with several accounts (with one there is nothing to choose), and not for the default account,
+ * which gets bound without asking.
  * "忽略" is remembered per repo (settings.accountSuggestDismissed).
  */
 function AccountSuggestBanner({ root }: { root: string }) {
@@ -703,6 +717,8 @@ function AccountSuggestBanner({ root }: { root: string }) {
   const dismissed = useSettings((s) => s.accountSuggestDismissed);
   // the backend's suggestion reads the cached accounts report: ask again once it is (re)loaded
   const report = useAccounts((s) => s.report);
+  const defaultLogin = useSettings((s) => s.defaultAccount?.login);
+  const defaultExcluded = useSettings((s) => s.accountDefaultExcluded.includes(root));
   const [login, setLogin] = useState<string | null>(null);
   const t = useT(m);
   const unbound = binding === null;
@@ -721,6 +737,7 @@ function AccountSuggestBanner({ root }: { root: string }) {
   }, [root, unbound, isDismissed, report]);
 
   if (!shouldSuggest(binding, login, root, dismissed) || !login) return null;
+  if (!hasMultipleAccounts(report) || (defaultLogin && !defaultExcluded && sameLogin(defaultLogin, login))) return null;
   return (
     <div className="op-banner acc-banner" role="status">
       <UserRound size={17} aria-hidden />

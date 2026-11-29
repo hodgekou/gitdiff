@@ -70,10 +70,12 @@ export function fetchNoreply(login: string): Promise<string | null> {
 
 // ---------------------------------------------------------------- bind dialog
 export interface BindDialogReq {
-  root: string;
+  /** repo to bind; null = edit the default account (Settings → GitHub accounts) instead */
+  root: string | null;
   /** preselected login (from the toolbar submenu or a suggestion) */
   login?: string;
 }
 export const useBindDialog = create<{ req: BindDialogReq | null }>(() => ({ req: null }));
 export const openBindDialog = (root: string, login?: string) => useBindDialog.setState({ req: { root, login } });
+export const openDefaultAccountDialog = (login?: string) => useBindDialog.setState({ req: { root: null, login } });
 export const closeBindDialog = () => useBindDialog.setState({ req: null });

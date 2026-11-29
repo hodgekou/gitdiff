@@ -1,5 +1,5 @@
 // View helpers for GitHub accounts / per-repo account binding (pure: no React / Tauri, unit-tested).
-import type { BindRequest, GithubAccount, ProbeStatus, RepoBinding, SshProbe } from "../api/accounts";
+import type { AccountsReport, ApplyResult, ApplyStatus, BindRequest, GithubAccount, ProbeStatus, RepoBinding, SshProbe } from "../api/accounts";
 import { m } from "../i18n/locales/lib.ts";
 
 export type Tone = "ok" | "warn" | "danger" | "muted";
@@ -22,6 +22,18 @@ export function badgeState(b: RepoBinding | null | undefined): BadgeState {
   if (b.ok) return { kind: "ok", label: who, title: m.t("badgeOkTitle", { who, alias: b.alias, identity: ident }) };
   const problems = b.problems.length ? b.problems.map((p) => `• ${p}`).join("\n") : `• ${m.t("badgeMismatch")}`;
   return { kind: "bad", label: who, title: m.t("badgeBadTitle", { who, problems, identity: ident }) };
+}
+
+/** Binding only matters when there is a choice: two or more detected accounts. */
+export const hasMultipleAccounts = (report: AccountsReport | null | undefined) => (report?.accounts.length ?? 0) >= 2;
+
+/**
+ * Whether the toolbar shows the account badge. A bound repo always does (so a mismatch stays visible
+ * and it can be unbound); an unbound one only when the user has several accounts or set a default one.
+ */
+export function badgeVisible(b: RepoBinding | null | undefined, report: AccountsReport | null | undefined, hasDefault: boolean): boolean {
+  if (b === undefined) return false;
+  return b !== null || hasDefault || hasMultipleAccounts(report);
 }
 
 /** "Name <email>" with placeholders for missing parts. */
@@ -89,16 +101,30 @@ export function suggestedEmail(noreply: string | null): { email: string; hint: s
   return { email: "", hint: m.t("noreplyUnavailable") };
 }
 
-/** Validation error of the bind form, or null. */
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+
+/** Same rule as the backend's `validate_email` (accounts.rs): what passes here is never refused there. */
+function validEmail(email: string): boolean {
+  if (!email || email.length > 254 || email.startsWith("-") || CONTROL.test(email) || /[\s<>,;]/.test(email)) return false;
+  const at = email.indexOf("@");
+  if (at <= 0) return false;
+  const domain = email.slice(at + 1);
+  return domain.includes(".") && !domain.includes("@") && !/^[.-]/.test(domain) && !domain.endsWith(".") && !domain.includes("..");
+}
+
+/**
+ * Validation error of the bind form, or null. Mirrors the backend's `validate_name` / `validate_email`:
+ * a default account saved from this form must be one the backend accepts when it is applied later.
+ */
 export function validateBind(req: Partial<BindRequest>): string | null {
   const name = req.name?.trim() ?? "";
   const email = req.email?.trim() ?? "";
   if (!req.login) return m.t("bindNoAccount");
   if (!req.alias) return m.t("bindNoAlias");
   if (!name) return m.t("bindNoName");
-  if (name.length > 200 || /[<>\r\n]/.test(name)) return m.t("bindBadName");
+  if ([...name].length > 200 || name.startsWith("-") || CONTROL.test(name) || /[<>]/.test(name)) return m.t("bindBadName");
   if (!email) return m.t("bindNoEmail");
-  if (email.length > 254 || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)) return m.t("bindBadEmail");
+  if (!validEmail(email)) return m.t("bindBadEmail");
   return null;
 }
 
@@ -118,4 +144,47 @@ export function mismatchDetail(message: string, prefix: string): string | null {
 /** Whether to offer binding an unbound repo to the suggested login. */
 export function shouldSuggest(binding: RepoBinding | null | undefined, login: string | null | undefined, root: string, dismissed: readonly string[]): boolean {
   return binding === null && !!login && !dismissed.includes(root);
+}
+
+// ---------------------------------------------------------------- default account
+export type ApplyCounts = Record<ApplyStatus, number>;
+
+/** How many repositories ended in each state (unknown statuses from a newer backend count as errors). */
+export function countApply(results: readonly ApplyResult[]): ApplyCounts {
+  const c: ApplyCounts = { applied: 0, bound: 0, no_github: 0, other_owner: 0, own_identity: 0, undetected: 0, error: 0 };
+  for (const r of results) c[r.status in c ? r.status : "error"]++;
+  return c;
+}
+
+/**
+ * One line per non-empty outcome of "apply the default account to all repositories" (+ the first error).
+ * `excluded`: repos left out because the user unbound them by hand.
+ */
+export function applySummary(results: readonly ApplyResult[], login: string, excluded = 0): string {
+  const c = countApply(results);
+  const lines = [m.t("applyApplied", { n: c.applied, login })];
+  if (c.bound) lines.push(m.t("applyBound", { n: c.bound }));
+  if (excluded) lines.push(m.t("applyExcluded", { n: excluded }));
+  if (c.own_identity) lines.push(m.t("applyOwnIdentity", { n: c.own_identity }));
+  if (c.other_owner) lines.push(m.t("applyOtherOwner", { n: c.other_owner }));
+  if (c.undetected) lines.push(m.t("applyUndetected", { n: c.undetected }));
+  if (c.no_github) lines.push(m.t("applyNoGithub", { n: c.no_github }));
+  if (c.error) {
+    lines.push(m.t("applyError", { n: c.error }));
+    const first = results.find((r) => !(r.status in c) || r.status === "error");
+    if (first?.detail) lines.push(`${first.repo}: ${first.detail}`);
+  }
+  return lines.join("\n");
+}
+
+/** Paths for a confirmation message: the first `max`, one per line, then "… and N more". */
+export function listPaths(paths: readonly string[], max = 12): string {
+  const shown = paths.slice(0, max).map((p) => `• ${p}`);
+  if (paths.length > max) shown.push(m.t("applyMore", { n: paths.length - max }));
+  return shown.join("\n");
+}
+
+/** Whether `alias` authenticated as `login` in the last detection (what applying a default account needs). */
+export function aliasConfirmed(accounts: readonly GithubAccount[] | undefined, login: string, alias: string): boolean {
+  return !!findAccount(accounts ?? [], login)?.aliases.includes(alias);
 }
