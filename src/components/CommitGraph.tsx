@@ -14,9 +14,14 @@ import { buildItems, changeCount, groupRefs, itemMatches, selectionKey, type Gra
 import { drawGraph, fitLaneWidth, graphWidthFor, visibleLanes, LANE_W, MIN_LANE_W } from "./graph/draw";
 import { RefCell } from "./graph/RefCell";
 import { rowMenu } from "./graph/menus";
+import { cssVar, fontOf, refCellWidth, textWidth, widestText } from "./graph/measure";
+import { autoFitWidth, baseColumns, dragWidth, fitColumns, settleColumns, type ColKey } from "../lib/columns";
+import { useT } from "../i18n";
+import { m } from "../i18n/locales/graph";
 
 const OVERSCAN = 8;
-const MIN_COL = 40;
+/** Rows scanned when auto-fitting the author / date column (names and dates repeat a lot). */
+const AUTOFIT_SCAN = 5000;
 const EMPTY_COMMITS: Commit[] = [];
 const EMPTY_STASHES: StashInfo[] = [];
 const EMPTY_GROUPS = new Map<string, RefGroup[]>();
@@ -53,6 +58,7 @@ export default function CommitGraph() {
 }
 
 function GraphView({ root }: { root: string }) {
+  const t = useT(m);
   const repo = useRepos((s) => s.repos[root]);
   const userCols = useSettings((s) => s.columns);
   const hiddenList = useSettings((s) => s.hiddenRefs[root]);
@@ -119,8 +125,50 @@ function GraphView({ root }: { root: string }) {
     return () => mq.removeEventListener("change", on);
   }, []);
 
-  // Fit columns to the available width so the message column stays readable.
-  const cols = useMemo(() => fitColumns(userCols, viewW, layout.maxWidth), [userCols, viewW, layout.maxWidth]);
+  // ------------------------------------------------------------ columns
+  // Effective widths for the viewport (lib/columns.ts): the user's widths win; columns only give way
+  // when the message column would get too narrow, never the one being dragged.
+  const [dragCol, setDragCol] = useState<ColKey | null>(null);
+  const graphNeeded = graphWidthFor(layout.maxWidth, LANE_W);
+  const graphCompressed = graphWidthFor(layout.maxWidth, MIN_LANE_W);
+  const cols = useMemo(
+    () => fitColumns({ user: userCols, width: viewW, graphNeeded, graphCompressed, active: dragCol }),
+    [userCols, viewW, graphNeeded, graphCompressed, dragCol],
+  );
+  // Latest values for the (stable) resize callbacks.
+  const live = useRef({ cols, viewW, graphNeeded, graphCompressed, items, refsBySha });
+  useLayoutEffect(() => {
+    live.current = { cols, viewW, graphNeeded, graphCompressed, items, refsBySha };
+  });
+
+  const resize = useMemo<ResizeApi>(() => {
+    const store = () => useSettings.getState();
+    /** Persist `col` (and every column the fit had to narrow for it) as the user's widths. */
+    const settle = (col: ColKey) => {
+      const { viewW: width, graphNeeded: needed, graphCompressed: compressed } = live.current;
+      const user = store().columns;
+      const base = baseColumns(user, needed, compressed);
+      const fitted = fitColumns({ user, width, graphNeeded: needed, graphCompressed: compressed, active: col });
+      store().set({ columns: settleColumns(user, fitted, base, col) });
+    };
+    return {
+      startWidth: (col) => live.current.cols[col],
+      move: (col, w) => {
+        setDragCol(col);
+        const cur = store().columns;
+        if (cur[col] !== w) store().set({ columns: { ...cur, [col]: w } });
+      },
+      end: (col) => {
+        settle(col);
+        setDragCol(null);
+      },
+      autoFit: (col) => {
+        const w = autoFitWidth(col, contentWidth(col, scroller.current, live.current));
+        store().set({ columns: { ...store().columns, [col]: w } });
+        settle(col);
+      },
+    };
+  }, []);
   // Lanes are compressed (down to MIN_LANE_W) before any is clipped; clipped lanes get a marker.
   const laneW = fitLaneWidth(cols.graph, layout.maxWidth);
   const hiddenLanes = layout.maxWidth - visibleLanes(cols.graph, laneW, layout.maxWidth);
@@ -233,17 +281,17 @@ function GraphView({ root }: { root: string }) {
   if (items.length === 0) {
     return (
       <div className="cg">
-        <Header cols={cols} scrollbarW={0} hiddenLanes={0} />
+        <Header cols={cols} scrollbarW={0} hiddenLanes={0} resize={resize} />
         {repo.loading ? (
           <div className="empty">
             <Loader2 size={18} className="spin" />
-            &nbsp;正在加载提交…
+            &nbsp;{t("loading")}
           </div>
         ) : (
           <div className="empty cg-empty">
             <GitCommitHorizontal size={40} strokeWidth={1.2} />
-            <div className="cg-empty-title">这个仓库还没有任何提交</div>
-            <div className="small">修改文件后在右侧暂存并提交，提交历史就会显示在这里。</div>
+            <div className="cg-empty-title">{t("emptyTitle")}</div>
+            <div className="small">{t("emptyHint")}</div>
           </div>
         )}
       </div>
@@ -273,7 +321,7 @@ function GraphView({ root }: { root: string }) {
 
   return (
     <div className="cg">
-      <Header cols={cols} scrollbarW={scrollbarW} hiddenLanes={hiddenLanes} />
+      <Header cols={cols} scrollbarW={scrollbarW} hiddenLanes={hiddenLanes} resize={resize} />
       <div
         className="cg-body"
         ref={scroller}
@@ -300,9 +348,9 @@ function GraphView({ root }: { root: string }) {
             <div className="cg-more" style={{ top: items.length * rowH, height: rowH }}>
               <button className="btn btn-sm" disabled={loadingMore} onClick={(e) => { e.stopPropagation(); void loadMore(); }}>
                 {loadingMore && <Loader2 size={14} className="spin" />}
-                加载更多提交
+                {t("loadMore")}
               </button>
-              <span className="faint small">已显示 {commits.length} 个提交</span>
+              <span className="faint small">{t("shownCount", { n: commits.length })}</span>
             </div>
           )}
         </div>
@@ -328,12 +376,13 @@ interface RowProps {
 }
 
 const Row = memo(function Row({ root, index, item, top, rowH, cols, color, groups, selected, dim, wipCount }: RowProps) {
+  const t = useT(m);
   let message, author = "", date = "", shortDate = "", sha = "", title: string | undefined;
   if (item.kind === "wip") {
     message = (
       <>
-        <span className="cg-wip-label">// WIP</span>
-        <span className="cg-wip-count" title={`${wipCount} 个文件有改动`}>
+        <span className="cg-wip-label">{t("wipLabel")}</span>
+        <span className="cg-wip-count" title={t("wipFiles", { n: wipCount })}>
           <Pencil size={14} />
           {wipCount}
         </span>
@@ -377,7 +426,7 @@ const Row = memo(function Row({ root, index, item, top, rowH, cols, color, group
       <div
         className="cg-cell cg-date ellipsis"
         style={{ width: cols.date }}
-        title={item.kind === "commit" ? `作者时间 ${formatDate(item.commit.time)}\n提交时间 ${date}` : undefined}
+        title={item.kind === "commit" ? t("dateTitle", { author: formatDate(item.commit.time), committer: date }) : undefined}
       >
         {shortDate}
       </div>
@@ -390,36 +439,50 @@ const Row = memo(function Row({ root, index, item, top, rowH, cols, color, group
 
 // ---------------------------------------------------------------- header + column resizing
 
-type ColKey = keyof Columns;
+interface ResizeApi {
+  /** effective width of `col` when a drag starts */
+  startWidth: (col: ColKey) => number;
+  /** new stored width while dragging */
+  move: (col: ColKey, w: number) => void;
+  /** drag finished (only called if the pointer actually moved) */
+  end: (col: ColKey) => void;
+  /** double-click on the handle: fit the column to its content */
+  autoFit: (col: ColKey) => void;
+}
 
-function Header({ cols, scrollbarW, hiddenLanes }: { cols: Columns; scrollbarW: number; hiddenLanes: number }) {
+function Header({ cols, scrollbarW, hiddenLanes, resize }: { cols: Columns; scrollbarW: number; hiddenLanes: number; resize: ResizeApi }) {
+  const t = useT(m);
   return (
     <div className="cg-header" style={{ paddingRight: scrollbarW }}>
       <div className="cg-hcell" style={{ width: cols.ref }}>
-        分支 / 标签
-        <ColResizer col="ref" edge="right" />
+        <span className="cg-hlabel">{t("colRef")}</span>
+        <ColResizer col="ref" edge="right" label={t("colRef")} api={resize} />
       </div>
       <div className="cg-hcell" style={{ width: cols.graph }}>
-        图谱
-        {hiddenLanes > 0 && (
-          <span className="cg-lanes-hidden" title={`还有 ${hiddenLanes} 条泳道放不下（右侧 ▸ 标出节点在其中的提交）。拖宽图谱列即可显示。`}>
-            +{hiddenLanes}
-          </span>
-        )}
-        <ColResizer col="graph" edge="right" />
+        <span className="cg-hcontent">
+          <span className="cg-hlabel">{t("colGraph")}</span>
+          {hiddenLanes > 0 && (
+            <span className="cg-lanes-hidden" title={t("lanesHidden", { n: hiddenLanes })}>
+              +{hiddenLanes}
+            </span>
+          )}
+        </span>
+        <ColResizer col="graph" edge="right" label={t("colGraph")} api={resize} />
       </div>
-      <div className="cg-hcell cg-hmsg">提交信息</div>
+      <div className="cg-hcell cg-hmsg">
+        <span className="cg-hlabel">{t("colMessage")}</span>
+      </div>
       <div className="cg-hcell" style={{ width: cols.author }}>
-        <ColResizer col="author" edge="left" />
-        作者
+        <ColResizer col="author" edge="left" label={t("colAuthor")} api={resize} />
+        <span className="cg-hlabel">{t("colAuthor")}</span>
       </div>
       <div className="cg-hcell" style={{ width: cols.date }}>
-        <ColResizer col="date" edge="left" />
-        提交时间
+        <ColResizer col="date" edge="left" label={t("colDate")} api={resize} />
+        <span className="cg-hlabel">{t("colDate")}</span>
       </div>
       <div className="cg-hcell" style={{ width: cols.sha }}>
-        <ColResizer col="sha" edge="left" />
-        SHA
+        <ColResizer col="sha" edge="left" label={t("colSha")} api={resize} />
+        <span className="cg-hlabel">{t("colSha")}</span>
       </div>
     </div>
   );
@@ -427,66 +490,91 @@ function Header({ cols, scrollbarW, hiddenLanes }: { cols: Columns; scrollbarW: 
 
 /**
  * Drag handle on a column edge. Columns left of the (flexible) message column resize from
- * their right edge, columns right of it from their left edge.
+ * their right edge, columns right of it from their left edge. Pointer capture keeps the drag
+ * alive when the pointer leaves the handle (or the window); double-click auto-fits the column.
  */
-function ColResizer({ col, edge }: { col: ColKey; edge: "left" | "right" }) {
+function ColResizer({ col, edge, label, api }: { col: ColKey; edge: "left" | "right"; label: string; api: ResizeApi }) {
+  const t = useT(m);
   return (
     <div
       className={`cg-resizer cg-resizer-${edge}`}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={label}
+      title={t("resizeHint")}
       onClick={(e) => e.stopPropagation()}
-      onMouseDown={(e) => {
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        api.autoFit(col);
+      }}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
         e.preventDefault();
         e.stopPropagation();
+        const el = e.currentTarget;
         const startX = e.clientX;
-        const startW = useSettings.getState().columns[col];
-        const move = (ev: MouseEvent) => {
-          const d = ev.clientX - startX;
-          const w = Math.max(MIN_COL, Math.min(800, Math.round(edge === "right" ? startW + d : startW - d)));
-          const cur = useSettings.getState().columns;
-          if (cur[col] !== w) useSettings.getState().set({ columns: { ...cur, [col]: w } });
+        const startW = api.startWidth(col);
+        let moved = false;
+        let done = false;
+        const move = (ev: PointerEvent) => {
+          const dx = ev.clientX - startX;
+          if (!moved && dx === 0) return; // a click (or the first half of a double-click) changes nothing
+          moved = true;
+          api.move(col, dragWidth(col, startW, dx, edge));
         };
-        const up = () => {
-          window.removeEventListener("mousemove", move);
-          window.removeEventListener("mouseup", up);
+        const finish = () => {
+          if (done) return;
+          done = true;
+          el.removeEventListener("pointermove", move);
+          el.removeEventListener("pointerup", finish);
+          el.removeEventListener("pointercancel", finish);
+          el.removeEventListener("lostpointercapture", finish);
           document.body.classList.remove("dragging-x");
+          el.classList.remove("dragging");
+          if (moved) api.end(col);
         };
+        try {
+          el.setPointerCapture(e.pointerId);
+        } catch {
+          /* pointer already released */
+        }
         document.body.classList.add("dragging-x");
-        window.addEventListener("mousemove", move);
-        window.addEventListener("mouseup", up);
+        el.classList.add("dragging");
+        el.addEventListener("pointermove", move);
+        el.addEventListener("pointerup", finish);
+        el.addEventListener("pointercancel", finish);
+        el.addEventListener("lostpointercapture", finish);
       }}
     />
   );
 }
 
-const MIN_MESSAGE = 220;
-
-/**
- * Effective column widths for the current viewport. The user's widths are kept when they
- * fit; otherwise the text columns give up space first (ref, author, date, sha) and the
- * graph shrinks last — lanes cut off hide commit nodes, which is worse than a truncated
- * branch name — so the message column keeps at least MIN_MESSAGE pixels.
- */
-function fitColumns(c: Columns, width: number, lanes: number): Columns {
-  // Grow the graph to fit its lanes at full width (up to max(user width, 320px)), and at least far
-  // enough for all lanes at the compressed MIN_LANE_W; never below 48px.
-  const full = graphWidthFor(lanes, LANE_W);
-  const compressed = graphWidthFor(lanes, MIN_LANE_W);
-  const out = { ...c, graph: Math.max(48, Math.min(full, Math.max(c.graph, 320, compressed))) };
-  const fixed = () => out.ref + out.graph + out.author + out.date + out.sha;
-  const shrink: [keyof Columns, number][] = [
-    ["ref", 120],
-    ["author", 80],
-    ["date", 96],
-    ["ref", 90],
-    ["sha", 56],
-    ["author", 64],
-    ["date", 80],
-    ["graph", 48],
-  ];
-  for (const [k, min] of shrink) {
-    const deficit = fixed() + MIN_MESSAGE - width;
-    if (deficit <= 0) break;
-    out[k] = Math.max(min, out[k] - deficit);
+/** Content width of a column for double-click auto-fit. */
+function contentWidth(
+  col: ColKey,
+  body: HTMLElement | null,
+  { graphNeeded, items, refsBySha }: { graphNeeded: number; items: GraphItem[]; refsBySha: Map<string, RefGroup[]> },
+): number {
+  if (col === "graph") return graphNeeded;
+  const cellFont = (sel: string) => {
+    const el = body?.querySelector(sel);
+    return el ? fontOf(el) : fontOf(document.body);
+  };
+  if (col === "ref") {
+    const pill = body?.querySelector(".cg-pill-name");
+    const pillFont = pill ? fontOf(pill) : `500 12px ${cssVar("--font-mono") || "monospace"}`;
+    const more = body?.querySelector(".cg-pill-more");
+    return refCellWidth(refsBySha.values(), pillFont, more ? fontOf(more) : pillFont);
   }
-  return out;
+  const scan = items.slice(0, AUTOFIT_SCAN);
+  const PAD = 16; // .cg-cell horizontal padding
+  if (col === "author") {
+    return widestText(scan.map((it) => (it.kind === "commit" ? it.commit.author : "")), cellFont(".cg-author"), PAD);
+  }
+  if (col === "date") {
+    const time = (it: GraphItem) => (it.kind === "commit" ? it.commit.commitTime : it.kind === "stash" ? it.stash.time : 0);
+    return widestText(scan.map((it) => (time(it) ? compactDate(time(it)) : "")), cellFont(".cg-date"), PAD);
+  }
+  const first = items.find((it) => it.kind === "commit");
+  return textWidth(first?.kind === "commit" ? shortSha(first.commit.sha) : "0000000", cellFont(".cg-sha")) + PAD;
 }

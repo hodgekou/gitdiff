@@ -1,0 +1,101 @@
+// Text produced by the pure helpers in src/lib (format, operation, accountsView, settingsSchema).
+import { defineMessages } from "../index.ts";
+
+export const m = defineMessages({
+  "zh-CN": {
+    // format.ts — relative time
+    justNow: "刚刚",
+    minutesAgo: "{n} 分钟前",
+    hoursAgo: "{n} 小时前",
+    dayAgo: "{n} 天前",
+    daysAgo: "{n} 天前",
+
+    // operation.ts — in-progress operation names
+    opMerge: "合并",
+    opRebase: "Rebase",
+    opCherryPick: "Cherry-pick",
+    opRevert: "Revert",
+    opAm: "git am（应用补丁）",
+    opBisect: "bisect",
+    opAbort: "中止",
+    opEndBisect: "结束 bisect",
+
+    // accountsView.ts — toolbar badge
+    badgeUnbound: "未绑定账号",
+    badgeUnboundTitle: "此仓库未绑定 GitHub 账号\n点击绑定，提交时会校验作者邮箱",
+    badgeOkTitle: "已绑定 {who}（SSH 别名 {alias}）\n提交身份：{identity}",
+    badgeMismatch: "提交身份与绑定账号不一致",
+    badgeBadTitle: "绑定 {who} 的配置有问题：\n{problems}\n当前提交身份：{identity}\n点击修正",
+    noName: "（未设置姓名）",
+    noEmail: "未设置邮箱",
+    // accountsView.ts — SSH probe status
+    probeOk: "已连接",
+    probeDenied: "认证被拒绝",
+    probeHostkey: "主机密钥未确认",
+    probeUnreachable: "无法连接",
+    probeError: "出错",
+    // accountsView.ts — bind form
+    noreplyHint: "建议使用 noreply 邮箱，避免公开真实邮箱",
+    noreplyUnavailable: "无法获取 noreply 邮箱（网络或 GitHub API 不可用），请手动填写。建议使用 noreply 邮箱，避免公开真实邮箱",
+    bindNoAccount: "请选择账号",
+    bindNoAlias: "请选择 SSH 别名",
+    bindNoName: "请填写提交姓名",
+    bindBadName: "提交姓名不能包含 < > 或换行",
+    bindNoEmail: "请填写提交邮箱",
+    bindBadEmail: "提交邮箱格式不正确",
+
+    // settingsSchema.ts — custom editor validation
+    editorNoName: "请填写名称",
+    editorNameTooLong: "名称不能超过 {max} 个字符",
+    editorNoCommand: "请填写命令路径",
+    editorBadCommand: "命令路径无效",
+    editorNotAbsolute: "命令必须是绝对路径",
+    editorTooManyArgs: "参数不能超过 {max} 个",
+    editorBadArgs: "参数无效",
+  },
+  en: {
+    justNow: "just now",
+    minutesAgo: "{n} min ago",
+    hoursAgo: "{n} hr ago",
+    dayAgo: "{n} day ago",
+    daysAgo: "{n} days ago",
+
+    opMerge: "merge",
+    opRebase: "rebase",
+    opCherryPick: "cherry-pick",
+    opRevert: "revert",
+    opAm: "git am (apply patches)",
+    opBisect: "bisect",
+    opAbort: "Abort",
+    opEndBisect: "End bisect",
+
+    badgeUnbound: "No account",
+    badgeUnboundTitle: "This repository isn't bound to a GitHub account\nClick to bind one; commits will then check the author email",
+    badgeOkTitle: "Bound to {who} (SSH alias {alias})\nCommit identity: {identity}",
+    badgeMismatch: "The commit identity doesn't match the bound account",
+    badgeBadTitle: "The binding to {who} has problems:\n{problems}\nCurrent commit identity: {identity}\nClick to fix",
+    noName: "(no name set)",
+    noEmail: "no email set",
+    probeOk: "Connected",
+    probeDenied: "Authentication denied",
+    probeHostkey: "Host key not confirmed",
+    probeUnreachable: "Unreachable",
+    probeError: "Error",
+    noreplyHint: "Use the noreply email to keep your real address private",
+    noreplyUnavailable: "Couldn't get the noreply email (network or GitHub API unavailable). Enter it manually. Use the noreply email to keep your real address private",
+    bindNoAccount: "Choose an account",
+    bindNoAlias: "Choose an SSH alias",
+    bindNoName: "Enter a commit name",
+    bindBadName: "The commit name can't contain <, > or line breaks",
+    bindNoEmail: "Enter a commit email",
+    bindBadEmail: "The commit email is not valid",
+
+    editorNoName: "Enter a name",
+    editorNameTooLong: "The name can't be longer than {max} characters",
+    editorNoCommand: "Enter the command path",
+    editorBadCommand: "Invalid command path",
+    editorNotAbsolute: "The command must be an absolute path",
+    editorTooManyArgs: "No more than {max} arguments",
+    editorBadArgs: "Invalid arguments",
+  },
+});

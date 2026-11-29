@@ -1,18 +1,41 @@
 // Center-pane file viewer: diff in hunk / inline / split mode with hunk & line staging,
 // plus File View, Blame and History of the file. Reads the active repo's center.target.
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Columns2, ListCollapse, Pencil, Pilcrow, Rows3, Space, X } from "lucide-react";
+//
+// Layout: a header (status, path, Staged / Unstaged badge, the one primary action, close) and ONE toolbar
+// row: [Diff | File | Blame | History] [diff layout]  ···  [↑] [↓] [editor] [⋯]. The toolbar never
+// scrolls: as the pane narrows the layout control becomes a dropdown, the view labels become icons, and
+// finally prev / next and the layout move into the "⋯" menu (tiers measured with a ResizeObserver).
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  Columns2,
+  Ellipsis,
+  FileDiff,
+  FileText,
+  History as HistoryIcon,
+  ListCollapse,
+  Rows3,
+  SquarePen,
+  UserRound,
+  X,
+} from "lucide-react";
 import { git, errMsg, type Conflict, type WorkStatus } from "../api/git";
 import { useRepos, useStatusTick, type DiffTarget } from "../store/repo";
 import { useSettings, type DiffMode } from "../store/settings";
 import { resolveWith, stageFiles, unstageFiles } from "../store/ops";
-import { confirmDialog, showMenu, toast } from "./ui";
+import { confirmDialog, showMenu, toast, type MenuItem } from "./ui";
 import { openInEditor, useChosenEditor } from "../store/editors";
-import { shortEditorName } from "../lib/editorChoice";
 import { editorIcon, editorPickItems } from "./editorMenu";
+import { formatKeys } from "./shortcuts";
 import { shortSha, splitPath } from "../lib/format";
 import { conflictRegions } from "../lib/diff";
+import { isImeKey } from "../lib/keys";
 import { withOldPaths } from "../lib/paths";
+import { useT } from "../i18n";
+import { m } from "../i18n/locales/diff";
 import DiffBody, { targetKey, type DiffNav } from "./diff/DiffBody";
 import FileView, { splitLines } from "./diff/FileView";
 import ConflictView, { conflictSides, describeConflict, useOperation } from "./diff/ConflictView";
@@ -21,20 +44,85 @@ import HistoryView from "./diff/HistoryView";
 import "../styles/diff.css";
 
 type View = "diff" | "file" | "blame" | "history";
+type MsgKey = Parameters<typeof m.t>[0];
 
-const MODES: { mode: DiffMode; title: string; icon: typeof Rows3 }[] = [
-  { mode: "hunk", title: "Hunk View：只显示改动的块", icon: ListCollapse },
-  { mode: "inline", title: "Inline View：整个文件的统一视图", icon: Rows3 },
-  { mode: "split", title: "Split View：左右对比", icon: Columns2 },
+const VIEWS: { view: View; label: MsgKey; tip: MsgKey; icon: typeof Rows3 }[] = [
+  { view: "diff", label: "viewDiff", tip: "viewDiffTip", icon: FileDiff },
+  { view: "file", label: "viewFile", tip: "viewFileTip", icon: FileText },
+  { view: "blame", label: "viewBlame", tip: "viewBlameTip", icon: UserRound },
+  { view: "history", label: "viewHistory", tip: "viewHistoryTip", icon: HistoryIcon },
 ];
 
+const MODES: { mode: DiffMode; label: MsgKey; tip: MsgKey; icon: typeof Rows3 }[] = [
+  { mode: "hunk", label: "modeHunk", tip: "modeHunkTip", icon: ListCollapse },
+  { mode: "inline", label: "modeInline", tip: "modeInlineTip", icon: Rows3 },
+  { mode: "split", label: "modeSplit", tip: "modeSplitTip", icon: Columns2 },
+];
+
+/**
+ * Toolbar density by pane width (px). The thresholds leave room for the longest labels of both languages:
+ *  - full:   view labels + layout as a 3-button segmented control
+ *  - labels: view labels + layout as a dropdown
+ *  - icons:  view icons only + layout dropdown
+ *  - tiny:   view icons only; layout and prev / next live in the "⋯" menu
+ */
+type Tier = "full" | "labels" | "icons" | "tiny";
+function tierFor(width: number): Tier {
+  if (width >= 620) return "full";
+  if (width >= 540) return "labels";
+  if (width >= 360) return "icons";
+  return "tiny";
+}
+
+/** Width of an element, live (ResizeObserver). 0 until measured. */
+function useWidth(ref: RefObject<HTMLElement | null>): number {
+  const [w, setW] = useState(0);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    setW(el.getBoundingClientRect().width);
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const cr = entries[entries.length - 1]?.contentRect;
+      if (cr) setW(cr.width);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+  return w;
+}
+
+/**
+ * Props for a button that opens a menu right below itself (click or Enter / Space). A second click while
+ * its menu is open just closes it: the menu closes on any mousedown, so remember whether one was open then.
+ */
+function useMenuButton(items: () => MenuItem[]) {
+  const wasOpen = useRef(false);
+  return {
+    "aria-haspopup": "menu" as const,
+    onMouseDown: () => {
+      wasOpen.current = !!document.querySelector(".menu");
+    },
+    onClick: (e: ReactMouseEvent<HTMLElement>) => {
+      const reopen = !wasOpen.current;
+      wasOpen.current = false;
+      if (!reopen) return;
+      const r = e.currentTarget.getBoundingClientRect();
+      showMenu({ clientX: r.left, clientY: r.bottom + 4, preventDefault: () => e.preventDefault(), stopPropagation: () => e.stopPropagation() }, items());
+    },
+  };
+}
+
+const checkIcon = (on: boolean) => (on ? <Check size={16} /> : undefined);
+
 export default function DiffView() {
+  const t = useT(m);
   const root = useRepos((s) => s.active);
   const target = useRepos((s) => {
     const r = s.active ? s.repos[s.active] : null;
     return r && r.center.kind === "diff" ? r.center.target : null;
   });
-  if (!root || !target) return <div className="empty">没有选择文件</div>;
+  if (!root || !target) return <div className="empty">{t("noFile")}</div>;
   // keyed per repo + file: the File / Blame / History mode must not leak to another tab or file
   return <DiffViewInner key={root + "\u0000" + targetKey(target)} root={root} target={target} />;
 }
@@ -64,6 +152,7 @@ function liveTarget(
 }
 
 function DiffViewInner({ root, target: selected }: { root: string; target: DiffTarget }) {
+  const t = useT(m);
   const status = useRepos((s) => s.repos[root]?.status ?? null);
   const live = useMemo(() => liveTarget(selected, status), [selected, status]);
   const target = live.target;
@@ -81,6 +170,10 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
   const [view, setView] = useState<View>("diff");
   const [acting, setActing] = useState(false);
   const navRef = useRef<DiffNav | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const width = useWidth(rootRef);
+  // before the first measurement assume a roomy pane (avoids a flash of the "⋯"-only layout)
+  const tier = tierFor(width || 1000);
   const close = () => closeDiff(root);
 
   const working = target.source !== "commit";
@@ -92,14 +185,35 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
   const statusTick = useStatusTick((s) => s.ticks[root] ?? 0);
   const refreshKey = working ? statusTick : null;
 
-  // Esc closes the diff view (unless a dialog / menu / text field has it)
+  const diffLike = !conflictView && (view === "diff" || view === "history");
+  const canNav = diffLike || conflictView;
+  const prevLabel = conflictView ? t("prevConflict") : t("prevChange");
+  const nextLabel = conflictView ? t("nextConflict") : t("nextChange");
+  const prevKeys = `${formatKeys(["alt", "↑"])} / ${formatKeys(["shift", "F7"])}`;
+  const nextKeys = `${formatKeys(["alt", "↓"])} / F7`;
+
+  // Keyboard: Esc closes the diff view; ⌥/Alt+↑↓ and (Shift+)F7 jump to the previous / next change.
+  // Not while a dialog / menu / text field has the keys.
+  const canNavRef = useRef(canNav);
+  canNavRef.current = canNav;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      if (e.defaultPrevented || isImeKey(e)) return;
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
       if (document.querySelector(".dialog-backdrop, .menu")) return;
-      closeDiff(root);
+      if (e.key === "Escape") {
+        closeDiff(root);
+        return;
+      }
+      const altArrow = e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown");
+      const f7 = e.key === "F7" && !e.altKey && !e.metaKey && !e.ctrlKey;
+      if (!altArrow && !f7) return;
+      e.preventDefault();
+      if (!canNavRef.current) return;
+      const back = altArrow ? e.key === "ArrowUp" : e.shiftKey;
+      if (back) navRef.current?.prev();
+      else navRef.current?.next();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -142,9 +256,9 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
       }
       if (left > 0) {
         const ok = await confirmDialog({
-          title: "标记已解决",
-          message: `${target.path} 中还有 ${left} 处冲突标记，确定要标记为已解决（暂存）吗？`,
-          okText: "标记已解决",
+          title: t("markResolved"),
+          message: t("markResolvedConfirm", { path: target.path, n: left }),
+          okText: t("markResolved"),
         });
         if (!ok) return;
       }
@@ -154,6 +268,7 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
     }
   };
 
+  const canEditFile = working && target.status !== "D" && conflict?.xy !== "DD";
   const editFile = () => git.openFile(root, target.path).catch((e) => toast.error(errMsg(e)));
   const { choice } = useChosenEditor(root);
   const editor = choice?.editor ?? null;
@@ -162,14 +277,79 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
   /** line in view / selected, only where the diff shows the working-tree side's line numbers */
   const currentLine = () => (view === "diff" && !conflictView ? (navRef.current?.line?.() ?? undefined) : undefined);
   const openInIde = () => void openInEditor(root, { path: target.path, line: currentLine() });
+  const ideTitle = ideBlocked
+    ? live.submodule
+      ? t("openSubmodule")
+      : t("openDeleted")
+    : editor
+      ? `${t("openInTip", { editor: editor.name })}${editor.supportsLine ? t("openInLineTip") : ""}\n${t("openInRightClick")}`
+      : t("noEditor");
 
   const [dir, name] = splitPath(target.path);
-  const badge = target.source === "unstaged" ? "Unstaged" : target.source === "staged" ? "Staged" : shortSha(target.sha ?? "");
-  const diffLike = !conflictView && (view === "diff" || view === "history");
-  const canNav = diffLike || conflictView;
-  const toggle = (v: View) => setView((cur) => (cur === v ? "diff" : v));
+  const sourceBadge =
+    target.source === "unstaged"
+      ? { text: t("badgeUnstaged"), tip: t("badgeUnstagedTip") }
+      : target.source === "staged"
+        ? { text: t("badgeStaged"), tip: t("badgeStagedTip") }
+        : { text: shortSha(target.sha ?? ""), tip: t("badgeCommitTip", { sha: target.sha ?? "" }) };
 
-  let body;
+  // ---- view switcher (one segmented control)
+  const viewDisabled = (v: View): string | null => {
+    if (v === "blame" && untracked) return t("untrackedNoHistory");
+    if (v === "blame" && conflict) return t("conflictNoBlame");
+    if (v === "history" && untracked) return t("untrackedNoHistory");
+    return null;
+  };
+  const iconsOnly = tier === "icons" || tier === "tiny";
+
+  // ---- diff layout (hunk / inline / split): only meaningful where a diff is shown
+  const showModes = diffLike;
+  // narrowest pane: layout + prev / next move into "⋯"
+  const tiny = tier === "tiny";
+  const curMode = MODES.find((x) => x.mode === diffMode) ?? MODES[0];
+  const setMode = (mode: DiffMode) => set({ diffMode: mode });
+  const modeItems = (): MenuItem[] =>
+    MODES.map(({ mode, label, icon: Icon }) => ({
+      label: t(label),
+      icon: diffMode === mode ? <Check size={16} /> : <Icon size={16} />,
+      onClick: () => setMode(mode),
+    }));
+
+  // ---- "⋯": less-used actions (+ whatever the current width pushed out of the row)
+  const wsActive = ignoreWhitespace && diffLike;
+  const moreItems = (): MenuItem[] => {
+    const items: MenuItem[] = [];
+    if (tiny && canNav) {
+      items.push(
+        { label: prevLabel, icon: <ArrowUp size={16} />, hint: prevKeys, onClick: () => navRef.current?.prev() },
+        { label: nextLabel, icon: <ArrowDown size={16} />, hint: nextKeys, onClick: () => navRef.current?.next() },
+        "sep",
+      );
+    }
+    if (tiny && showModes) items.push(...modeItems(), "sep");
+    items.push(
+      { label: t("showWs"), icon: checkIcon(showWhitespace), hint: "¶", onClick: () => set({ showWhitespace: !showWhitespace }) },
+      {
+        label: t("ignoreWs"),
+        icon: checkIcon(ignoreWhitespace),
+        disabled: !diffLike,
+        onClick: () => set({ ignoreWhitespace: !ignoreWhitespace }),
+      },
+    );
+    const fileItems: MenuItem[] = [];
+    if (canEditFile) fileItems.push({ label: t("editFile"), icon: <SquarePen size={16} />, onClick: editFile });
+    if (!ideBlocked) {
+      const picks = editorPickItems(root, { path: target.path, line: currentLine() });
+      if (picks.length) fileItems.push({ label: t("openWith"), icon: editorIcon(16), submenu: picks });
+    }
+    if (fileItems.length) items.push("sep", ...fileItems);
+    return items;
+  };
+
+  const modeMenu = useMenuButton(modeItems);
+  const moreMenu = useMenuButton(moreItems);
+
+  let body: ReactNode;
   if (conflictView && conflict)
     body = <ConflictView root={root} conflict={conflict} showWs={showWhitespace} refreshKey={refreshKey} navRef={navRef} />;
   else if (view === "file") body = <FileView root={root} target={target} showWs={showWhitespace} refreshKey={refreshKey} />;
@@ -179,9 +359,9 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
   else if (live.gone)
     body = (
       <div className="dv-message">
-        <div>{selected.status === "U" ? "冲突已解决，没有未暂存的改动" : "没有改动"}</div>
+        <div>{selected.status === "U" ? t("conflictResolvedNoChanges") : t("noChanges")}</div>
         <button className="btn btn-sm" onClick={close}>
-          关闭
+          {t("close")}
         </button>
       </div>
     );
@@ -204,140 +384,160 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
     );
 
   const lossyShown = lossy && !conflictView && view === "diff" && !live.gone;
+  const renamed = !!target.oldPath && target.oldPath !== target.path;
 
   return (
-    <div className="dv">
+    <div className={`dv dv-tier-${tier}`} ref={rootRef}>
       <div className="dv-header">
-        <span className={`st st-${target.status}`} title={`状态：${target.status}`}>
+        <span className={`st st-${target.status}`} title={t("statusTip", { status: target.status })}>
           {target.status}
         </span>
-        <div className="dv-path ellipsis" title={target.oldPath && target.oldPath !== target.path ? `${target.oldPath} → ${target.path}` : target.path}>
-          {target.oldPath && target.oldPath !== target.path && <span className="muted">{target.oldPath} → </span>}
+        <div className="dv-path ellipsis" title={renamed ? `${target.oldPath} → ${target.path}` : target.path}>
+          {renamed && <span className="muted">{target.oldPath} → </span>}
           <span className="muted">{dir}</span>
           <span className="dv-name">{name}</span>
         </div>
+        {/* a conflicted file is always an unstaged working-tree file: the badge would say nothing */}
+        {!conflict && (
+          <span className={`dv-src dv-src-${target.source}`} title={sourceBadge.tip}>
+            {sourceBadge.text}
+          </span>
+        )}
         <span className="spacer" />
         {live.submodule ? (
-          <span className="dv-encoding">子模块</span>
-        ) : (
-          <span className="dv-encoding" title={lossyShown ? "文件内容不是有效的 UTF-8，非法字节显示为 �" : undefined}>
-            {lossyShown ? "非 UTF-8" : "UTF-8"}
+          <span className="dv-encoding dv-encoding-note">{t("submodule")}</span>
+        ) : lossyShown ? (
+          <span className="dv-encoding dv-encoding-note" title={t("nonUtf8Tip")}>
+            {t("nonUtf8")}
           </span>
+        ) : (
+          <span className="dv-encoding">UTF-8</span>
         )}
         {conflict && conflictDesc ? (
           <>
             {conflictDesc.actions.map((a) => (
-              <button key={a.label + a.side} className="btn" disabled={acting} onClick={() => resolve(a.side)} title={a.title}>
-                {a.label}
+              <button key={a.label + a.side} className="btn dv-hbtn" disabled={acting} onClick={() => resolve(a.side)} title={a.title}>
+                <span className="ellipsis">{a.label}</span>
               </button>
             ))}
-            <button className="btn btn-ok" disabled={acting} onClick={markResolved} title="暂存当前工作区的文件">
-              标记已解决
+            <button className="btn btn-ok dv-hbtn" disabled={acting} onClick={markResolved} title={t("markResolvedTip")}>
+              <span className="ellipsis">{t("markResolved")}</span>
             </button>
           </>
         ) : (
           target.source === "unstaged" &&
           !live.gone && (
-            <button className="btn btn-ok" disabled={acting} onClick={primary}>
-              Stage File
+            <button className="btn btn-ok dv-hbtn dv-hbtn-main" disabled={acting} onClick={primary}>
+              <span className="ellipsis">{t("stageFile")}</span>
             </button>
           )
         )}
         {target.source === "staged" && !live.gone && (
-          <button className="btn btn-danger-soft" disabled={acting} onClick={primary}>
-            Unstage File
+          <button className="btn btn-danger-soft dv-hbtn dv-hbtn-main" disabled={acting} onClick={primary}>
+            <span className="ellipsis">{t("unstageFile")}</span>
           </button>
         )}
-        <button className="icon-btn" title="关闭 (Esc)" onClick={close}>
-          <X size={18} />
+        <button className="icon-btn dv-ibtn" title={t("closeTip")} aria-label={t("closeTip")} onClick={close}>
+          <X size={16} />
         </button>
       </div>
 
-      <div className="dv-toolbar">
-        {working && target.status !== "D" && conflict?.xy !== "DD" && (
-          <button className="btn btn-sm dv-edit" onClick={editFile} title="用默认程序打开这个文件">
-            <Pencil size={15} />
-            Edit this file
+      <div className="dv-toolbar" role="toolbar" aria-label={t("toolbar")}>
+        <div className="seg dv-seg" role="group" aria-label={t("viewGroup")}>
+          {VIEWS.map(({ view: v, label, tip, icon: Icon }) => {
+            const why = viewDisabled(v);
+            const active = view === v;
+            return (
+              <button
+                key={v}
+                className={active ? "active" : ""}
+                aria-pressed={active}
+                aria-label={t(label)}
+                disabled={!!why}
+                title={why ?? (iconsOnly ? `${t(label)} · ${t(tip)}` : t(tip))}
+                onClick={() => setView(v)}
+              >
+                <Icon size={15} />
+                {!iconsOnly && <span>{t(label)}</span>}
+              </button>
+            );
+          })}
+        </div>
+
+        {showModes && !tiny && tier === "full" && (
+          <div className="seg dv-seg" role="group" aria-label={t("modeGroup")}>
+            {MODES.map(({ mode, label, tip, icon: Icon }) => (
+              <button
+                key={mode}
+                className={diffMode === mode ? "active" : ""}
+                aria-pressed={diffMode === mode}
+                aria-label={t(label)}
+                title={t(tip)}
+                onClick={() => setMode(mode)}
+              >
+                <Icon size={15} />
+              </button>
+            ))}
+          </div>
+        )}
+        {showModes && !tiny && tier !== "full" && (
+          <button
+            className="dv-tbtn dv-dropdown"
+            {...modeMenu}
+            aria-label={`${t("modeGroup")}: ${t(curMode.label)}`}
+            title={`${t("modeGroup")}: ${t(curMode.tip)}`}
+          >
+            <curMode.icon size={15} />
+            <ChevronDown size={12} className="dv-caret" />
           </button>
         )}
+
+        <span className="spacer" />
+
+        {!tiny && (
+          <>
+            <button
+              className="dv-tbtn"
+              disabled={!canNav}
+              onClick={() => navRef.current?.prev()}
+              title={`${prevLabel} (${prevKeys})`}
+              aria-label={prevLabel}
+            >
+              <ArrowUp size={16} />
+            </button>
+            <button
+              className="dv-tbtn"
+              disabled={!canNav}
+              onClick={() => navRef.current?.next()}
+              title={`${nextLabel} (${nextKeys})`}
+              aria-label={nextLabel}
+            >
+              <ArrowDown size={16} />
+            </button>
+            <span className="dv-divider" aria-hidden />
+          </>
+        )}
         <button
-          className="btn btn-sm"
+          className="dv-tbtn"
           disabled={!editor || ideBlocked}
           onClick={() => openInIde()}
           onContextMenu={(e) => {
             if (ideBlocked) return;
-            const line = currentLine();
-            showMenu(e, editorPickItems(root, { path: target.path, line }));
+            showMenu(e, editorPickItems(root, { path: target.path, line: currentLine() }));
           }}
-          title={
-            ideBlocked
-              ? live.submodule ? "子模块请作为仓库单独打开" : "文件已删除，无法在编辑器中打开"
-              : editor
-                ? `在 ${editor.name} 中打开此文件${editor.supportsLine ? "，并跳到当前查看 / 选中的行" : ""}\n右键：选择其他编辑器`
-                : "没有检测到编辑器 / IDE"
-          }
+          title={ideTitle}
+          aria-label={editor && !ideBlocked ? t("openIn", { editor: editor.name }) : t("openInIde")}
         >
-          {editorIcon(13)}
-          {editor ? `在 ${shortEditorName(editor)} 中打开` : "在 IDE 中打开"}
+          {editorIcon(16)}
         </button>
-        <span className="spacer" />
-        <span className={`dv-badge dv-badge-${target.source}`} title={target.source === "commit" ? target.sha : undefined}>
-          {badge}
-        </span>
-        <div className="seg">
-          <button className={view === "file" ? "active" : ""} onClick={() => setView("file")}>
-            File View
-          </button>
-          <button className={view === "diff" ? "active" : ""} onClick={() => setView("diff")}>
-            Diff View
-          </button>
-        </div>
-        <span className="spacer" />
-        <div className="seg">
-          <button className={view === "blame" ? "active" : ""} disabled={untracked || !!conflict} onClick={() => toggle("blame")} title="逐行查看最后修改的提交">
-            Blame
-          </button>
-          <button className={view === "history" ? "active" : ""} disabled={untracked} onClick={() => toggle("history")} title="这个文件的提交历史">
-            History
-          </button>
-        </div>
-        <div className="seg">
-          <button disabled={!canNav} onClick={() => navRef.current?.prev()} title={conflictView ? "上一处冲突" : "上一处改动"}>
-            <ArrowUp size={16} />
-          </button>
-          <button disabled={!canNav} onClick={() => navRef.current?.next()} title={conflictView ? "下一处冲突" : "下一处改动"}>
-            <ArrowDown size={16} />
-          </button>
-        </div>
-        <div className="seg">
-          {MODES.map(({ mode, title, icon: Icon }) => (
-            <button
-              key={mode}
-              className={diffMode === mode && diffLike ? "active" : ""}
-              title={title}
-              disabled={conflictView}
-              onClick={() => {
-                set({ diffMode: mode });
-                if (!diffLike) setView("diff");
-              }}
-            >
-              <Icon size={16} />
-            </button>
-          ))}
-        </div>
-        <div className="seg">
-          <button className={showWhitespace ? "active" : ""} onClick={() => set({ showWhitespace: !showWhitespace })} title="显示空白字符 (¶)">
-            <Pilcrow size={16} />
-          </button>
-          <button
-            className={ignoreWhitespace ? "active" : ""}
-            disabled={!diffLike}
-            onClick={() => set({ ignoreWhitespace: !ignoreWhitespace })}
-            title={ignoreWhitespace ? "忽略空白改动：开（此时不能按块 / 按行暂存）" : "忽略空白改动：关"}
-          >
-            <Space size={16} />
-          </button>
-        </div>
+        <button
+          className={`dv-tbtn dv-more${wsActive ? " dv-flag" : ""}`}
+          {...moreMenu}
+          aria-label={t("more")}
+          title={wsActive ? `${t("more")}\n${t("ignoreWsOnTip")}` : t("more")}
+        >
+          <Ellipsis size={16} />
+        </button>
       </div>
 
       <div className="dv-main">{body}</div>

@@ -1,5 +1,6 @@
 // View helpers for GitHub accounts / per-repo account binding (pure: no React / Tauri, unit-tested).
 import type { BindRequest, GithubAccount, ProbeStatus, RepoBinding, SshProbe } from "../api/accounts";
+import { m } from "../i18n/locales/lib.ts";
 
 export type Tone = "ok" | "warn" | "danger" | "muted";
 
@@ -15,31 +16,33 @@ export interface BadgeState {
 /** Toolbar badge for a repo's binding (`undefined` = not loaded, `null` = unbound). */
 export function badgeState(b: RepoBinding | null | undefined): BadgeState {
   if (b === undefined) return { kind: "hidden", label: "", title: "" };
-  if (b === null) return { kind: "unbound", label: "未绑定账号", title: "此仓库未绑定 GitHub 账号\n点击绑定，提交时会校验作者邮箱" };
+  if (b === null) return { kind: "unbound", label: m.t("badgeUnbound"), title: m.t("badgeUnboundTitle") };
   const who = `@${b.login}`;
   const ident = identityLine(b.userName, b.userEmail);
-  if (b.ok) return { kind: "ok", label: who, title: `已绑定 ${who}（SSH 别名 ${b.alias}）\n提交身份：${ident}` };
-  const problems = b.problems.length ? b.problems.map((p) => `• ${p}`).join("\n") : "• 提交身份与绑定账号不一致";
-  return { kind: "bad", label: who, title: `绑定 ${who} 的配置有问题：\n${problems}\n当前提交身份：${ident}\n点击修正` };
+  if (b.ok) return { kind: "ok", label: who, title: m.t("badgeOkTitle", { who, alias: b.alias, identity: ident }) };
+  const problems = b.problems.length ? b.problems.map((p) => `• ${p}`).join("\n") : `• ${m.t("badgeMismatch")}`;
+  return { kind: "bad", label: who, title: m.t("badgeBadTitle", { who, problems, identity: ident }) };
 }
 
 /** "Name <email>" with placeholders for missing parts. */
 export function identityLine(name: string | null | undefined, email: string | null | undefined): string {
-  return `${name?.trim() || "（未设置姓名）"} <${email?.trim() || "未设置邮箱"}>`;
+  return `${name?.trim() || m.t("noName")} <${email?.trim() || m.t("noEmail")}>`;
 }
 
 // ---------------------------------------------------------------- probes
-const PROBE: Record<ProbeStatus, { label: string; tone: Tone }> = {
-  ok: { label: "已连接", tone: "ok" },
-  denied: { label: "认证被拒绝", tone: "danger" },
-  hostkey: { label: "主机密钥未确认", tone: "warn" },
-  unreachable: { label: "无法连接", tone: "warn" },
-  error: { label: "出错", tone: "danger" },
+type LibKey = Parameters<typeof m.t>[0];
+const PROBE: Record<ProbeStatus, { key: LibKey; tone: Tone }> = {
+  ok: { key: "probeOk", tone: "ok" },
+  denied: { key: "probeDenied", tone: "danger" },
+  hostkey: { key: "probeHostkey", tone: "warn" },
+  unreachable: { key: "probeUnreachable", tone: "warn" },
+  error: { key: "probeError", tone: "danger" },
 };
 
-/** Label + tone of a probe status (unknown statuses from a newer backend count as errors). */
+/** Label (current locale) + tone of a probe status (unknown statuses from a newer backend count as errors). */
 export function probeView(status: string): { label: string; tone: Tone } {
-  return (PROBE as Record<string, { label: string; tone: Tone }>)[status] ?? PROBE.error;
+  const p = (PROBE as Record<string, { key: LibKey; tone: Tone }>)[status] ?? PROBE.error;
+  return { label: m.t(p.key), tone: p.tone };
 }
 
 /** Last path component (either separator); identity files are shown by file name only. */
@@ -82,20 +85,20 @@ export const isNoreplyEmail = (email: string) => /@users\.noreply\.github\.com$/
 
 /** Commit email default for the bind form: the noreply address when known, else empty (+ hint). */
 export function suggestedEmail(noreply: string | null): { email: string; hint: string } {
-  if (noreply) return { email: noreply, hint: "建议使用 noreply 邮箱，避免公开真实邮箱" };
-  return { email: "", hint: "无法获取 noreply 邮箱（网络或 GitHub API 不可用），请手动填写。建议使用 noreply 邮箱，避免公开真实邮箱" };
+  if (noreply) return { email: noreply, hint: m.t("noreplyHint") };
+  return { email: "", hint: m.t("noreplyUnavailable") };
 }
 
 /** Validation error of the bind form, or null. */
 export function validateBind(req: Partial<BindRequest>): string | null {
   const name = req.name?.trim() ?? "";
   const email = req.email?.trim() ?? "";
-  if (!req.login) return "请选择账号";
-  if (!req.alias) return "请选择 SSH 别名";
-  if (!name) return "请填写提交姓名";
-  if (name.length > 200 || /[<>\r\n]/.test(name)) return "提交姓名不能包含 < > 或换行";
-  if (!email) return "请填写提交邮箱";
-  if (email.length > 254 || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)) return "提交邮箱格式不正确";
+  if (!req.login) return m.t("bindNoAccount");
+  if (!req.alias) return m.t("bindNoAlias");
+  if (!name) return m.t("bindNoName");
+  if (name.length > 200 || /[<>\r\n]/.test(name)) return m.t("bindBadName");
+  if (!email) return m.t("bindNoEmail");
+  if (email.length > 254 || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)) return m.t("bindBadEmail");
   return null;
 }
 

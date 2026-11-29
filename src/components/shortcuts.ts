@@ -9,6 +9,7 @@ import * as ops from "../store/ops";
 import { openInEditor } from "../store/editors";
 import { isModalOpen, toast } from "./ui";
 import { isImeKey } from "../lib/keys";
+import { m } from "../i18n/locales/shortcuts";
 
 // ---------------------------------------------------------------- platform
 export const isMac =
@@ -29,33 +30,46 @@ export function formatKeys(keys: string[]): string {
 
 export interface ShortcutDef { keys: string[]; desc: string; group: string }
 
+type ShortcutKey = Parameters<typeof m.t>[0];
+type Group = "groupTabs" | "groupRepo" | "groupView" | "groupApp";
+/** `group` / `desc` are getters: they are translated with the current locale whenever they are read. */
+const def = (group: Group, keys: string[], desc: ShortcutKey): ShortcutDef => ({
+  keys,
+  get group() {
+    return m.t(group);
+  },
+  get desc() {
+    return m.t(desc);
+  },
+});
+
 /** Everything listed in the shortcut help dialog (global ones are implemented below). */
 export const SHORTCUTS: ShortcutDef[] = [
-  { group: "标签页", keys: ["mod", "T"], desc: "新标签页（欢迎页）" },
-  { group: "标签页", keys: ["mod", "W"], desc: "关闭当前标签页" },
-  { group: "标签页", keys: ["mod", "1…9"], desc: "切换到第 N 个标签页（9 = 最后一个）" },
-  { group: "标签页", keys: ["ctrl", "Tab"], desc: "下一个标签页（加 Shift 为上一个）" },
-  { group: "标签页", keys: ["mod", "O"], desc: "打开仓库…" },
-  { group: "仓库", keys: ["mod", "R"], desc: "刷新" },
-  ...(isMac ? [] : [{ group: "仓库", keys: ["F5"], desc: "刷新" }]),
-  { group: "仓库", keys: ["mod", "Z"], desc: "撤销" },
-  { group: "仓库", keys: isMac ? ["mod", "shift", "Z"] : ["mod", "Y"], desc: "重做" },
-  { group: "仓库", keys: ["mod", "shift", "P"], desc: "Pull（默认模式）" },
-  { group: "仓库", keys: ["mod", "shift", "K"], desc: "Push" },
-  { group: "仓库", keys: ["mod", "shift", "B"], desc: "新建分支" },
-  { group: "仓库", keys: ["mod", "shift", "S"], desc: "Stash 当前改动" },
-  { group: "仓库", keys: ["mod", "shift", "O"], desc: "在编辑器 / IDE 中打开仓库" },
-  { group: "仓库", keys: ["mod", "Enter"], desc: "提交（在提交信息输入框中）" },
-  { group: "视图", keys: ["mod", "F"], desc: "搜索提交" },
-  { group: "视图", keys: ["mod", "alt", "F"], desc: "过滤侧边栏分支" },
-  { group: "视图", keys: ["ctrl", "`"], desc: "显示/隐藏终端" },
-  ...(isMac ? [{ group: "视图", keys: ["mod", "K"], desc: "清空终端（终端获得焦点时）" }] : []),
-  { group: "视图", keys: ["mod", "="], desc: "放大" },
-  { group: "视图", keys: ["mod", "-"], desc: "缩小" },
-  { group: "视图", keys: ["mod", "0"], desc: "重置缩放" },
-  { group: "视图", keys: ["Esc"], desc: "关闭差异视图 / 清空搜索" },
-  { group: "应用", keys: ["mod", ","], desc: "设置" },
-  { group: "应用", keys: ["mod", "/"], desc: "快捷键帮助" },
+  def("groupTabs", ["mod", "T"], "newTab"),
+  def("groupTabs", ["mod", "W"], "closeTab"),
+  def("groupTabs", ["mod", "1…9"], "switchTab"),
+  def("groupTabs", ["ctrl", "Tab"], "nextTab"),
+  def("groupTabs", ["mod", "O"], "openRepo"),
+  def("groupRepo", ["mod", "R"], "refresh"),
+  ...(isMac ? [] : [def("groupRepo", ["F5"], "refresh")]),
+  def("groupRepo", ["mod", "Z"], "undo"),
+  def("groupRepo", isMac ? ["mod", "shift", "Z"] : ["mod", "Y"], "redo"),
+  def("groupRepo", ["mod", "shift", "P"], "pull"),
+  def("groupRepo", ["mod", "shift", "K"], "push"),
+  def("groupRepo", ["mod", "shift", "B"], "newBranch"),
+  def("groupRepo", ["mod", "shift", "S"], "stash"),
+  def("groupRepo", ["mod", "shift", "O"], "openInEditor"),
+  def("groupRepo", ["mod", "Enter"], "commit"),
+  def("groupView", ["mod", "F"], "searchCommits"),
+  def("groupView", ["mod", "alt", "F"], "filterBranches"),
+  def("groupView", ["ctrl", "`"], "toggleTerminal"),
+  ...(isMac ? [def("groupView", ["mod", "K"], "clearTerminal")] : []),
+  def("groupView", ["mod", "="], "zoomIn"),
+  def("groupView", ["mod", "-"], "zoomOut"),
+  def("groupView", ["mod", "0"], "zoomReset"),
+  def("groupView", ["Esc"], "escape"),
+  def("groupApp", ["mod", ","], "settings"),
+  def("groupApp", ["mod", "/"], "shortcutHelp"),
 ];
 
 // ---------------------------------------------------------------- overlays (settings / shortcut help)
@@ -92,7 +106,7 @@ export async function pickFolder(title?: string): Promise<string | null> {
 }
 
 export async function openRepoDialog() {
-  const p = await pickFolder("打开仓库");
+  const p = await pickFolder(m.t("openRepoTitle"));
   if (p) await useRepos.getState().openRepo(p);
 }
 

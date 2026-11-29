@@ -10,6 +10,8 @@ import { Code, MAX_DISPLAY_CHARS, charWidth, lineHeight, useHighlighted } from "
 import { VirtualScroller, prefixOffsets, type VirtualHandle } from "./Virtual";
 import { splitLines } from "./FileView";
 import type { DiffNav } from "./DiffBody";
+import { useT } from "../../i18n";
+import { cap, m } from "../../i18n/locales/diff";
 
 /**
  * What git's "ours" / "theirs" (stage 2 / stage 3, `checkout --ours/--theirs`) mean for the running
@@ -20,20 +22,22 @@ export interface ConflictSides {
   ours: string;
   theirs: string;
 }
+/** Side names in the current language (call during render of a component that uses `useT(m)`). */
 export function conflictSides(op: Operation | null): ConflictSides {
+  const t = m.t;
   switch (op) {
     case "rebase":
-      return { ours: "上游 (onto)", theirs: "你的提交" };
+      return { ours: t("sideRebaseOurs"), theirs: t("sideRebaseTheirs") };
     case "merge":
-      return { ours: "当前分支", theirs: "合并进来的分支" };
+      return { ours: t("sideCurrent"), theirs: t("sideMergeTheirs") };
     case "cherry-pick":
-      return { ours: "当前分支", theirs: "拣选的提交" };
+      return { ours: t("sideCurrent"), theirs: t("sideCherryPickTheirs") };
     case "revert":
-      return { ours: "当前分支", theirs: "还原改动" };
+      return { ours: t("sideCurrent"), theirs: t("sideRevertTheirs") };
     case "am":
-      return { ours: "当前分支", theirs: "补丁" };
+      return { ours: t("sideCurrent"), theirs: t("sideAmTheirs") };
     default:
-      return { ours: "我们的", theirs: "他们的" };
+      return { ours: t("sideOurs"), theirs: t("sideTheirs") };
   }
 }
 
@@ -53,42 +57,46 @@ export interface ConflictAction {
  * What each side did, from the porcelain XY of an unmerged entry (X = ours, Y = theirs; D deleted,
  * A added, U modified), and the matching resolution buttons. When one side has no version of the file,
  * choosing that side removes the file (backend: chosen stage missing → `git rm`), so those conflicts are
- * offered as "保留文件 / 删除文件" mapped onto the side that has / lacks the file.
+ * offered as "Keep File / Delete File" mapped onto the side that has / lacks the file.
+ * Strings are in the current language (call during render of a component that uses `useT(m)`).
  */
 export function describeConflict(xy: string, sides: ConflictSides): { label: string; actions: ConflictAction[] } {
-  const { ours: O, theirs: T } = sides;
+  const t = m.t;
+  const { ours, theirs } = sides;
+  const name = (side: "ours" | "theirs") => (side === "ours" ? ours : theirs);
   const use = (side: "ours" | "theirs"): ConflictAction => ({
-    label: `使用${side === "ours" ? O : T}`,
-    title: `git checkout --${side}（${side === "ours" ? O : T}的版本），并标记为已解决`,
+    label: t("useSide", { side: name(side) }),
+    title: t("useSideTip", { flag: side, side: name(side) }),
     side,
   });
-  const keep = (side: "ours" | "theirs", who: string): ConflictAction => ({
-    label: "保留文件",
-    title: `保留${who}的版本（git checkout --${side}），并标记为已解决`,
+  const keep = (side: "ours" | "theirs"): ConflictAction => ({
+    label: t("keepFile"),
+    title: t("keepFileTip", { flag: side, side: name(side) }),
     side,
   });
   const remove = (side: "ours" | "theirs"): ConflictAction => ({
-    label: "删除文件",
-    title: `接受删除（${side === "ours" ? O : T}没有这个文件），并标记为已解决`,
+    label: t("deleteFile"),
+    title: t("deleteFileTip", { side: name(side) }),
     side,
   });
+  const label = (key: Parameters<typeof t>[0]) => cap(t(key, { ours, theirs, xy }));
   switch (xy) {
     case "UU":
-      return { label: "双方都修改了此文件", actions: [use("ours"), use("theirs")] };
+      return { label: label("cfUU"), actions: [use("ours"), use("theirs")] };
     case "AA":
-      return { label: "双方都添加了此文件", actions: [use("ours"), use("theirs")] };
+      return { label: label("cfAA"), actions: [use("ours"), use("theirs")] };
     case "DU":
-      return { label: `${O}删除了此文件，${T}修改了它`, actions: [keep("theirs", T), remove("ours")] };
+      return { label: label("cfDU"), actions: [keep("theirs"), remove("ours")] };
     case "UD":
-      return { label: `${O}修改了此文件，${T}删除了它`, actions: [keep("ours", O), remove("theirs")] };
+      return { label: label("cfUD"), actions: [keep("ours"), remove("theirs")] };
     case "AU":
-      return { label: `${O}添加了此文件（${T}没有这个文件）`, actions: [keep("ours", O), remove("theirs")] };
+      return { label: label("cfAU"), actions: [keep("ours"), remove("theirs")] };
     case "UA":
-      return { label: `${T}添加了此文件（${O}没有这个文件）`, actions: [keep("theirs", T), remove("ours")] };
+      return { label: label("cfUA"), actions: [keep("theirs"), remove("ours")] };
     case "DD":
-      return { label: "双方都删除了此文件", actions: [remove("ours")] };
+      return { label: label("cfDD"), actions: [remove("ours")] };
     default:
-      return { label: `冲突（${xy}）`, actions: [use("ours"), use("theirs")] };
+      return { label: label("cfOther"), actions: [use("ours"), use("theirs")] };
   }
 }
 
@@ -114,6 +122,7 @@ export default function ConflictView({
   refreshKey?: unknown;
   navRef?: RefObject<DiffNav | null>;
 }) {
+  const t = useT(m);
   const path = conflict.path;
   const deletedHere = conflict.xy === "DD";
   const sides = conflictSides(useOperation(root));
@@ -144,23 +153,23 @@ export default function ConflictView({
   const cur = state && state.path === path ? state : null;
 
   let body;
-  if (deletedHere) body = <div className="dv-message">双方都删除了这个文件，工作区中也没有它。选择“删除文件”即可解决。</div>;
+  if (deletedHere) body = <div className="dv-message">{t("cfDeletedBoth", { action: t("deleteFile") })}</div>;
   else if (!cur)
     body = (
       <div className="empty">
         <LoaderCircle size={18} className="spin" />
-        &nbsp;加载中…
+        &nbsp;{t("loading")}
       </div>
     );
   else if (cur.error)
     body = (
       <div className={`dv-message${conflict.xy === "DU" || conflict.xy === "UA" ? "" : " dv-error"}`}>
         {conflict.xy === "DU" || conflict.xy === "UA"
-          ? `工作区中没有这个文件（${sides.ours}没有它）。可以选择“保留文件”或“删除文件”。`
-          : `读取文件失败：${cur.error}`}
+          ? t("cfMissing", { ours: sides.ours, keep: t("keepFile"), remove: t("deleteFile") })
+          : t("readFileFailed", { error: cur.error })}
       </div>
     );
-  else if (cur.binary || !cur.lines) body = <div className="dv-message">二进制文件，无法显示。请选择使用哪一方的版本。</div>;
+  else if (cur.binary || !cur.lines) body = <div className="dv-message">{t("cfBinary")}</div>;
   else return <ConflictLines lines={cur.lines} path={path} label={label} sides={sides} showWs={showWs} navRef={navRef} />;
 
   return (
@@ -172,22 +181,23 @@ export default function ConflictView({
 }
 
 function ConflictBar({ label, count, sides }: { label: string; count: number | null; sides: ConflictSides }) {
+  const t = useT(m);
   return (
     <div className="dv-cf-bar">
       <span className="dv-cf-label">{label}</span>
-      {count !== null && <span className="faint">{count > 0 ? `${count} 处冲突` : "没有冲突标记（可以标记为已解决）"}</span>}
+      {count !== null && <span className="faint">{count > 1 ? t("cfCount", { n: count }) : count === 1 ? t("cfCountOne") : t("cfNoMarkers")}</span>}
       <span className="spacer" />
       <span className="dv-cf-legend">
         <span className="dv-cf-swatch dv-cf-ours" />
-        {sides.ours}
+        {cap(sides.ours)}
       </span>
       <span className="dv-cf-legend">
         <span className="dv-cf-swatch dv-cf-base" />
-        共同祖先
+        {t("cfBase")}
       </span>
       <span className="dv-cf-legend">
         <span className="dv-cf-swatch dv-cf-theirs" />
-        {sides.theirs}
+        {cap(sides.theirs)}
       </span>
     </div>
   );

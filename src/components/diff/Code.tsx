@@ -2,6 +2,7 @@
 // Rendered as React spans only (never innerHTML).
 import { memo, useSyncExternalStore, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { BIDI_CONTROL_RE, bidiName, type Range } from "../../lib/diff";
+import { m } from "../../i18n/locales/diff";
 import { highlightLines, isDarkTheme, peekHighlight, subscribeTheme, type LineTokens, type Tok } from "../../lib/highlight";
 
 /** Lines longer than this are cut for display (minified files would otherwise create huge spans). */
@@ -53,7 +54,7 @@ function pushPiece(out: ReactNode[], text: string, style: CSSProperties | undefi
     for (const piece of text.split(BIDI_SPLIT_RE)) {
       if (piece.length === 1 && BIDI_CONTROL_RE.test(piece))
         parts.push(
-          <span key={parts.length} className="dv-bidi" title={`Unicode 双向控制字符 ${bidiName(piece)}：可能让代码的显示顺序与实际不同（Trojan Source）`}>
+          <span key={parts.length} className="dv-bidi" title={m.t("bidiTip", { name: bidiName(piece) })}>
             {bidiName(piece)}
           </span>,
         );

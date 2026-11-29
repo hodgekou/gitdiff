@@ -4,6 +4,7 @@ import { git, errMsg, type Commit, type RepoInfo, type RepoState, type WorkStatu
 import { accounts, type RepoBinding } from "../api/accounts";
 import { flushSettings, settings, useSettings } from "./settings";
 import { confirmDialog, toast } from "../components/ui";
+import { m } from "../i18n/locales/ops";
 
 /** What the center pane shows. */
 export type CenterView = { kind: "graph" } | { kind: "diff"; target: DiffTarget };
@@ -324,15 +325,15 @@ function ensureTrusted(root: string): Promise<"ok" | "declined" | "check"> {
     try {
       reasons = await git.trustCheck(root);
     } catch (e) {
-      toast.error(`无法检查仓库 ${root} 的安全性，未打开\n${errMsg(e)}`);
+      toast.error(m.t("trustCheckFailed", { root, error: errMsg(e) }));
       return "check";
     }
     if (!Array.isArray(reasons) || reasons.length === 0) return "ok";
     if (settings().trustedRepos.includes(root)) return "ok";
     const ok = await confirmDialog({
-      title: "信任此仓库？",
-      message: `${root}\n\n该仓库自身的配置会在 git 运行时执行外部程序：\n${reasons.map((r) => `• ${r}`).join("\n")}\n\n只在你信任来源时打开。`,
-      okText: "信任并打开",
+      title: m.t("trustTitle"),
+      message: m.t("trustMsg", { root, reasons: reasons.map((r) => `• ${r}`).join("\n") }),
+      okText: m.t("trustOpen"),
       danger: true,
     });
     if (!ok) return "declined";

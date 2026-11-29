@@ -8,6 +8,7 @@ import { errMsg } from "../api/git";
 import { chooseEditor, editorOptions, type EditorChoice, type EditorOption } from "../lib/editorChoice";
 import { useSettings, settings } from "./settings";
 import { toast } from "../components/ui";
+import { m } from "../i18n/locales/ops";
 
 interface EditorStore {
   /** null until the first detection finished */
@@ -113,14 +114,14 @@ export async function openInEditor(root: string, opts: OpenOpts = {}): Promise<b
   if (opts.editorId) {
     editor = allEditorOptions().find((o) => o.id === opts.editorId);
     if (!editor) {
-      toast.error("这个编辑器已不可用，请重新检测或在设置中检查");
+      toast.error(m.t("editorUnavailable"));
       return false;
     }
   } else {
     await loadRecommendations(root);
     editor = chosenEditor(root)?.editor;
     if (!editor) {
-      toast.error("没有检测到编辑器 / IDE。可以在 设置 → 编辑器 / IDE 中添加自定义编辑器");
+      toast.error(m.t("noEditor"));
       return false;
     }
   }
@@ -133,7 +134,7 @@ export async function openInEditor(root: string, opts: OpenOpts = {}): Promise<b
     if (editor.custom) await editors.openCustom(root, editor.custom, target);
     else await editors.open(root, editor.id, target);
   } catch (e) {
-    toast.error(`无法在 ${editor.name} 中打开：${errMsg(e)}`);
+    toast.error(m.t("openInEditorFailed", { editor: editor.name, error: errMsg(e) }));
     return false;
   }
   // remember an explicit pick only once it worked

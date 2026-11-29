@@ -45,13 +45,15 @@ import { accounts } from "../api/accounts";
 import { badgeState, sameLogin, shouldSuggest } from "../lib/accountsView";
 import { ensureAccounts, openBindDialog, useAccounts } from "../store/accounts";
 import { openSettingsAt } from "./shortcuts";
+import { useT } from "../i18n";
+import { m } from "../i18n/locales/toolbar";
 import "../styles/toolbar.css";
 
-const PULL_LABELS: Record<PullMode, string> = {
-  "ff-only": "Pull (fast-forward only)",
-  merge: "Pull (merge)",
-  rebase: "Pull (rebase)",
-};
+const PULL_LABELS = {
+  "ff-only": "pullFfOnly",
+  merge: "pullMerge",
+  rebase: "pullRebase",
+} as const satisfies Record<PullMode, string>;
 
 /** Open a menu right below an element. */
 function menuBelow(el: HTMLElement, items: MenuItem[]) {
@@ -96,15 +98,16 @@ function BusyIndicator({ root }: { root: string }) {
       return { busy: r?.busy ?? null, loading: !!r?.loading, cancelable: !!r?.cancelable };
     }),
   );
+  const t = useT(m);
   if (!busy && !loading) return null;
-  const text = busy ?? "加载中";
+  const text = busy ?? t("loading");
   return (
     <span className="tb-busy" title={text} role="status">
       <LoaderCircle size={16} className="spin" aria-hidden />
       <span className="ellipsis">{text}…</span>
       {busy && cancelable && (
-        <button className="tb-cancel" title="终止正在运行的网络操作" onClick={() => void ops.cancelNetwork(root)}>
-          取消
+        <button className="tb-cancel" title={t("cancelNetworkTitle")} onClick={() => void ops.cancelNetwork(root)}>
+          {t("cancel")}
         </button>
       )}
     </span>
@@ -115,6 +118,7 @@ function BusyIndicator({ root }: { root: string }) {
 function RepoPicker({ root }: { root: string }) {
   const recent = useSettings((s) => s.recent);
   const name = useRepos((s) => s.repos[root]?.info.name ?? "");
+  const t = useT(m);
   const openMenu = (el: HTMLElement) => {
     const items: MenuItem[] = recent.map((r) => ({
       label: basename(r),
@@ -124,9 +128,9 @@ function RepoPicker({ root }: { root: string }) {
     }));
     if (items.length) items.push("sep");
     items.push(
-      { label: "打开仓库…", hint: formatKeys(["mod", "O"]), icon: <FolderOpen size={16} />, onClick: () => void openRepoDialog() },
+      { label: t("openRepo"), hint: formatKeys(["mod", "O"]), icon: <FolderOpen size={16} />, onClick: () => void openRepoDialog() },
       {
-        label: isMac ? "在 Finder 中显示" : "在资源管理器中显示",
+        label: isMac ? t("revealFinder") : t("revealExplorer"),
         onClick: () => git.revealFile(root, "").catch((e) => toast.error(errMsg(e))),
       },
     );
@@ -134,7 +138,7 @@ function RepoPicker({ root }: { root: string }) {
   };
   return (
     <button className="tb-picker" title={root} onClick={(e) => openMenu(e.currentTarget)}>
-      <span className="tb-label">repository</span>
+      <span className="tb-label">{t("repoLabel")}</span>
       <span className="tb-value">
         <span className="ellipsis">{name || basename(root)}</span>
         <ChevronDown size={15} />
@@ -145,6 +149,7 @@ function RepoPicker({ root }: { root: string }) {
 
 function BranchPicker({ root }: { root: string }) {
   const state = useRepos((s) => s.repos[root]?.state ?? null);
+  const t = useT(m);
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [hi, setHi] = useState(0);
@@ -179,11 +184,11 @@ function BranchPicker({ root }: { root: string }) {
 
   return (
     <div className="tb-picker-wrap" ref={box}>
-      <button className={`tb-picker${open ? " open" : ""}`} onClick={() => setOpen(!open)} title={head?.detached ? "detached HEAD" : label}>
-        <span className="tb-label">branch</span>
+      <button className={`tb-picker${open ? " open" : ""}`} onClick={() => setOpen(!open)} title={head?.detached ? t("detachedHead") : label}>
+        <span className="tb-label">{t("branchLabel")}</span>
         <span className="tb-value">
           <span className="ellipsis">{label}</span>
-          {head?.detached && <span className="tb-detached">detached</span>}
+          {head?.detached && <span className="tb-detached">{t("detached")}</span>}
           <ChevronDown size={15} />
         </span>
       </button>
@@ -197,7 +202,7 @@ function BranchPicker({ root }: { root: string }) {
           <input
             ref={input}
             className="input"
-            placeholder="查找本地分支…"
+            placeholder={t("findLocalBranch")}
             value={q}
             spellCheck={false}
             onChange={(e) => setQ(e.target.value)}
@@ -216,7 +221,7 @@ function BranchPicker({ root }: { root: string }) {
             }}
           />
           <div className="tb-pop-list">
-            {locals.length === 0 && <div className="tb-pop-empty">没有匹配的分支</div>}
+            {locals.length === 0 && <div className="tb-pop-empty">{t("noMatchingBranch")}</div>}
             {locals.map((r, i) => (
               <div
                 key={r.full}
@@ -244,7 +249,7 @@ function BranchPicker({ root }: { root: string }) {
             }}
           >
             <GitBranchPlus size={15} />
-            <span>新建分支…</span>
+            <span>{t("newBranchEllipsis")}</span>
           </div>
         </div>
       )}
@@ -279,6 +284,7 @@ function TbButton({
 function Actions({ root }: { root: string }) {
   const pullMode = useSettings((s) => s.pullMode);
   const setSettings = useSettings((s) => s.set);
+  const t = useT(m);
   const a = useRepos(
     useShallow((s) => {
       const r = s.repos[root];
@@ -304,49 +310,52 @@ function Actions({ root }: { root: string }) {
 
   const pullMenu = (el: HTMLElement) =>
     menuBelow(el, [
-      { label: "Fetch All", icon: <CloudDownload size={16} />, onClick: () => void ops.fetchAll(root) },
+      { label: t("fetchAll"), icon: <CloudDownload size={16} />, onClick: () => void ops.fetchAll(root) },
       "sep",
-      ...(Object.keys(PULL_LABELS) as PullMode[]).map((m) => ({
-        label: PULL_LABELS[m],
-        hint: m === pullMode ? "默认" : undefined,
-        onClick: () => void ops.pull(root, m),
+      ...(Object.keys(PULL_LABELS) as PullMode[]).map((mode) => ({
+        label: t(PULL_LABELS[mode]),
+        hint: mode === pullMode ? t("default") : undefined,
+        onClick: () => void ops.pull(root, mode),
       })),
       "sep",
       {
-        label: "设为默认",
-        submenu: (Object.keys(PULL_LABELS) as PullMode[]).map((m) => ({
-          label: PULL_LABELS[m],
-          icon: m === pullMode ? <Check size={16} /> : undefined,
-          onClick: () => setSettings({ pullMode: m }),
+        label: t("setDefault"),
+        submenu: (Object.keys(PULL_LABELS) as PullMode[]).map((mode) => ({
+          label: t(PULL_LABELS[mode]),
+          icon: mode === pullMode ? <Check size={16} /> : undefined,
+          onClick: () => setSettings({ pullMode: mode }),
         })),
       },
     ]);
   const pushMenu = (e: { clientX: number; clientY: number; preventDefault?: () => void }) =>
     showMenu(e, [
-      { label: "Push", onClick: () => void ops.push(root) },
-      { label: "Force push (--force-with-lease)", danger: true, onClick: () => void ops.push(root, undefined, true) },
+      { label: t("push"), onClick: () => void ops.push(root) },
+      { label: t("forcePush"), danger: true, onClick: () => void ops.push(root, undefined, true) },
     ]);
 
-  const pullTitle = `${PULL_LABELS[pullMode]} (${formatKeys(["mod", "shift", "P"])})`;
+  const pullTitle = `${t(PULL_LABELS[pullMode])} (${formatKeys(["mod", "shift", "P"])})`;
+  const pushKeys = formatKeys(["mod", "shift", "K"]);
   const pushTitle = a.curName
-    ? `Push ${a.curName}${a.curAhead ? `（领先 ${a.curAhead}）` : ""} (${formatKeys(["mod", "shift", "K"])})\n右键：Force push`
-    : "Push";
+    ? a.curAhead
+      ? t("pushBranchAheadTitle", { branch: a.curName, n: a.curAhead, keys: pushKeys })
+      : t("pushBranchTitle", { branch: a.curName, keys: pushKeys })
+    : t("push");
 
   return (
     <>
       <TbButton
         icon={<Undo2 size={18} />}
-        label="Undo"
+        label={t("undo")}
         compact
-        title={a.undoLabel ? `撤销：${a.undoLabel} (${formatKeys(["mod", "Z"])})` : "没有可撤销的操作"}
+        title={a.undoLabel ? t("undoTitle", { label: a.undoLabel, keys: formatKeys(["mod", "Z"]) }) : t("nothingToUndo")}
         disabled={!a.undoLabel || busy}
         onClick={() => void ops.undo(root)}
       />
       <TbButton
         icon={<Redo2 size={18} />}
-        label="Redo"
+        label={t("redo")}
         compact
-        title={a.redoLabel ? `重做：${a.redoLabel} (${formatKeys(isMac ? ["mod", "shift", "Z"] : ["mod", "Y"])})` : "没有可重做的操作"}
+        title={a.redoLabel ? t("redoTitle", { label: a.redoLabel, keys: formatKeys(isMac ? ["mod", "shift", "Z"] : ["mod", "Y"]) }) : t("nothingToRedo")}
         disabled={!a.redoLabel || busy}
         onClick={() => void ops.redo(root)}
       />
@@ -354,7 +363,7 @@ function Actions({ root }: { root: string }) {
       <div className="tb-split">
         <TbButton
           icon={<ArrowDownToLine size={18} />}
-          label="Pull"
+          label={t("pull")}
           title={pullTitle}
           disabled={!hasRemote || busy}
           onClick={() => void ops.pull(root)}
@@ -363,14 +372,14 @@ function Actions({ root }: { root: string }) {
             pullMenu(e.currentTarget as HTMLElement);
           }}
         />
-        <button className="tb-caret" title="Pull 选项" disabled={!hasRemote || busy} onClick={(e) => pullMenu(e.currentTarget)}>
+        <button className="tb-caret" title={t("pullOptions")} disabled={!hasRemote || busy} onClick={(e) => pullMenu(e.currentTarget)}>
           <ChevronDown size={14} />
         </button>
       </div>
       <div className="tb-split">
         <TbButton
           icon={<ArrowUpFromLine size={18} />}
-          label="Push"
+          label={t("push")}
           title={pushTitle}
           disabled={!hasRemote || busy || !a.headBranch}
           onClick={() => void ops.push(root)}
@@ -378,7 +387,7 @@ function Actions({ root }: { root: string }) {
         />
         <button
           className="tb-caret"
-          title="Push 选项"
+          title={t("pushOptions")}
           disabled={!hasRemote || busy || !a.headBranch}
           onClick={(e) => {
             const r = e.currentTarget.getBoundingClientRect();
@@ -390,28 +399,28 @@ function Actions({ root }: { root: string }) {
       </div>
       <TbButton
         icon={<GitBranchPlus size={18} />}
-        label="Branch"
-        title={`新建分支 (${formatKeys(["mod", "shift", "B"])})`}
+        label={t("branch")}
+        title={t("newBranchTitle", { keys: formatKeys(["mod", "shift", "B"]) })}
         disabled={busy}
         onClick={() => void ops.createBranch(root)}
       />
       <TbButton
         icon={<Archive size={18} />}
-        label="Stash"
-        title={`Stash 当前改动 (${formatKeys(["mod", "shift", "S"])})\n右键：带说明的 Stash`}
+        label={t("stash")}
+        title={t("stashTitle", { keys: formatKeys(["mod", "shift", "S"]) })}
         disabled={busy || !dirty}
         onClick={() => void ops.stash(root)}
         onContextMenu={(e) =>
           showMenu(e, [
-            { label: "Stash", onClick: () => void ops.stash(root) },
-            { label: "Stash（填写说明）…", onClick: () => void ops.stash(root, true) },
+            { label: t("stash"), onClick: () => void ops.stash(root) },
+            { label: t("stashWithMessage"), onClick: () => void ops.stash(root, true) },
           ])
         }
       />
       <TbButton
         icon={<ArchiveRestore size={18} />}
-        label="Pop"
-        title={stashes ? `Pop stash@{0}：${a.stash0}` : "没有 stash"}
+        label={t("pop")}
+        title={stashes ? t("popTitle", { message: a.stash0 }) : t("noStash")}
         disabled={busy || stashes === 0}
         onClick={() => void ops.stashPop(root)}
       />
@@ -419,9 +428,9 @@ function Actions({ root }: { root: string }) {
       <EditorButton root={root} />
       <TbButton
         icon={<SquareTerminal size={18} />}
-        label="Terminal"
+        label={t("terminal")}
         compact
-        title={`终端 (${formatKeys(["ctrl", "`"])})`}
+        title={t("terminalTitle", { keys: formatKeys(["ctrl", "`"]) })}
         active={a.terminalOpen}
         onClick={() => useRepos.getState().toggleTerminal(root)}
       />
@@ -432,20 +441,21 @@ function Actions({ root }: { root: string }) {
 /** Split button: open the repo in its editor / IDE; ▾ lists every detected + custom editor. */
 function EditorButton({ root }: { root: string }) {
   const { choice, ready } = useChosenEditor(root);
+  const t = useT(m);
   const editor = choice?.editor ?? null;
   const keys = formatKeys(["mod", "shift", "O"]);
   const title = editor
-    ? `在 ${editor.name} 中打开 (${keys})${choice?.source === "recommended" ? "\n根据项目类型推荐" : ""}\n右键 / ▾：选择其他编辑器`
+    ? `${t("openInEditorTitle", { name: editor.name, keys })}${choice?.source === "recommended" ? `\n${t("recommendedByProject")}` : ""}\n${t("pickOtherEditorHint")}`
     : ready
-      ? "没有检测到编辑器 / IDE（▾ 可设置自定义编辑器）"
-      : "正在检测编辑器…";
+      ? t("noEditorDetected")
+      : t("detectingEditors");
   const menu = (el: HTMLElement) => menuBelow(el, editorMenuItems(root));
   return (
     <div className="tb-split">
       <button
         className="tb-btn tb-editor"
         title={title}
-        aria-label={editor ? `在 ${editor.name} 中打开` : "在 IDE 中打开"}
+        aria-label={editor ? t("openInEditor", { name: editor.name }) : t("openInIde")}
         disabled={!editor}
         onClick={() => void openInEditor(root)}
         onContextMenu={(e) => {
@@ -456,7 +466,7 @@ function EditorButton({ root }: { root: string }) {
         <span className="tb-btn-label ellipsis">{editor ? shortEditorName(editor) : "IDE"}</span>
         {editorIcon(18)}
       </button>
-      <button className="tb-caret" title="选择编辑器 / IDE" aria-label="选择编辑器 / IDE" aria-haspopup="menu" onClick={(e) => menu(e.currentTarget)}>
+      <button className="tb-caret" title={t("chooseEditor")} aria-label={t("chooseEditor")} aria-haspopup="menu" onClick={(e) => menu(e.currentTarget)}>
         <ChevronDown size={14} />
       </button>
     </div>
@@ -538,6 +548,7 @@ function SearchField({
   onOpen: () => void; onClear: () => void; onBlurEmpty: () => void;
 }) {
   const setSearch = useRepos((s) => s.setSearch);
+  const t = useT(m);
   const { commits, stashes, selection } = useRepos(
     useShallow((s) => {
       const r = s.repos[root];
@@ -562,7 +573,7 @@ function SearchField({
 
   if (!shown) {
     return (
-      <button className="tb-icon" title={`搜索提交 (${formatKeys(["mod", "F"])})`} onClick={onOpen}>
+      <button className="tb-icon" title={t("searchCommitsTitle", { keys: formatKeys(["mod", "F"]) })} onClick={onOpen}>
         <Search size={18} />
       </button>
     );
@@ -573,8 +584,8 @@ function SearchField({
       <input
         ref={input}
         value={search}
-        placeholder="搜索提交信息 / 作者 / SHA"
-        aria-label="搜索提交"
+        placeholder={t("searchPlaceholder")}
+        aria-label={t("searchCommits")}
         spellCheck={false}
         maxLength={200}
         onChange={(e) => setSearch(root, e.target.value)}
@@ -592,7 +603,7 @@ function SearchField({
         }}
       />
       {q && <span className={`tb-search-count${matches.length === 0 ? " none" : ""}`}>{cur >= 0 ? cur + 1 : 0}/{matches.length}</span>}
-      <button className="tb-search-x" title="清空 (Esc)" onMouseDown={(e) => e.preventDefault()} onClick={clear}>
+      <button className="tb-search-x" title={t("clearSearch")} onMouseDown={(e) => e.preventDefault()} onClick={clear}>
         <X size={15} />
       </button>
     </div>
@@ -607,24 +618,25 @@ function OpBanner({ root }: { root: string }) {
       return { op: r?.state?.operation ?? null, conflicts: r?.status?.conflicted.length ?? 0, busy: !!r?.busy };
     }),
   );
+  const t = useT(m);
   if (!op) return null;
   return (
     <div className={`op-banner op-${op}`} role="status">
       <AlertTriangle size={17} aria-hidden />
       <span>
-        正在进行 <b>{opLabel(op)}</b>
-        {op === "bisect" ? " — 在终端里用 git bisect good / bad 标记提交" : " — 解决冲突后继续"}
-        {conflicts > 0 && <span className="op-conflicts">（{conflicts} 个文件有冲突）</span>}
+        {t("opInProgress")} <b>{opLabel(op)}</b>
+        {op === "bisect" ? t("opBisectHint") : t("opResolveHint")}
+        {conflicts > 0 && <span className="op-conflicts">{t(conflicts === 1 ? "conflictFilesOne" : "conflictFilesMany", { n: conflicts })}</span>}
       </span>
       <span className="spacer" />
       {opCanContinue(op) && (
-        <button className="btn btn-sm btn-ok" disabled={busy || conflicts > 0} title={conflicts > 0 ? "请先解决所有冲突" : undefined} onClick={() => void ops.continueOp(root)}>
-          继续
+        <button className="btn btn-sm btn-ok" disabled={busy || conflicts > 0} title={conflicts > 0 ? t("resolveConflictsFirst") : undefined} onClick={() => void ops.continueOp(root)}>
+          {t("continue")}
         </button>
       )}
       {opCanSkip(op) && (
         <button className="btn btn-sm" disabled={busy} onClick={() => void ops.skipOp(root)}>
-          跳过
+          {t("skip")}
         </button>
       )}
       <button className="btn btn-sm btn-danger-soft" disabled={busy} onClick={() => void ops.abortOp(root)}>
@@ -640,6 +652,7 @@ function AccountBadge({ root }: { root: string }) {
   const binding = useRepos((s) => s.repos[root]?.binding);
   const busy = useRepos((s) => !!s.repos[root]?.busy);
   const badge = badgeState(binding);
+  const t = useT(m);
   if (badge.kind === "hidden") return null;
 
   const openMenu = (el: HTMLElement) => {
@@ -652,16 +665,16 @@ function AccountBadge({ root }: { root: string }) {
           icon: sameLogin(binding?.login, a.login) ? <Check size={16} /> : undefined,
           onClick: () => openBindDialog(root, a.login),
         }))
-      : [{ label: loading || !report ? (error ? "检测失败" : "正在检测账号…") : "未检测到 GitHub 账号", disabled: true }];
+      : [{ label: loading || !report ? (error ? t("detectFailed") : t("detectingAccounts")) : t("noGithubAccount"), disabled: true }];
     const items: MenuItem[] = [];
     if (binding) {
-      items.push({ label: `已绑定 @${binding.login}`, hint: binding.alias, icon: <UserCheck size={16} />, disabled: true });
-      if (!binding.ok) items.push({ label: "修正身份", icon: <Wrench size={16} />, disabled: busy, onClick: () => void ops.fixIdentity(root) });
+      items.push({ label: t("boundTo", { login: binding.login }), hint: binding.alias, icon: <UserCheck size={16} />, disabled: true });
+      if (!binding.ok) items.push({ label: t("fixIdentity"), icon: <Wrench size={16} />, disabled: busy, onClick: () => void ops.fixIdentity(root) });
       items.push("sep");
     }
-    items.push({ label: binding ? "改绑到账号" : "绑定到账号", icon: <UserRound size={16} />, submenu: accountItems });
-    if (binding) items.push({ label: "解除绑定", icon: <Link2Off size={16} />, danger: true, disabled: busy, onClick: () => void ops.unbindAccount(root) });
-    items.push("sep", { label: "管理账号…", icon: <Settings2 size={16} />, onClick: () => openSettingsAt("accounts") });
+    items.push({ label: binding ? t("rebindAccount") : t("bindAccount"), icon: <UserRound size={16} />, submenu: accountItems });
+    if (binding) items.push({ label: t("unbind"), icon: <Link2Off size={16} />, danger: true, disabled: busy, onClick: () => void ops.unbindAccount(root) });
+    items.push("sep", { label: t("manageAccounts"), icon: <Settings2 size={16} />, onClick: () => openSettingsAt("accounts") });
     menuBelow(el, items);
   };
 
@@ -670,7 +683,7 @@ function AccountBadge({ root }: { root: string }) {
     <button
       className={`tb-account tb-account-${badge.kind}`}
       title={badge.title}
-      aria-label={`GitHub 账号：${badge.label}${badge.kind === "bad" ? "（身份不一致）" : ""}`}
+      aria-label={t(badge.kind === "bad" ? "accountAriaMismatch" : "accountAria", { label: badge.label })}
       aria-haspopup="menu"
       onClick={(e) => openMenu(e.currentTarget)}
     >
@@ -691,6 +704,7 @@ function AccountSuggestBanner({ root }: { root: string }) {
   // the backend's suggestion reads the cached accounts report: ask again once it is (re)loaded
   const report = useAccounts((s) => s.report);
   const [login, setLogin] = useState<string | null>(null);
+  const t = useT(m);
   const unbound = binding === null;
   const isDismissed = dismissed.includes(root);
 
@@ -711,12 +725,13 @@ function AccountSuggestBanner({ root }: { root: string }) {
     <div className="op-banner acc-banner" role="status">
       <UserRound size={17} aria-hidden />
       <span>
-        此仓库属于 <b>@{login}</b>，绑定到该账号提交？
-        <span className="faint small"> 绑定后会校验提交邮箱，避免用错身份</span>
+        {t("suggestOwnedBy")} <b>@{login}</b>
+        {t("suggestBindQuestion")}
+        <span className="faint small">{t("suggestHint")}</span>
       </span>
       <span className="spacer" />
       <button className="btn btn-sm btn-primary" onClick={() => openBindDialog(root, login)}>
-        绑定
+        {t("bind")}
       </button>
       <button
         className="btn btn-sm"
@@ -725,7 +740,7 @@ function AccountSuggestBanner({ root }: { root: string }) {
           if (!s.accountSuggestDismissed.includes(root)) s.set({ accountSuggestDismissed: [...s.accountSuggestDismissed, root] });
         }}
       >
-        忽略
+        {t("ignore")}
       </button>
     </div>
   );

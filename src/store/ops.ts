@@ -10,6 +10,8 @@ import { opCanContinue, opCanSkip, opLabel } from "../lib/operation";
 import { basename } from "../lib/format";
 import { accounts, ACCOUNT_MISMATCH, type BindRequest, type RepoBinding } from "../api/accounts";
 import { fixRequest, identityLine, mismatchDetail } from "../lib/accountsView";
+import { m } from "../i18n/locales/ops";
+import { common } from "../i18n/locales/common";
 
 const short = (sha: string) => sha.slice(0, 7);
 
@@ -100,7 +102,7 @@ const cancelled = new Set<string>();
 export async function run(root: string, label: string, fn: () => Promise<unknown>, opts: RunOpts = {}): Promise<boolean> {
   if (opts.network) {
     if (isBusy(root)) {
-      if (!opts.quiet) toast.info(`有操作正在进行，请稍后再试（${label}）`);
+      if (!opts.quiet) toast.info(m.t("busyTryLater", { label }));
       return false;
     }
     // A background fetch must not block (or race) what the user asked for: stop it and go ahead.
@@ -109,7 +111,7 @@ export async function run(root: string, label: string, fn: () => Promise<unknown
       await git.cancelNetwork(root).catch(() => 0);
       await bg;
       if (isBusy(root)) {
-        if (!opts.quiet) toast.info(`有操作正在进行，请稍后再试（${label}）`);
+        if (!opts.quiet) toast.info(m.t("busyTryLater", { label }));
         return false;
       }
     }
@@ -121,8 +123,8 @@ export async function run(root: string, label: string, fn: () => Promise<unknown
       await fn();
       return true;
     } catch (e) {
-      if (opts.network && cancelled.delete(root)) toast.info(`已取消：${label}`);
-      else if (!opts.quiet) toast.error(`${label}失败\n${errMsg(e)}`);
+      if (opts.network && cancelled.delete(root)) toast.info(m.t("cancelledOp", { label }));
+      else if (!opts.quiet) toast.error(m.t("opFailed", { label, error: errMsg(e) }));
       return false;
     }
   });
@@ -145,11 +147,11 @@ export async function cancelNetwork(root: string) {
     const n = await git.cancelNetwork(root);
     if (n === 0) {
       cancelled.delete(root);
-      toast.info("没有正在运行的网络操作");
+      toast.info(m.t("noNetworkOp"));
     }
   } catch (e) {
     cancelled.delete(root);
-    toast.error(`取消失败\n${errMsg(e)}`);
+    toast.error(m.t("cancelFailed", { error: errMsg(e) }));
   }
 }
 
@@ -191,14 +193,14 @@ const stackPatch = (dir: "undo" | "redo", list: UndoEntry[]): Partial<RepoData> 
  * back onto its stack so it can be retried.
  */
 async function history(root: string, dir: "undo" | "redo"): Promise<boolean> {
-  const verb = dir === "undo" ? "撤销" : "重做";
+  const undoing = dir === "undo";
   if (isBusy(root)) {
-    toast.info(`有操作正在进行，请稍后再${verb}`);
+    toast.info(m.t(undoing ? "busyUndo" : "busyRedo"));
     return false;
   }
   const top = repos().repos[root]?.[dir].at(-1);
   if (!top) {
-    toast.info(dir === "undo" ? "没有可撤销的操作" : "没有可重做的操作");
+    toast.info(m.t(undoing ? "nothingToUndo" : "nothingToRedo"));
     return false;
   }
   let outcome = "none" as "none" | "ok" | "failed" | "dropped";
@@ -206,7 +208,7 @@ async function history(root: string, dir: "undo" | "redo"): Promise<boolean> {
   let detail = "";
   await run(
     root,
-    `${verb} ${top.label}`,
+    m.t(undoing ? "undoLabel" : "redoLabel", { label: top.label }),
     async () => {
       const d = repos().repos[root];
       const e = d?.[dir].at(-1);
@@ -236,11 +238,11 @@ async function history(root: string, dir: "undo" | "redo"): Promise<boolean> {
   const e = entry as UndoEntry | null;
   if (!e) return false;
   if (outcome === "ok") {
-    toast.ok(`已${verb}：${e.label}`);
+    toast.ok(m.t(undoing ? "undone" : "redone", { label: e.label }));
     return true;
   }
   if (outcome === "dropped") toast.info(detail);
-  else if (outcome === "failed") toast.error(`${verb}失败：${e.label}\n${detail}`);
+  else if (outcome === "failed") toast.error(m.t(undoing ? "undoFailed" : "redoFailed", { label: e.label, error: detail }));
   return false;
 }
 
@@ -257,8 +259,8 @@ export async function checkout(root: string, target: { ref?: RefInfo; sha?: stri
     if (existing) {
       return checkout(root, { ref: existing });
     }
-    return run(root, "检出", () => act(root, { type: "checkoutRemote", remoteRef: ref.full, localName }), {
-      success: `已检出 ${localName}（跟踪 ${ref.name}）`,
+    return run(root, m.t("checkout"), () => act(root, { type: "checkoutRemote", remoteRef: ref.full, localName }), {
+      success: m.t("checkedOutTracking", { local: localName, remote: ref.name }),
     });
   }
   // local branch: its name (a full refs/heads/x would detach); tag: the full ref (a branch of the same
@@ -267,8 +269,8 @@ export async function checkout(root: string, target: { ref?: RefInfo; sha?: stri
   const what = ref ? ref.name : short(t);
   if (!ref && target.sha) {
     const ok = await confirmDialog({
-      title: "检出提交",
-      message: `检出 ${short(target.sha)} 会进入 detached HEAD 状态，确定吗？`,
+      title: m.t("checkoutCommitTitle"),
+      message: m.t("checkoutCommitMsg", { sha: short(target.sha) }),
     });
     if (!ok) return false;
   }
@@ -277,21 +279,21 @@ export async function checkout(root: string, target: { ref?: RefInfo; sha?: stri
   let after = null as HeadInfo | null;
   return run(
     root,
-    "检出",
+    m.t("checkout"),
     async () => {
       before = await freshHead(root);
       await act(root, { type: "checkout", target: t });
       after = await freshHead(root);
     },
     {
-      success: `已检出 ${what}`,
+      success: m.t("checkedOut", { target: what }),
       undo: () => {
         const b = before;
         const a = after;
         if (!b?.sha || !a?.sha || (b.sha === a.sha && b.branch === a.branch)) return null;
         const back = b.branch ?? b.sha;
         return {
-          label: `检出 ${what}`,
+          label: m.t("checkoutUndo", { target: what }),
           undo: () => act(root, { type: "checkout", target: back, guard: { head: a.sha!, branch: a.branch } }),
           redo: () => act(root, { type: "checkout", target: t, guard: { head: b.sha!, branch: b.branch } }),
         };
@@ -303,23 +305,23 @@ export async function checkout(root: string, target: { ref?: RefInfo; sha?: stri
 export async function createBranch(root: string, start?: string, checkoutAfter = true) {
   const startPoint = start ?? headSha(root) ?? "HEAD";
   const name = await promptDialog({
-    title: "新建分支",
-    label: `起点：${startPoint.length === 40 ? short(startPoint) : startPoint}`,
+    title: m.t("newBranch"),
+    label: m.t("startPoint", { start: startPoint.length === 40 ? short(startPoint) : startPoint }),
     placeholder: "feature/my-branch",
-    okText: "创建",
+    okText: common.t("create"),
   });
   if (!name) return false;
   let prev = null as HeadInfo | null;
   let tip = null as string | null;
   return run(
     root,
-    "新建分支",
+    m.t("newBranch"),
     async () => {
       if (checkoutAfter) prev = await freshHead(root);
       tip = shaOf(await act(root, { type: "createBranch", name, start: startPoint, checkout: checkoutAfter }));
     },
     {
-      success: `已创建分支 ${name}`,
+      success: m.t("branchCreated", { name }),
       undo: () => {
         const sha = tip;
         const p = prev;
@@ -327,7 +329,7 @@ export async function createBranch(root: string, start?: string, checkoutAfter =
         if (!sha || (checkoutAfter && !p?.sha)) return null;
         const back = p ? p.branch ?? p.sha! : null;
         return {
-          label: `新建分支 ${name}`,
+          label: m.t("newBranchUndo", { name }),
           undo: async () => {
             // Only while HEAD is still on the new branch, and only delete it while it still points at
             // the commit it was created at (it may have gained commits since).
@@ -353,25 +355,25 @@ export async function deleteBranch(root: string, ref: RefInfo) {
     const remote = ref.remote ?? "origin";
     const name = ref.name.slice(remote.length + 1);
     const ok = await confirmDialog({
-      title: "删除远程分支",
-      message: `确定要删除远程分支 ${ref.name} 吗？这会执行 git push ${remote} --delete ${name}`,
-      okText: "删除",
+      title: m.t("deleteRemoteBranch"),
+      message: m.t("deleteRemoteBranchMsg", { ref: ref.name, remote, name }),
+      okText: common.t("delete"),
       danger: true,
     });
     if (!ok) return false;
-    return run(root, "删除远程分支", () => act(root, { type: "deleteRemoteBranch", remote, name }), {
-      success: `已删除 ${ref.name}`,
+    return run(root, m.t("deleteRemoteBranch"), () => act(root, { type: "deleteRemoteBranch", remote, name }), {
+      success: m.t("deletedRef", { name: ref.name }),
       network: true,
     });
   }
   if (ref.isHead) {
-    toast.error("不能删除当前检出的分支");
+    toast.error(m.t("cannotDeleteHead"));
     return false;
   }
   const ok = await confirmDialog({
-    title: "删除分支",
-    message: `确定要删除本地分支 ${ref.name} 吗？（可以撤销）`,
-    okText: "删除",
+    title: m.t("deleteBranch"),
+    message: m.t("deleteBranchMsg", { name: ref.name }),
+    okText: common.t("delete"),
     danger: true,
   });
   if (!ok) return false;
@@ -379,17 +381,17 @@ export async function deleteBranch(root: string, ref: RefInfo) {
   let was = null as string | null;
   return run(
     root,
-    "删除分支",
+    m.t("deleteBranch"),
     async () => {
       was = shaOf(await act(root, { type: "deleteBranch", name: ref.name, force: true }));
     },
     {
-      success: `已删除分支 ${ref.name}`,
+      success: m.t("branchDeleted", { name: ref.name }),
       undo: () => {
         const sha = was;
         if (!sha) return null;
         return {
-          label: `删除分支 ${ref.name}`,
+          label: m.t("deleteBranchUndo", { name: ref.name }),
           undo: () => act(root, { type: "createBranch", name: ref.name, start: sha, checkout: false }),
           redo: () => act(root, { type: "deleteBranch", name: ref.name, force: true, expect: sha }),
         };
@@ -399,12 +401,12 @@ export async function deleteBranch(root: string, ref: RefInfo) {
 }
 
 export async function renameBranch(root: string, ref: RefInfo) {
-  const name = await promptDialog({ title: "重命名分支", initial: ref.name, okText: "重命名" });
+  const name = await promptDialog({ title: m.t("renameBranch"), initial: ref.name, okText: common.t("rename") });
   if (!name || name === ref.name) return false;
-  return run(root, "重命名分支", () => act(root, { type: "renameBranch", old: ref.name, new: name }), {
-    success: `已重命名为 ${name}`,
+  return run(root, m.t("renameBranch"), () => act(root, { type: "renameBranch", old: ref.name, new: name }), {
+    success: m.t("renamedTo", { name }),
     undo: {
-      label: `重命名 ${ref.name}`,
+      label: m.t("renameUndo", { name: ref.name }),
       undo: () => act(root, { type: "renameBranch", old: name, new: ref.name }),
       redo: () => act(root, { type: "renameBranch", old: ref.name, new: name }),
     },
@@ -415,10 +417,10 @@ export async function setUpstream(root: string, ref: RefInfo) {
   const s = st(root);
   const remotes = s?.refs.filter((r) => r.kind === "remote") ?? [];
   const guess = remotes.find((r) => r.name.endsWith("/" + ref.name))?.name ?? `origin/${ref.name}`;
-  const up = await promptDialog({ title: `设置 ${ref.name} 的上游分支`, initial: ref.upstream ?? guess, okText: "设置" });
+  const up = await promptDialog({ title: m.t("setUpstreamTitle", { branch: ref.name }), initial: ref.upstream ?? guess, okText: common.t("set") });
   if (!up) return false;
   // config only: no refs move, the undo history stays valid
-  return run(root, "设置上游", () => act(root, { type: "setUpstream", branch: ref.name, upstream: up }), {
+  return run(root, m.t("setUpstream"), () => act(root, { type: "setUpstream", branch: ref.name, upstream: up }), {
     success: `${ref.name} → ${up}`,
     barrier: false,
   });
@@ -428,19 +430,20 @@ export async function setUpstream(root: string, ref: RefInfo) {
  * HEAD guard for an op on branch `into` (or the current branch), as the user sees it right now (after
  * the confirmation dialog). The backend refuses if HEAD isn't there when the op actually runs.
  */
-function guardFor(root: string, into: string | undefined, what: string): HeadGuard | null {
+function guardFor(root: string, into: string | undefined, what: "merge" | "rebase"): HeadGuard | null {
+  const isMerge = what === "merge";
   const s = st(root);
   if (into) {
     const tip = s?.refs.find((r) => r.kind === "local" && r.name === into)?.sha;
     if (!tip) {
-      toast.error(`分支 ${into} 已不存在，已取消${what}`);
+      toast.error(m.t(isMerge ? "branchGoneMerge" : "branchGoneRebase", { branch: into }));
       return null;
     }
     return { head: tip, branch: into };
   }
   const head = s?.head;
   if (!head?.branch || !head.sha) {
-    toast.error(`当前不在分支上（detached HEAD），已取消${what}`);
+    toast.error(m.t(isMerge ? "detachedCancelMerge" : "detachedCancelRebase"));
     return null;
   }
   return { head: head.sha, branch: head.branch };
@@ -450,35 +453,35 @@ function guardFor(root: string, into: string | undefined, what: string): HeadGua
 export async function merge(root: string, source: RefInfo, into?: string) {
   const target = into ?? currentBranch(root);
   if (!target) {
-    toast.error("detached HEAD 状态下不能合并，请先检出分支");
+    toast.error(m.t("mergeDetached"));
     return false;
   }
   const mode = await chooseDialog({
-    title: `合并 ${source.name} → ${target}`,
+    title: m.t("mergeTitle", { source: source.name, target }),
     choices: [
-      { value: "default", label: "Merge", description: "能快进就快进，否则创建合并提交" },
-      { value: "no-ff", label: "Merge (--no-ff)", description: "总是创建合并提交" },
-      { value: "ff-only", label: "Fast-forward only", description: "只允许快进" },
-      { value: "squash", label: "Squash", description: "压缩成暂存的改动，需要手动提交" },
+      { value: "default", label: m.t("mergeDefault"), description: m.t("mergeDefaultDesc") },
+      { value: "no-ff", label: m.t("mergeNoFf"), description: m.t("mergeNoFfDesc") },
+      { value: "ff-only", label: m.t("mergeFfOnly"), description: m.t("mergeFfOnlyDesc") },
+      { value: "squash", label: m.t("mergeSquash"), description: m.t("mergeSquashDesc") },
     ],
-    okText: "合并",
+    okText: m.t("merge"),
   });
   if (!mode) return false;
   if (!into && currentBranch(root) !== target) {
-    toast.error(`当前分支已变为 ${currentBranch(root) ?? "detached HEAD"}，已取消合并`);
+    toast.error(m.t("branchChangedMerge", { branch: currentBranch(root) ?? "detached HEAD" }));
     return false;
   }
-  const guard = guardFor(root, into, "合并");
+  const guard = guardFor(root, into, "merge");
   if (!guard) return false;
   return run(
     root,
-    "合并",
+    m.t("merge"),
     async () => {
       if (into) await act(root, { type: "checkout", target: into });
       // full ref: a tag with the same name as the branch must not win
       return act(root, { type: "merge", target: source.full, mode: mode as "default", guard });
     },
-    { success: `已将 ${source.name} 合并到 ${target}` },
+    { success: m.t("merged", { source: source.name, target }) },
   );
 }
 
@@ -486,38 +489,38 @@ export async function merge(root: string, source: RefInfo, into?: string) {
 export async function rebase(root: string, onto: RefInfo, branch?: string) {
   const target = branch ?? currentBranch(root);
   if (!target) {
-    toast.error("detached HEAD 状态下不能 rebase");
+    toast.error(m.t("rebaseDetached"));
     return false;
   }
-  const ok = await confirmDialog({ title: "Rebase", message: `把 ${target} rebase 到 ${onto.name} 上？`, okText: "Rebase" });
+  const ok = await confirmDialog({ title: m.t("rebase"), message: m.t("rebaseMsg", { branch: target, onto: onto.name }), okText: m.t("rebase") });
   if (!ok) return false;
   if (!branch && currentBranch(root) !== target) {
-    toast.error(`当前分支已变为 ${currentBranch(root) ?? "detached HEAD"}，已取消 rebase`);
+    toast.error(m.t("branchChangedRebase", { branch: currentBranch(root) ?? "detached HEAD" }));
     return false;
   }
-  const guard = guardFor(root, branch, " rebase");
+  const guard = guardFor(root, branch, "rebase");
   if (!guard) return false;
   return run(
     root,
-    "Rebase",
+    m.t("rebase"),
     async () => {
       if (branch) await act(root, { type: "checkout", target: branch });
       return act(root, { type: "rebase", onto: onto.full, guard });
     },
-    { success: `已将 ${target} rebase 到 ${onto.name}` },
+    { success: m.t("rebased", { branch: target, onto: onto.name }) },
   );
 }
 
 // ---------------------------------------------------------------- commits
 export async function cherryPick(root: string, sha: string) {
-  return run(root, "Cherry-pick", () => act(root, { type: "cherryPick", sha }), { success: `已 cherry-pick ${short(sha)}` });
+  return run(root, m.t("cherryPick"), () => act(root, { type: "cherryPick", sha }), { success: m.t("cherryPicked", { sha: short(sha) }) });
 }
 
 export async function revert(root: string, sha: string, isMerge: boolean) {
-  const ok = await confirmDialog({ title: "Revert", message: `创建一个新提交来撤销 ${short(sha)} 的改动？`, okText: "Revert" });
+  const ok = await confirmDialog({ title: m.t("revert"), message: m.t("revertMsg", { sha: short(sha) }), okText: m.t("revert") });
   if (!ok) return false;
-  return run(root, "Revert", () => act(root, { type: "revert", sha, mainline: isMerge ? 1 : null }), {
-    success: `已 revert ${short(sha)}`,
+  return run(root, m.t("revert"), () => act(root, { type: "revert", sha, mainline: isMerge ? 1 : null }), {
+    success: m.t("reverted", { sha: short(sha) }),
   });
 }
 
@@ -531,20 +534,17 @@ export async function reset(root: string, sha: string, mode: "soft" | "mixed" | 
   // Undo / redo of a hard reset use --keep: it refuses instead of overwriting changes made since.
   const again = mode === "hard" ? "keep" : mode;
   const ok = await confirmDialog({
-    title: `Reset ${mode}`,
-    message:
-      mode === "hard"
-        ? `把 ${branch} 重置到 ${short(sha)}，并丢弃所有未提交的改动。工作区改动无法恢复！`
-        : `把 ${branch} 重置到 ${short(sha)}（${mode === "soft" ? "保留暂存区和工作区" : "保留工作区"}）`,
-    okText: "Reset",
+    title: m.t("resetTitle", { mode }),
+    message: m.t(mode === "hard" ? "resetHardMsg" : mode === "soft" ? "resetSoftMsg" : "resetMixedMsg", { branch, sha: short(sha) }),
+    okText: m.t("reset"),
     danger: mode === "hard",
   });
   if (!ok) return false;
-  return run(root, "Reset", () => act(root, { type: "reset", target: sha, mode, guard: prev ? at(prev) : null }), {
-    success: `${branch} 已重置到 ${short(sha)}`,
+  return run(root, m.t("reset"), () => act(root, { type: "reset", target: sha, mode, guard: prev ? at(prev) : null }), {
+    success: m.t("resetDone", { branch, sha: short(sha) }),
     undo: prev
       ? {
-          label: `reset ${mode} 到 ${short(sha)}`,
+          label: m.t("resetUndo", { mode, sha: short(sha) }),
           // same mode back: soft restores HEAD only, mixed also the index (a soft undo of a mixed reset
           // would leave the target's tree staged), hard (as --keep) also the working tree
           undo: () => act(root, { type: "reset", target: prev, mode: again, guard: at(sha) }),
@@ -559,7 +559,7 @@ export async function commit(root: string, message: string, amend: boolean, retr
   // only move HEAD if it is still there.
   let res = null as CommitResult | null;
   let failure = null as string | null;
-  const label = amend ? "修改提交" : "提交";
+  const label = m.t(amend ? "amend" : "commit");
   const ok = await run(root, label, async () => {
     try {
       res = await git.commit(root, message, amend);
@@ -569,7 +569,7 @@ export async function commit(root: string, message: string, amend: boolean, retr
     }
   }, {
     quiet: true, // errors reported below: an account mismatch gets its own dialog
-    success: amend ? "已修改上一次提交" : "提交成功",
+    success: m.t(amend ? "amended" : "committed"),
     undo: () => {
       if (!res?.before) return null;
       const { before, after, branch } = res;
@@ -583,7 +583,7 @@ export async function commit(root: string, message: string, amend: boolean, retr
   if (ok || failure === null) return ok;
   const detail = mismatchDetail(failure, ACCOUNT_MISMATCH);
   if (detail === null || retried) {
-    toast.error(`${label}失败\n${failure}`);
+    toast.error(m.t("opFailed", { label, error: failure }));
     return false;
   }
   return resolveAccountMismatch(root, detail, () => commit(root, message, amend, true));
@@ -598,40 +598,40 @@ async function resolveAccountMismatch(root: string, detail: string, retry: () =>
   const b = await repos().refreshBinding(root);
   const req = fixRequest(b);
   if (!b || !req) {
-    toast.error(`提交已阻止：提交身份与此仓库绑定的 GitHub 账号不一致\n${detail}\n绑定信息不完整，请在工具栏的账号菜单中重新绑定。`);
+    toast.error(m.t("mismatchIncomplete", { detail }));
     return false;
   }
   const go = await confirmDialog({
-    title: "提交已阻止：身份与绑定账号不一致",
+    title: m.t("mismatchTitle"),
     message: [
-      `此仓库绑定了 GitHub 账号 @${b.login}（SSH 别名 ${b.alias}），但当前的提交邮箱不是该账号的邮箱。`,
-      "为避免用错误的身份（例如公司邮箱）发布提交，已阻止本次提交。",
+      m.t("mismatchIntro", { login: b.login, alias: b.alias }),
+      m.t("mismatchWhy"),
       "",
-      `绑定邮箱：${b.expectedEmail}`,
-      `当前身份：${identityLine(b.userName, b.userEmail)}`,
+      m.t("mismatchExpected", { email: b.expectedEmail ?? "" }),
+      m.t("mismatchCurrent", { identity: identityLine(b.userName, b.userEmail) }),
       ...(detail ? ["", detail] : []),
       "",
-      `「修正身份并提交」会把此仓库的 user.name / user.email 改为 ${identityLine(req.name, req.email)} 后重新提交。`,
+      m.t("mismatchFixExplain", { identity: identityLine(req.name, req.email) }),
     ].join("\n"),
-    okText: "修正身份并提交",
+    okText: m.t("fixAndCommit"),
     danger: true,
   });
   if (!go) return false;
-  if (!(await bindAccount(root, req, "修正身份"))) return false;
+  if (!(await bindAccount(root, req, "fix"))) return false;
   return retry();
 }
 
-/** Bind (or re-bind) the repo to a GitHub account. Returns success. */
-export async function bindAccount(root: string, req: BindRequest, label = "绑定账号"): Promise<boolean> {
+/** Bind (or re-bind) the repo to a GitHub account (`fix`: restore the bound identity). Returns success. */
+export async function bindAccount(root: string, req: BindRequest, mode: "bind" | "fix" = "bind"): Promise<boolean> {
   let result = null as RepoBinding | null;
-  const ok = await run(root, label, async () => {
+  const ok = await run(root, m.t(mode === "bind" ? "bindAccount" : "fixIdentity"), async () => {
     result = await accounts.bind(root, req);
   }, { refresh: "status", barrier: false });
   if (ok && result) {
     const b: RepoBinding = result;
     repos().patch(root, { binding: b });
-    if (b.ok) toast.ok(`${label === "绑定账号" ? "已绑定" : "已修正"} @${b.login}\n提交身份：${identityLine(b.userName, b.userEmail)}`);
-    else toast.error(`已绑定 @${b.login}，但配置仍有问题：\n${b.problems.map((p) => `• ${p}`).join("\n")}`);
+    if (b.ok) toast.ok(m.t(mode === "bind" ? "bound" : "fixed", { login: b.login, identity: identityLine(b.userName, b.userEmail) }));
+    else toast.error(m.t("boundWithProblems", { login: b.login, problems: b.problems.map((p) => `• ${p}`).join("\n") }));
   }
   void repos().refreshBinding(root);
   return ok;
@@ -641,13 +641,13 @@ export async function bindAccount(root: string, req: BindRequest, label = "绑�
 export async function unbindAccount(root: string): Promise<boolean> {
   const b = repos().repos[root]?.binding;
   const ok = await confirmDialog({
-    title: b ? `解除绑定 @${b.login}？` : "解除账号绑定？",
-    message: "将移除此仓库的 gitdiff.* 设置和 SSH 别名改写规则（url.insteadOf），之后提交不再校验作者邮箱。\n仓库的 user.name / user.email 保持不变。",
-    okText: "解除绑定",
+    title: b ? m.t("unbindTitleLogin", { login: b.login }) : m.t("unbindTitle"),
+    message: m.t("unbindMsg"),
+    okText: m.t("unbind"),
     danger: true,
   });
   if (!ok) return false;
-  const done = await run(root, "解除绑定", () => accounts.unbind(root), { refresh: "status", barrier: false, success: "已解除账号绑定" });
+  const done = await run(root, m.t("unbind"), () => accounts.unbind(root), { refresh: "status", barrier: false, success: m.t("unbound") });
   if (done) repos().patch(root, { binding: null });
   void repos().refreshBinding(root);
   return done;
@@ -658,31 +658,31 @@ export async function fixIdentity(root: string): Promise<boolean> {
   const b = await repos().refreshBinding(root);
   const req = fixRequest(b);
   if (!req) {
-    toast.error("无法自动修正：绑定信息不完整，请重新绑定账号");
+    toast.error(m.t("fixIncomplete"));
     return false;
   }
-  return bindAccount(root, req, "修正身份");
+  return bindAccount(root, req, "fix");
 }
 
 // ---------------------------------------------------------------- tags
 export async function createTag(root: string, sha: string, annotated = false) {
   const r = await openDialog({
-    title: annotated ? "新建附注标签" : "新建标签",
-    message: `目标：${short(sha)}`,
+    title: m.t(annotated ? "newAnnotatedTag" : "newTag"),
+    message: m.t("tagTarget", { sha: short(sha) }),
     fields: [
-      { key: "name", label: "标签名", placeholder: "v1.0.0" },
-      ...(annotated ? [{ key: "msg", label: "说明", multiline: true }] : []),
+      { key: "name", label: m.t("tagName"), placeholder: "v1.0.0" },
+      ...(annotated ? [{ key: "msg", label: m.t("tagMessage"), multiline: true }] : []),
     ],
-    okText: "创建",
-    validate: (v) => (v.name.trim() ? null : "标签名不能为空"),
+    okText: common.t("create"),
+    validate: (v) => (v.name.trim() ? null : m.t("tagNameRequired")),
   });
   if (!r) return false;
   const name = r.values.name.trim();
   const message = annotated ? r.values.msg ?? "" : null;
-  return run(root, "新建标签", () => act(root, { type: "createTag", name, target: sha, message }), {
-    success: `已创建标签 ${name}`,
+  return run(root, m.t("newTag"), () => act(root, { type: "createTag", name, target: sha, message }), {
+    success: m.t("tagCreated", { name }),
     undo: {
-      label: `新建标签 ${name}`,
+      label: m.t("newTagUndo", { name }),
       undo: () => act(root, { type: "deleteTag", name }),
       redo: () => act(root, { type: "createTag", name, target: sha, message }),
     },
@@ -690,19 +690,19 @@ export async function createTag(root: string, sha: string, annotated = false) {
 }
 
 export async function deleteTag(root: string, ref: RefInfo) {
-  const ok = await confirmDialog({ title: "删除标签", message: `删除本地标签 ${ref.name}？`, okText: "删除", danger: true });
+  const ok = await confirmDialog({ title: m.t("deleteTag"), message: m.t("deleteTagMsg", { name: ref.name }), okText: common.t("delete"), danger: true });
   if (!ok) return false;
   // `git tag -d` prints "Deleted tag 'x' (was <object>)" (possibly translated; the id comes last): for an
   // annotated tag that is the tag object, so pointing the recreated ref at it restores the annotation
   // (ref.sha is the peeled commit).
   let was: string | null = null;
-  return run(root, "删除标签", async () => {
+  return run(root, m.t("deleteTag"), async () => {
     const out = await act(root, { type: "deleteTag", name: ref.name });
     was = /([0-9a-f]{7,64})[^0-9a-zA-Z]*$/.exec(out.trim())?.[1] ?? null;
   }, {
-    success: `已删除标签 ${ref.name}`,
+    success: m.t("tagDeleted", { name: ref.name }),
     undo: {
-      label: `删除标签 ${ref.name}`,
+      label: m.t("deleteTagUndo", { name: ref.name }),
       undo: () => act(root, { type: "createTag", name: ref.name, target: was ?? ref.sha, message: null }),
       redo: () => act(root, { type: "deleteTag", name: ref.name }),
     },
@@ -712,7 +712,7 @@ export async function deleteTag(root: string, ref: RefInfo) {
 async function pickRemote(root: string, title: string): Promise<string | null> {
   const remotes = st(root)?.remotes ?? [];
   if (remotes.length === 0) {
-    toast.error("没有配置 remote");
+    toast.error(m.t("noRemote"));
     return null;
   }
   if (remotes.length === 1) return remotes[0];
@@ -720,17 +720,28 @@ async function pickRemote(root: string, title: string): Promise<string | null> {
 }
 
 export async function pushTag(root: string, ref: RefInfo) {
-  const remote = await pickRemote(root, `推送标签 ${ref.name} 到`);
+  const remote = await pickRemote(root, m.t("pushTagTo", { name: ref.name }));
   if (!remote) return false;
-  return run(root, "推送标签", () => act(root, { type: "pushTag", remote, name: ref.name }), { success: `已推送 ${ref.name} 到 ${remote}`, network: true });
+  return run(root, m.t("pushTag"), () => act(root, { type: "pushTag", remote, name: ref.name }), {
+    success: m.t("tagPushed", { name: ref.name, remote }),
+    network: true,
+  });
 }
 
 export async function deleteRemoteTag(root: string, ref: RefInfo) {
-  const remote = await pickRemote(root, `从哪个 remote 删除标签 ${ref.name}`);
+  const remote = await pickRemote(root, m.t("deleteRemoteTagFrom", { name: ref.name }));
   if (!remote) return false;
-  const ok = await confirmDialog({ title: "删除远程标签", message: `从 ${remote} 删除标签 ${ref.name}？`, okText: "删除", danger: true });
+  const ok = await confirmDialog({
+    title: m.t("deleteRemoteTag"),
+    message: m.t("deleteRemoteTagMsg", { remote, name: ref.name }),
+    okText: common.t("delete"),
+    danger: true,
+  });
   if (!ok) return false;
-  return run(root, "删除远程标签", () => act(root, { type: "deleteRemoteTag", remote, name: ref.name }), { success: `已从 ${remote} 删除 ${ref.name}`, network: true });
+  return run(root, m.t("deleteRemoteTag"), () => act(root, { type: "deleteRemoteTag", remote, name: ref.name }), {
+    success: m.t("remoteTagDeleted", { remote, name: ref.name }),
+    network: true,
+  });
 }
 
 // ---------------------------------------------------------------- remote sync
@@ -781,20 +792,20 @@ async function backgroundFetch(root: string): Promise<boolean> {
 /** `background`: the periodic auto fetch (see backgroundFetch). */
 export async function fetchAll(root: string, background = false) {
   if (background) return backgroundFetch(root);
-  return run(root, "Fetch", () => act(root, { type: "fetch", remote: null, prune: true }), { success: "Fetch 完成", network: true });
+  return run(root, m.t("fetch"), () => act(root, { type: "fetch", remote: null, prune: true }), { success: m.t("fetched"), network: true });
 }
 
 export async function pull(root: string, mode = settings().pullMode) {
-  const label = { "ff-only": "Pull (fast-forward)", merge: "Pull (merge)", rebase: "Pull (rebase)" }[mode];
+  const label = m.t(({ "ff-only": "pullFf", merge: "pullMerge", rebase: "pullRebase" } as const)[mode]);
   // moves the current branch without an undo entry: a barrier for the undo history
-  return run(root, label, () => act(root, { type: "pull", mode }), { success: "Pull 完成", network: true, barrier: true });
+  return run(root, label, () => act(root, { type: "pull", mode }), { success: m.t("pulled"), network: true, barrier: true });
 }
 
 export async function push(root: string, branchName?: string, forceAsk = false) {
   const s = st(root);
   const branch = branchName ?? s?.head.branch;
   if (!s || !branch) {
-    toast.error("请先检出一个分支");
+    toast.error(m.t("checkoutBranchFirst"));
     return false;
   }
   const ref = s.refs.find((r) => r.kind === "local" && r.name === branch);
@@ -807,10 +818,10 @@ export async function push(root: string, branchName?: string, forceAsk = false) 
     remoteBranch = ref.upstream.slice(remoteName.length + 1);
   } else {
     const r = await openDialog({
-      title: `推送 ${branch}`,
-      message: "该分支还没有上游分支，将推送并设置上游。",
+      title: m.t("pushTitle", { branch }),
+      message: m.t("pushNoUpstream"),
       choices: s.remotes.map((x) => ({ value: x, label: `${x}/${branch}` })),
-      okText: "推送",
+      okText: m.t("pushOk"),
     });
     if (!r?.choice) return false;
     remote = r.choice;
@@ -823,28 +834,30 @@ export async function push(root: string, branchName?: string, forceAsk = false) 
   // put into the remote-tracking ref later): commits they haven't seen are never overwritten.
   const seenRemote = () => st(root)?.refs.find((r) => r.kind === "remote" && r.name === `${remote}/${remoteBranch}`)?.sha ?? null;
   const leaseText = (lease: string | null) =>
-    lease ? `只有当 ${remote}/${remoteBranch} 仍是 ${short(lease)}（你在图中看到的版本）时才会覆盖。` : `只有当 ${remote}/${remoteBranch} 不存在时才会推送。`;
+    lease
+      ? m.t("leaseKnown", { remoteBranch: `${remote}/${remoteBranch}`, sha: short(lease) })
+      : m.t("leaseAbsent", { remoteBranch: `${remote}/${remoteBranch}` });
   const forcePush = (lease: string | null) =>
     run(
       root,
-      "Force push",
+      m.t("forcePush"),
       async () => {
         try {
           await doPush(true, lease);
         } catch (e) {
           // Only the lease check is explained; a hook / protected-branch refusal is shown as is.
           if (!isLeaseFailure(errMsg(e))) throw e;
-          throw new Error(`${remote}/${remoteBranch} 已有你还没看到的新提交，已取消强制推送。请先 Fetch 查看远端改动再决定。\n\n${errMsg(e)}`);
+          throw new Error(m.t("leaseRejected", { remoteBranch: `${remote}/${remoteBranch}`, error: errMsg(e) }));
         }
       },
-      { success: `已强制推送 ${branch}`, network: true },
+      { success: m.t("forcePushed", { branch }), network: true },
     );
   if (forceAsk) {
     const lease = seenRemote();
     const ok = await confirmDialog({
-      title: "Force push",
-      message: `强制推送 ${branch} → ${remote}/${remoteBranch}？\n\n${leaseText(lease)}`,
-      okText: "Force push",
+      title: m.t("forcePush"),
+      message: m.t("forcePushMsg", { branch, remoteBranch: `${remote}/${remoteBranch}`, lease: leaseText(lease) }),
+      okText: m.t("forcePush"),
       danger: true,
     });
     if (!ok) return false;
@@ -855,7 +868,7 @@ export async function push(root: string, branchName?: string, forceAsk = false) 
   let rejected = null as string | null; // (assigned in the callback: keep TS from narrowing it to null)
   const ok = await run(
     root,
-    "Push",
+    m.t("push"),
     async () => {
       try {
         await doPush(false);
@@ -869,14 +882,14 @@ export async function push(root: string, branchName?: string, forceAsk = false) 
   );
   if (!ok) return false;
   if (rejected === null) {
-    toast.ok(`已推送 ${branch} → ${remote}/${remoteBranch}`);
+    toast.ok(m.t("pushed", { branch, remoteBranch: `${remote}/${remoteBranch}` }));
     return true;
   }
   const lease = seenRemote();
   const force = await confirmDialog({
-    title: "推送被拒绝",
-    message: `远程分支有本地没有的提交。\n\n${rejected}\n\n要强制推送吗？${leaseText(lease)}`,
-    okText: "Force push",
+    title: m.t("pushRejectedTitle"),
+    message: m.t("pushRejectedMsg", { error: rejected, lease: leaseText(lease) }),
+    okText: m.t("forcePush"),
     danger: true,
   });
   return force ? forcePush(lease) : false;
@@ -886,11 +899,11 @@ export async function push(root: string, branchName?: string, forceAsk = false) 
 export async function stash(root: string, askMessage = false) {
   let message: string | null = null;
   if (askMessage) {
-    const m = await openDialog({ title: "Stash", fields: [{ key: "m", label: "说明（可选）" }], okText: "Stash" });
-    if (!m) return false;
-    message = m.values.m.trim() || null;
+    const r = await openDialog({ title: m.t("stash"), fields: [{ key: "m", label: m.t("stashMessage") }], okText: m.t("stash") });
+    if (!r) return false;
+    message = r.values.m.trim() || null;
   }
-  return run(root, "Stash", () => act(root, { type: "stashPush", message, includeUntracked: true }), { success: "已 stash 当前改动" });
+  return run(root, m.t("stash"), () => act(root, { type: "stashPush", message, includeUntracked: true }), { success: m.t("stashed") });
 }
 
 /** Resolve a stash by sha against the current list (indexes shift when stashes change). */
@@ -903,41 +916,46 @@ function findStash(root: string, sha?: string) {
 export async function stashPop(root: string, sha?: string) {
   const s = findStash(root, sha);
   if (!s) {
-    toast.info(sha ? "该 stash 已不存在，请刷新" : "没有 stash");
+    toast.info(m.t(sha ? "stashGone" : "noStash"));
     return false;
   }
-  return run(root, "Pop stash", () => act(root, { type: "stashPop", index: s.index, sha: s.sha }), { success: "已 pop stash" });
+  return run(root, m.t("popStash"), () => act(root, { type: "stashPop", index: s.index, sha: s.sha }), { success: m.t("popped") });
 }
 
 export async function stashApply(root: string, sha: string) {
   const s = findStash(root, sha);
   if (!s) {
-    toast.info("该 stash 已不存在，请刷新");
+    toast.info(m.t("stashGone"));
     return false;
   }
-  return run(root, "Apply stash", () => act(root, { type: "stashApply", index: s.index, sha: s.sha }), { success: "已 apply stash" });
+  return run(root, m.t("applyStash"), () => act(root, { type: "stashApply", index: s.index, sha: s.sha }), { success: m.t("applied") });
 }
 
 export async function stashDrop(root: string, sha: string) {
   const s = findStash(root, sha);
   if (!s) {
-    toast.info("该 stash 已不存在，请刷新");
+    toast.info(m.t("stashGone"));
     return false;
   }
-  const ok = await confirmDialog({ title: "删除 stash", message: `删除 stash@{${s.index}}：${s.message}？（可以撤销）`, okText: "删除", danger: true });
+  const ok = await confirmDialog({
+    title: m.t("dropStash"),
+    message: m.t("dropStashMsg", { stash: `stash@{${s.index}}`, message: s.message }),
+    okText: common.t("delete"),
+    danger: true,
+  });
   if (!ok) return false;
   // Re-resolve after the dialog: the list may have changed while it was open.
   const cur = findStash(root, sha);
   if (!cur) return false;
-  return run(root, "删除 stash", () => act(root, { type: "stashDrop", index: cur.index, sha: cur.sha }), {
-    success: "已删除 stash",
+  return run(root, m.t("dropStash"), () => act(root, { type: "stashDrop", index: cur.index, sha: cur.sha }), {
+    success: m.t("stashDropped"),
     undo: {
-      label: "删除 stash",
+      label: m.t("dropStash"),
       // restore the entry itself (not its changes into the working tree), so redo can drop it again
       undo: () => act(root, { type: "stashStore", sha: cur.sha, message: cur.message }),
       redo: async () => {
         const s = findStash(root, cur.sha);
-        if (!s) throw new Error("该 stash 已不存在，请刷新");
+        if (!s) throw new Error(m.t("stashGone"));
         await act(root, { type: "stashDrop", index: s.index, sha: s.sha });
       },
     },
@@ -947,26 +965,26 @@ export async function stashDrop(root: string, sha: string) {
 // ---------------------------------------------------------------- working tree
 export async function discardAll(root: string) {
   const ok = await confirmDialog({
-    title: "丢弃所有改动",
-    message: "丢弃所有已暂存、未暂存和未跟踪的改动？（可以用 Undo 恢复）",
-    okText: "丢弃",
+    title: m.t("discardAllTitle"),
+    message: m.t("discardAllMsg"),
+    okText: common.t("discard"),
     danger: true,
   });
   if (!ok) return false;
   // `saved` is the snapshot the next undo restores. Redo discards again and saves a *new*
   // snapshot (it also holds anything edited between undo and redo), which the next undo uses.
   let saved = null as string | null;
-  return run(root, "丢弃改动", async () => {
+  return run(root, m.t("discardChanges"), async () => {
     saved = await git.discardAll(root);
   }, {
-    success: "已丢弃所有改动",
+    success: m.t("discardedAll"),
     undo: () =>
       saved
         ? {
-            label: "丢弃所有改动",
+            label: m.t("discardAllTitle"),
             undo: async () => {
               // A redo that found nothing to discard left nothing to restore: drop the entry.
-              if (!saved) throw new DropEntry("没有需要恢复的改动（重做时工作区已经是干净的）");
+              if (!saved) throw new DropEntry(m.t("nothingToRestore"));
               await act(root, { type: "stashApplySha", sha: saved });
             },
             redo: async () => {
@@ -980,22 +998,22 @@ export async function discardAll(root: string) {
 export async function discardFiles(root: string, files: { path: string; status: string }[]) {
   if (files.length === 0) return false;
   const ok = await confirmDialog({
-    title: "丢弃改动",
-    message: files.length === 1 ? `丢弃 ${files[0].path} 的未暂存改动？此操作无法撤销。` : `丢弃 ${files.length} 个文件的未暂存改动？此操作无法撤销。`,
-    okText: "丢弃",
+    title: m.t("discardChanges"),
+    message: files.length === 1 ? m.t("discardFileMsg", { path: files[0].path }) : m.t("discardFilesMsg", { count: files.length }),
+    okText: common.t("discard"),
     danger: true,
   });
   if (!ok) return false;
   const untracked = files.filter((f) => f.status === "?").map((f) => f.path);
   const tracked = files.filter((f) => f.status !== "?").map((f) => f.path);
-  return run(root, "丢弃改动", () => git.discard(root, tracked, untracked), { refresh: "status" });
+  return run(root, m.t("discardChanges"), () => git.discard(root, tracked, untracked), { refresh: "status" });
 }
 
 export async function stageFiles(root: string, paths: string[]) {
-  return run(root, "暂存", () => git.stage(root, paths), { refresh: "status" });
+  return run(root, m.t("stage"), () => git.stage(root, paths), { refresh: "status" });
 }
 export async function unstageFiles(root: string, paths: string[]) {
-  return run(root, "取消暂存", () => git.unstage(root, paths), { refresh: "status" });
+  return run(root, m.t("unstage"), () => git.unstage(root, paths), { refresh: "status" });
 }
 
 /** Apply a hand-built patch (hunk/line staging). */
@@ -1010,26 +1028,27 @@ export async function abortOp(root: string) {
   const name = opLabel(op);
   const ok =
     op === "bisect"
-      ? await confirmDialog({ title: "结束 bisect", message: "结束 bisect（git bisect reset）并回到开始 bisect 前检出的分支？", okText: "结束 bisect" })
-      : await confirmDialog({ title: `中止 ${name}`, message: `中止当前的 ${name} 并恢复到开始前的状态？`, okText: "中止", danger: true });
+      ? await confirmDialog({ title: m.t("endBisect"), message: m.t("endBisectMsg"), okText: m.t("endBisect") })
+      : await confirmDialog({ title: m.t("abortTitle", { op: name }), message: m.t("abortMsg", { op: name }), okText: common.t("abort"), danger: true });
   if (!ok) return false;
-  return run(root, op === "bisect" ? "结束 bisect" : `中止 ${name}`, () => act(root, { type: "abort", op }), {
-    success: op === "bisect" ? "已结束 bisect" : `已中止 ${name}`,
+  return run(root, op === "bisect" ? m.t("endBisect") : m.t("abortTitle", { op: name }), () => act(root, { type: "abort", op }), {
+    success: op === "bisect" ? m.t("bisectEnded") : m.t("aborted", { op: name }),
   });
 }
 export async function continueOp(root: string) {
   const op = st(root)?.operation;
   if (!op || !opCanContinue(op)) return false;
-  return run(root, `继续 ${opLabel(op)}`, () => act(root, { type: "continue", op }), { success: `${opLabel(op)} 已继续` });
+  const name = opLabel(op);
+  return run(root, m.t("continueOp", { op: name }), () => act(root, { type: "continue", op }), { success: m.t("continued", { op: name }) });
 }
 export async function skipOp(root: string) {
   const op = st(root)?.operation;
   if (!op || !opCanSkip(op)) return false;
-  return run(root, `跳过`, () => act(root, { type: "skip", op }));
+  return run(root, m.t("skip"), () => act(root, { type: "skip", op }));
 }
 export async function resolveWith(root: string, path: string, side: "ours" | "theirs") {
-  return run(root, "解决冲突", () => act(root, { type: "resolveWith", path, side }), {
-    success: `已使用 ${side === "ours" ? "我们的" : "他们的"} 版本：${path}`,
+  return run(root, m.t("resolveConflict"), () => act(root, { type: "resolveWith", path, side }), {
+    success: m.t(side === "ours" ? "resolvedOurs" : "resolvedTheirs", { path }),
     refresh: "status",
   });
 }
@@ -1041,9 +1060,9 @@ export async function closeTab(root: string) {
   if (!d) return;
   if (isBusy(root)) {
     const ok = await confirmDialog({
-      title: "关闭标签页",
-      message: `${d.info.name || basename(root)} 有操作正在进行（${d.busy ?? "排队中"}）。\n关闭标签页不会中止它，但将看不到结果。仍要关闭吗？`,
-      okText: "关闭",
+      title: m.t("closeTabTitle"),
+      message: m.t("closeTabMsg", { name: d.info.name || basename(root), op: d.busy ?? m.t("queued") }),
+      okText: common.t("close"),
       danger: true,
     });
     if (!ok || !repos().repos[root]) return;
@@ -1058,16 +1077,16 @@ export async function closeTab(root: string) {
 export async function installCli() {
   try {
     const msg = await git.installCli();
-    toast.ok(msg || "已安装 gd 命令行");
+    toast.ok(msg || m.t("cliInstalled"));
   } catch (e) {
-    toast.error(`安装 gd 命令行失败\n${errMsg(e)}`);
+    toast.error(m.t("cliInstallFailed", { error: errMsg(e) }));
   }
 }
 
 export async function copy(text: string, what = "") {
   try {
     await navigator.clipboard.writeText(text);
-    toast.ok(`已复制${what ? " " + what : ""}`);
+    toast.ok(what ? m.t("copiedWhat", { what }) : m.t("copied"));
   } catch (e) {
     toast.error(errMsg(e));
   }

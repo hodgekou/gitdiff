@@ -10,11 +10,14 @@ import { visualWidth } from "../../lib/diff";
 import { Code, MAX_DISPLAY_CHARS, charWidth, lineHeight, useHighlighted } from "./Code";
 import { VirtualScroller, prefixOffsets } from "./Virtual";
 import { blameRev, contentPath } from "./FileView";
+import { useT } from "../../i18n";
+import { m } from "../../i18n/locales/diff";
 
 const GUTTER_W = 250;
 const isUncommitted = (sha: string) => /^0+$/.test(sha);
 
 export default function BlameView({ root, target, showWs, refreshKey }: { root: string; target: DiffTarget; showWs: boolean; refreshKey?: unknown }) {
+  const t = useT(m);
   const rev = blameRev(target);
   const path = contentPath(target);
   const key = `${rev}\u0000${path}`;
@@ -36,16 +39,17 @@ export default function BlameView({ root, target, showWs, refreshKey }: { root: 
     return (
       <div className="empty">
         <LoaderCircle size={18} className="spin" />
-        &nbsp;加载中…
+        &nbsp;{t("loading")}
       </div>
     );
   }
-  if (cur.error || !cur.res) return <div className="dv-message dv-error">Blame 失败：{cur.error}</div>;
-  if (cur.res.lines.length === 0) return <div className="dv-message">空文件</div>;
+  if (cur.error || !cur.res) return <div className="dv-message dv-error">{t("blameFailed", { error: cur.error ?? "" })}</div>;
+  if (cur.res.lines.length === 0) return <div className="dv-message">{t("emptyFile")}</div>;
   return <BlameLines res={cur.res} path={path} showWs={showWs} />;
 }
 
 function BlameLines({ res, path, showWs }: { res: BlameResult; path: string; showWs: boolean }) {
+  const t = useT(m);
   const lineH = lineHeight();
   const chW = charWidth();
   const lines = useMemo(() => res.lines.map((l) => l.text), [res]);
@@ -92,7 +96,7 @@ function BlameLines({ res, path, showWs }: { res: BlameResult; path: string; sho
                 const c = res.commits[l.sha];
                 const unc = isUncommitted(l.sha);
                 const tip = unc
-                  ? "未提交的改动"
+                  ? t("uncommitted")
                   : c
                     ? `${shortSha(l.sha)} ${c.summary}\n${c.author} <${c.email}>\n${formatDate(c.time)}`
                     : shortSha(l.sha);
@@ -103,7 +107,7 @@ function BlameLines({ res, path, showWs }: { res: BlameResult; path: string; sho
                         <span className="dv-age" style={{ opacity: 0.15 + 0.85 * meta.age(l.sha) }} />
                         {showInfo &&
                           (unc ? (
-                            <span className="dv-blame-info faint">未提交的改动</span>
+                            <span className="dv-blame-info faint">{t("uncommitted")}</span>
                           ) : (
                             <span className="dv-blame-info">
                               <img className="dv-avatar" src={avatarUrl(c?.email || c?.author || l.sha)} alt="" />

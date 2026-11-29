@@ -12,6 +12,8 @@ import { isImeKey } from "../lib/keys";
 import { basename } from "../lib/format";
 import { Modal } from "./SettingsDialog";
 import { openSettingsAt } from "./shortcuts";
+import { useT } from "../i18n";
+import { m } from "../i18n/locales/chrome";
 
 export default function BindDialogHost() {
   const req = useBindDialog((s) => s.req);
@@ -46,6 +48,7 @@ function BindDialog({ req }: { req: BindDialogReq }) {
   const [fetching, setFetching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const t = useT(m);
 
   // Initial account once the options are known: requested > bound > first detected.
   useEffect(() => {
@@ -113,10 +116,10 @@ function BindDialog({ req }: { req: BindDialogReq }) {
   };
 
   const noAccounts = !loading && report !== null && options.length === 0;
-  const emailHintText = !isNoreplyEmail(email) && email.trim() ? "建议使用 noreply 邮箱，避免公开真实邮箱" : hint;
+  const emailHintText = !isNoreplyEmail(email) && email.trim() ? t("bindNoreplyAdvice") : hint;
 
   return (
-    <Modal title={`绑定 GitHub 账号 · ${repoName}`} onClose={close} width={480}>
+    <Modal title={t("bindTitle", { repo: repoName })} onClose={close} width={480}>
       <form
         className="acc-form"
         onSubmit={(e) => void submit(e)}
@@ -125,16 +128,16 @@ function BindDialog({ req }: { req: BindDialogReq }) {
         }}
       >
         <div className="dialog-message">
-          此仓库的提交会使用下面的身份，推送 / 拉取走所选的 SSH 别名。设置写入仓库自己的 git 配置，终端里的 git 同样生效；提交前会校验作者邮箱。
+          {t("bindIntro")}
         </div>
         {options.length === 0 && loading && (
           <div className="faint small" role="status">
-            <LoaderCircle size={15} className="spin" aria-hidden /> 正在检测账号（最多约 8 秒）…
+            <LoaderCircle size={15} className="spin" aria-hidden /> {t("bindDetecting")}
           </div>
         )}
         {noAccounts && (
           <div className="acc-error small" role="alert">
-            未检测到 GitHub 账号。先在 ~/.ssh/config 中添加 Host 别名，
+            {t("bindNoAccounts")}
             <button
               type="button"
               className="acc-link"
@@ -143,26 +146,26 @@ function BindDialog({ req }: { req: BindDialogReq }) {
                 openSettingsAt("accounts");
               }}
             >
-              查看说明
+              {t("bindSeeHelp")}
             </button>
           </div>
         )}
         {options.length > 0 && (
           <>
             <label className="dialog-field">
-              <span>账号</span>
+              <span>{t("bindAccount")}</span>
               <select className="gd-select" value={login} onChange={(e) => setLogin(e.target.value)} ref={selectRef}>
                 {options.map((a) => (
                   <option key={a.login} value={a.login}>
                     @{a.login}
-                    {identityNames(a.identityFiles).length ? `（${identityNames(a.identityFiles).join("、")}）` : ""}
+                    {identityNames(a.identityFiles).length ? t("bindIdentityList", { names: identityNames(a.identityFiles).join(t("bindIdentitySep")) }) : ""}
                   </option>
                 ))}
               </select>
             </label>
             {account && account.aliases.length > 1 && (
               <label className="dialog-field">
-                <span>SSH 别名</span>
+                <span>{t("bindSshAlias")}</span>
                 <select className="gd-select" value={alias} onChange={(e) => setAlias(e.target.value)}>
                   {account.aliases.map((a) => (
                     <option key={a} value={a}>{a}</option>
@@ -172,12 +175,12 @@ function BindDialog({ req }: { req: BindDialogReq }) {
             )}
             {account && account.aliases.length === 1 && (
               <div className="small">
-                <span className="faint">SSH 别名 </span>
+                <span className="faint">{t("bindSshAlias")} </span>
                 <code className="acc-code">{alias}</code>
               </div>
             )}
             <label className="dialog-field">
-              <span>提交姓名（user.name）</span>
+              <span>{t("bindUserName")}</span>
               <input
                 value={name}
                 spellCheck={false}
@@ -190,11 +193,11 @@ function BindDialog({ req }: { req: BindDialogReq }) {
             </label>
             <label className="dialog-field">
               <span>
-                提交邮箱（user.email）
+                {t("bindUserEmail")}
                 {fetching && (
                   <>
                     {" "}
-                    <LoaderCircle size={12} className="spin" aria-hidden /> 正在获取 noreply 邮箱…
+                    <LoaderCircle size={12} className="spin" aria-hidden /> {t("bindFetchingNoreply")}
                   </>
                 )}
               </span>
@@ -214,9 +217,9 @@ function BindDialog({ req }: { req: BindDialogReq }) {
         )}
         {error && <div className="dialog-error" role="alert">{error}</div>}
         <div className="dialog-buttons">
-          <button type="button" className="btn" onClick={close} disabled={saving}>取消</button>
+          <button type="button" className="btn" onClick={close} disabled={saving}>{t("bindCancel")}</button>
           <button type="submit" className="btn btn-primary" disabled={saving || !account}>
-            {saving ? "绑定中…" : "绑定"}
+            {saving ? t("bindSaving") : t("bindSubmit")}
           </button>
         </div>
       </form>

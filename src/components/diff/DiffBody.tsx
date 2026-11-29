@@ -21,6 +21,11 @@ import {
 } from "../../lib/diff";
 import { Code, MAX_DISPLAY_CHARS, charWidth, lineHeight, useHighlighted } from "./Code";
 import { VirtualScroller, prefixOffsets, rowAt, type VirtualHandle } from "./Virtual";
+import { useT } from "../../i18n";
+import { m } from "../../i18n/locales/diff";
+
+/** A bound translate function (`useT(m)` / `m.t`). */
+type T = typeof m.t;
 
 export interface DiffNav {
   prev: () => void;
@@ -81,11 +86,12 @@ export default function DiffBody({
   /** change to re-fetch (e.g. repo status object) */
   refreshKey?: unknown;
   navRef?: RefObject<DiffNav | null>;
-  /** shown as "关闭" when the file has no changes */
+  /** shown as a "Close" button when the file has no changes */
   onClose?: () => void;
   /** told whether the loaded diff is lossy (not valid UTF-8) */
   onLossy?: (lossy: boolean) => void;
 }) {
+  const t = useT(m);
   const tKey = targetKey(target);
   const context = mode === "hunk" ? 3 : FULL_CONTEXT;
   const req = useMemo(() => requestFor(target, context, ignoreWs), [tKey, context, ignoreWs]);
@@ -153,22 +159,22 @@ export default function DiffBody({
       return (
         <div className="empty">
           <LoaderCircle size={18} className="spin" />
-          &nbsp;加载中…
+          &nbsp;{t("loading")}
         </div>
       );
   }
-  if (shown?.error) return <div className="dv-message dv-error">加载差异失败：{shown.error}</div>;
-  if (shown?.res?.binary) return <div className="dv-message">二进制文件，无法显示差异</div>;
-  if (shown?.res?.tooLarge) return <div className="dv-message">文件过大，无法显示差异</div>;
-  const subNotice = submodule ? <div className="dv-notice">{submoduleMessage(submodule, target.source)}</div> : null;
+  if (shown?.error) return <div className="dv-message dv-error">{t("loadDiffFailed", { error: shown.error })}</div>;
+  if (shown?.res?.binary) return <div className="dv-message">{t("binaryDiff")}</div>;
+  if (shown?.res?.tooLarge) return <div className="dv-message">{t("tooLarge")}</div>;
+  const subNotice = submodule ? <div className="dv-notice">{submoduleMessage(t, submodule, target.source)}</div> : null;
   if (!file) {
     if (subNotice) return subNotice;
     return (
       <div className="dv-message">
-        <div>没有改动</div>
+        <div>{t("noChanges")}</div>
         {onClose && (
           <button className="btn btn-sm" onClick={onClose}>
-            关闭
+            {t("close")}
           </button>
         )}
       </div>
@@ -176,25 +182,25 @@ export default function DiffBody({
   }
   if (file.isCombined) {
     // "diff --cc" of an unmerged path: multi-parent hunks can be neither shown nor staged here
-    return <div className="dv-message">这是合并冲突的组合差异（diff --cc），无法按块显示。请在冲突文件视图中解决冲突。</div>;
+    return <div className="dv-message">{t("combinedDiff")}</div>;
   }
   if (file.hunks.length === 0) {
-    let msg = "没有内容改动";
-    if (file.isBinary) msg = "二进制文件，无法显示差异";
-    else if (file.oldMode && file.newMode && file.oldMode !== file.newMode) msg = `文件权限变更：${file.oldMode} → ${file.newMode}`;
-    else if (file.isNew) msg = "新建的空文件";
-    else if (file.isDeleted) msg = "删除了一个空文件";
-    else if (file.isRename) msg = `重命名：${file.oldPath} → ${file.newPath}（内容没有变化）`;
+    let msg = t("noContentChange");
+    if (file.isBinary) msg = t("binaryDiff");
+    else if (file.oldMode && file.newMode && file.oldMode !== file.newMode) msg = t("modeChanged", { from: file.oldMode, to: file.newMode });
+    else if (file.isNew) msg = t("newEmpty");
+    else if (file.isDeleted) msg = t("deletedEmpty");
+    else if (file.isRename) msg = t("renameOnly", { from: file.oldPath ?? "", to: file.newPath ?? "" });
     return <div className="dv-message">{msg}</div>;
   }
   // Hunk / line patches are built from the diff text: when that text is lossy (invalid UTF-8 shown as
   // U+FFFD) or describes a submodule pointer, applying them would corrupt the file / fail, so only the
   // whole-file actions in the header remain.
-  const blocked = lossy ? "文件不是 UTF-8 编码，只能整个文件暂存/丢弃" : submodule ? "子模块只能整体暂存 / 取消暂存" : null;
+  const blocked = lossy ? t("lossyWholeFile") : submodule ? t("submoduleWholeFile") : null;
   return (
     <>
       {subNotice}
-      {lossy && staging && <div className="dv-notice">文件不是 UTF-8 编码，只能整个文件暂存/丢弃</div>}
+      {lossy && staging && <div className="dv-notice">{t("lossyWholeFile")}</div>}
       <DiffRows
         key={tKey}
         root={root}
@@ -204,7 +210,7 @@ export default function DiffBody({
         mode={viewMode}
         showWs={showWs}
         staging={staging && !ignoreWs && !blocked && viewMode === "hunk"}
-        stagingDisabledReason={staging ? (blocked ?? (ignoreWs ? "忽略空白时不能按块 / 按行暂存" : null)) : null}
+        stagingDisabledReason={staging ? (blocked ?? (ignoreWs ? t("ignoreWsNoStaging") : null)) : null}
         navRef={navRef}
         loadedSeq={shown?.seq ?? 0}
         reload={reload}
@@ -214,17 +220,13 @@ export default function DiffBody({
 }
 
 /** Explanation for a submodule entry from its porcelain v2 field "S<c><m><u>". */
-function submoduleMessage(field: string, source: DiffTarget["source"]): string {
+function submoduleMessage(t: T, field: string, source: DiffTarget["source"]): string {
   const what: string[] = [];
-  if (field[1] === "C") what.push("指向的提交变了");
-  if (field[2] === "M") what.push("子模块里有未提交的修改");
-  if (field[3] === "U") what.push("子模块里有未跟踪的文件");
-  const head = `这是一个子模块${what.length ? "：" + what.join("，") : ""}。`;
-  const tail =
-    source === "staged"
-      ? "这里只能整体取消暂存子模块指向的提交。"
-      : "这里只能整体暂存子模块指向的提交；子模块内部的修改请打开子模块仓库处理。";
-  return head + tail;
+  if (field[1] === "C") what.push(t("subCommitChanged"));
+  if (field[2] === "M") what.push(t("subModified"));
+  if (field[3] === "U") what.push(t("subUntracked"));
+  const head = what.length ? t("subHeadWith", { what: what.join(t("subListSep")) }) : t("subHead");
+  return head + (source === "staged" ? t("subTailStaged") : t("subTailUnstaged"));
 }
 
 // ---------------------------------------------------------------- rows
@@ -256,6 +258,7 @@ function DiffRows({
   /** re-fetch the diff; returns the fetch number that will reflect the repo as of now */
   reload: () => number;
 }) {
+  const t = useT(m);
   const lineH = lineHeight();
   const chW = charWidth();
   const handle = useRef<VirtualHandle | null>(null);
@@ -411,7 +414,6 @@ function DiffRows({
     const lines = selMap.get(h);
     const partial = !!lines && lines.size > 0;
     const untracked = target.source === "unstaged" && target.status === "?";
-    const what = partial ? "行" : "块";
     setBusy(true);
     try {
       if (untracked && !partial) {
@@ -423,9 +425,9 @@ function DiffRows({
       }
       if (action === "discard") {
         const ok = await confirmDialog({
-          title: partial ? "丢弃选中的行" : "丢弃块",
-          message: partial ? `丢弃选中的 ${lines!.size} 行改动？此操作无法撤销。` : "丢弃这个块的改动？此操作无法撤销。",
-          okText: "丢弃",
+          title: partial ? t("discardLinesTitle") : t("discardHunkTitle"),
+          message: partial ? t("discardLinesMsg", { n: lines!.size }) : t("discardHunkMsg"),
+          okText: t("discardOk"),
           danger: true,
         });
         if (!ok) return;
@@ -433,10 +435,13 @@ function DiffRows({
       const reverse = action !== "stage";
       const patch = buildPatch(file, [{ hunk: h, lines: partial ? lines : undefined }], reverse);
       if (!patch) {
-        toast.info("没有可应用的改动");
+        toast.info(t("nothingToApply"));
         return;
       }
-      const label = { stage: `暂存${what}`, unstage: `取消暂存${what}`, discard: `丢弃${what}` }[action];
+      const opKey = partial
+        ? ({ stage: "opStageLines", unstage: "opUnstageLines", discard: "opDiscardLines" } as const)
+        : ({ stage: "opStageHunk", unstage: "opUnstageHunk", discard: "opDiscardHunk" } as const);
+      const label = t(opKey[action]);
       const ok = await applyPatch(root, patch, action !== "discard", reverse, label);
       if (ok) {
         setFreshFrom(reload());
@@ -475,15 +480,15 @@ function DiffRows({
             {target.source === "unstaged" ? (
               <>
                 <button className="btn btn-sm btn-danger-soft" disabled={dis} title={tip} onClick={() => hunkAction(h, "discard")}>
-                  {n ? `Discard Lines (${n})` : "Discard Hunk"}
+                  {n ? t("discardLines", { n }) : t("discardHunk")}
                 </button>
                 <button className="btn btn-sm btn-ok" disabled={dis} title={tip} onClick={() => hunkAction(h, "stage")}>
-                  {n ? `Stage Lines (${n})` : "Stage Hunk"}
+                  {n ? t("stageLines", { n }) : t("stageHunk")}
                 </button>
               </>
             ) : (
               <button className="btn btn-sm btn-danger-soft" disabled={dis} title={tip} onClick={() => hunkAction(h, "unstage")}>
-                {n ? `Unstage Lines (${n})` : "Unstage Hunk"}
+                {n ? t("unstageLines", { n }) : t("unstageHunk")}
               </button>
             )}
           </div>
@@ -520,7 +525,7 @@ function DiffRows({
                       <div
                         className={`dv-gutter${selectable ? " dv-selectable" : ""}`}
                         onMouseDown={selectable ? gutterClick(r.h, r.i) : undefined}
-                        title={selectable ? "点击选择这一行（Shift 连选）" : undefined}
+                        title={selectable ? t("selectLineTip") : undefined}
                       >
                         <span className="dv-ln" style={{ width: dims.lnW }}>{l.oldNo ?? ""}</span>
                         <span className="dv-ln" style={{ width: dims.lnW }}>{l.newNo ?? ""}</span>
@@ -590,7 +595,7 @@ function DiffRows({
 
 function NoEol() {
   return (
-    <span className="dv-noeol" title="文件末尾没有换行符">
+    <span className="dv-noeol" title={m.t("noEol")}>
       ⏎̸
     </span>
   );

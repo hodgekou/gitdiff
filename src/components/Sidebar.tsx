@@ -17,6 +17,8 @@ import { FOCUS_FILTER_EVENT, formatKeys, isMac } from "./shortcuts";
 import {
   REF_MIME, dropMenu, localMenu, remoteMenu, remoteNodeMenu, setRefsHidden, showAllRefs, stashMenu, tagMenu,
 } from "./sidebar/menus";
+import { useT } from "../i18n";
+import { m } from "../i18n/locales/sidebar";
 import "../styles/sidebar.css";
 
 type SectionKey = "local" | "remote" | "stashes" | "tags" | "submodules";
@@ -84,6 +86,7 @@ export default function Sidebar() {
 
 // ---------------------------------------------------------------- collapsed rail
 function Rail({ state }: { state: RepoState | null }) {
+  const t = useT(m);
   const set = useSettings((s) => s.set);
   const g = useMemo(() => groupRefs(state), [state]);
   useEffect(() => {
@@ -100,19 +103,19 @@ function Rail({ state }: { state: RepoState | null }) {
     set({ sidebarCollapsed: false });
   };
   const items: { key: SectionKey; icon: ReactNode; count: number; title: string }[] = [
-    { key: "local", icon: <Laptop size={20} />, count: g.local.length, title: "本地分支" },
-    { key: "remote", icon: <Cloud size={20} />, count: g.remote.length, title: "远程分支" },
-    { key: "stashes", icon: <Archive size={20} />, count: state?.stashes.length ?? 0, title: "Stashes" },
-    { key: "tags", icon: <Tag size={20} />, count: g.tags.length, title: "标签" },
+    { key: "local", icon: <Laptop size={20} />, count: g.local.length, title: t("railLocal") },
+    { key: "remote", icon: <Cloud size={20} />, count: g.remote.length, title: t("railRemote") },
+    { key: "stashes", icon: <Archive size={20} />, count: state?.stashes.length ?? 0, title: t("railStashes") },
+    { key: "tags", icon: <Tag size={20} />, count: g.tags.length, title: t("railTags") },
   ];
-  if (state?.submodules.length) items.push({ key: "submodules", icon: <Layers size={20} />, count: state.submodules.length, title: "子模块" });
+  if (state?.submodules.length) items.push({ key: "submodules", icon: <Layers size={20} />, count: state.submodules.length, title: t("railSubmodules") });
   return (
     <div className="sb-rail">
-      <button className="sb-rail-toggle" title="展开侧边栏" onClick={() => set({ sidebarCollapsed: false })}>
+      <button className="sb-rail-toggle" title={t("expandSidebar")} onClick={() => set({ sidebarCollapsed: false })}>
         <PanelLeftOpen size={20} />
       </button>
       {items.map((it) => (
-        <button key={it.key} className="sb-rail-item" title={`${it.title} (${it.count})`} onClick={() => expand(it.key)}>
+        <button key={it.key} className="sb-rail-item" title={t("railItemTitle", { title: it.title, count: it.count })} onClick={() => expand(it.key)}>
           {it.icon}
           <span>{it.count}</span>
         </button>
@@ -145,6 +148,7 @@ function flattenTree(nodes: TreeNode<RefInfo>[], depth: number, prefix: string, 
 }
 
 function Panel({ root, state }: { root: string; state: RepoState | null }) {
+  const t = useT(m);
   const set = useSettings((s) => s.set);
   const hiddenList = useSettings((s) => s.hiddenRefs[root]);
   // Panel is keyed by root: state starts from this repo's memory and is written back on change.
@@ -325,15 +329,15 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
   return (
     <div className="sidebar">
       <div className="sb-header">
-        <button className="icon-btn" title="收起侧边栏" aria-label="收起侧边栏" onClick={() => set({ sidebarCollapsed: true })}>
+        <button className="icon-btn" title={t("collapseSidebar")} aria-label={t("collapseSidebar")} onClick={() => set({ sidebarCollapsed: true })}>
           <PanelLeftClose size={18} />
         </button>
-        <span className="sb-viewing" title={hiddenCount ? `${hiddenCount} 个引用已在提交图中隐藏` : "全部引用可见"}>
-          Viewing <b>{visibleCount}/{total}</b>
+        <span className="sb-viewing" title={hiddenCount ? t(hiddenCount === 1 ? "viewingHiddenTipOne" : "viewingHiddenTip", { n: hiddenCount }) : t("viewingAllTip")}>
+          {t("viewing")} <b>{visibleCount}/{total}</b>
         </span>
         <span className="spacer" />
         <button className="sb-showall" disabled={hiddenCount === 0} onClick={() => showAllRefs(root)}>
-          Show All
+          {t("showAll")}
         </button>
       </div>
       <div className="sb-filter">
@@ -342,8 +346,8 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
           value={filter}
           spellCheck={false}
           maxLength={200}
-          aria-label="过滤分支、标签和 stash"
-          placeholder={`过滤 (${isMac ? "⌘⌥F" : formatKeys(["mod", "alt", "F"])})`}
+          aria-label={t("filterAria")}
+          placeholder={t("filterPlaceholder", { keys: isMac ? "⌘⌥F" : formatKeys(["mod", "alt", "F"]) })}
           onChange={(e) => setFilter(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Escape" && !isImeKey(e)) {
@@ -354,7 +358,7 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
           }}
         />
         {filter ? (
-          <button className="sb-filter-x" title="清空" aria-label="清空过滤" onClick={() => setFilter("")}>
+          <button className="sb-filter-x" title={t("clear")} aria-label={t("clearFilter")} onClick={() => setFilter("")}>
             <X size={15} />
           </button>
         ) : (
@@ -362,13 +366,13 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
         )}
       </div>
       <div className="sb-scroll" ref={scrollRef}>
-        <Section k="local" icon={<Laptop size={16} />} title="LOCAL" count={countLabel(local, g.local)} open={localOpen} onToggle={toggleSection}>
+        <Section k="local" icon={<Laptop size={16} />} title={t("sectionLocal")} count={countLabel(local, g.local)} open={localOpen} onToggle={toggleSection}>
           {localRows.length ? <RowList rows={localRows} render={renderRow} /> : <Empty filtered={!!needle} />}
         </Section>
-        <Section k="remote" icon={<Cloud size={16} />} title="REMOTE" count={countLabel(remote, g.remote)} open={remoteOpen} onToggle={toggleSection}>
+        <Section k="remote" icon={<Cloud size={16} />} title={t("sectionRemote")} count={countLabel(remote, g.remote)} open={remoteOpen} onToggle={toggleSection}>
           {remoteRows.length ? <RowList rows={remoteRows} render={renderRow} /> : <Empty filtered={!!needle} />}
         </Section>
-        <Section k="stashes" icon={<Archive size={16} />} title="STASHES" count={String(stashes.length)} open={isOpen("stashes")} onToggle={toggleSection}>
+        <Section k="stashes" icon={<Archive size={16} />} title={t("sectionStashes")} count={String(stashes.length)} open={isOpen("stashes")} onToggle={toggleSection}>
           {stashes.length ? (
             stashes.map((s) => (
               <div
@@ -392,17 +396,17 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
             <Empty filtered={!!needle} />
           )}
         </Section>
-        <Section k="tags" icon={<Tag size={16} />} title="TAGS" count={countLabel(tags, g.tags)} open={tagsOpen} onToggle={toggleSection}>
+        <Section k="tags" icon={<Tag size={16} />} title={t("sectionTags")} count={countLabel(tags, g.tags)} open={tagsOpen} onToggle={toggleSection}>
           {tagRows.length ? <RowList rows={tagRows} render={renderRow} /> : <Empty filtered={!!needle} />}
         </Section>
         {(state?.submodules.length ?? 0) > 0 && (
-          <Section k="submodules" icon={<Layers size={16} />} title="SUBMODULES" count={String(submodules.length)} open={isOpen("submodules")} onToggle={toggleSection}>
+          <Section k="submodules" icon={<Layers size={16} />} title={t("sectionSubmodules")} count={String(submodules.length)} open={isOpen("submodules")} onToggle={toggleSection}>
             {submodules.map((p) => (
               <div
                 key={p}
                 className="sb-row"
                 style={{ paddingLeft: indent(0) }}
-                title={`${p}\n双击在新标签页打开`}
+                title={t("submoduleTip", { path: p })}
                 onDoubleClick={() => {
                   const sep = root.includes("\\") && !root.includes("/") ? "\\" : "/";
                   void useRepos.getState().openRepo(`${root.replace(/[\\/]+$/, "")}${sep}${p}`);
@@ -434,7 +438,8 @@ function RowList({ rows, render }: { rows: SbRow[]; render: (r: SbRow) => ReactN
 }
 
 function Empty({ filtered }: { filtered: boolean }) {
-  return <div className="sb-empty">{filtered ? "无匹配" : "无"}</div>;
+  const t = useT(m);
+  return <div className="sb-empty">{filtered ? t("emptyNoMatch") : t("empty")}</div>;
 }
 
 function Section({
@@ -476,6 +481,7 @@ const RemoteRow = memo(function RemoteRow({
 }: {
   root: string; rowKey: string; name: string; count: number; fulls: string[]; allHidden: boolean; open: boolean; onToggle: (key: string) => void;
 }) {
+  const t = useT(m);
   return (
     <div
       className={`sb-row sb-folder sb-remote${allHidden ? " hidden" : ""}`}
@@ -489,7 +495,7 @@ const RemoteRow = memo(function RemoteRow({
       <span className="sb-count">{count}</span>
       <button
         className={`sb-eye${allHidden ? " on" : ""}`}
-        title={allHidden ? "在提交图中显示全部" : "在提交图中隐藏全部"}
+        title={allHidden ? t("showAllInGraph") : t("hideAllInGraph")}
         disabled={fulls.length === 0}
         onClick={(e) => {
           e.stopPropagation();
@@ -509,16 +515,17 @@ const RefRow = memo(function RefRow({
   root: string; refInfo: RefInfo; label: string; depth: number; hidden: boolean; selected: boolean;
   byFull: Map<string, RefInfo>; onSelect: (r: RefInfo) => void;
 }) {
+  const t = useT(m);
   const [over, setOver] = useState(false);
   const isBranch = ref.kind !== "tag";
   const acceptsDrop = ref.kind === "local";
   const menu = () => (ref.kind === "local" ? localMenu(root, ref, hidden) : ref.kind === "remote" ? remoteMenu(root, ref, hidden) : tagMenu(root, ref, hidden));
   const tip = [
     ref.name,
-    ref.upstream ? `上游：${ref.upstream}${ref.gone ? "（已删除）" : ""}` : null,
-    ref.ahead || ref.behind ? `领先 ${ref.ahead}，落后 ${ref.behind}` : null,
+    ref.upstream ? t("upstreamTip", { upstream: ref.upstream }) + (ref.gone ? t("upstreamGoneSuffix") : "") : null,
+    ref.ahead || ref.behind ? t("aheadBehindTip", { ahead: ref.ahead, behind: ref.behind }) : null,
     shortSha(ref.sha),
-    hidden ? "（已在提交图中隐藏）" : null,
+    hidden ? t("hiddenInGraphTip") : null,
   ]
     .filter(Boolean)
     .join("\n");
@@ -574,7 +581,7 @@ const RefRow = memo(function RefRow({
       )}
       <span className="sb-name ellipsis">{label}</span>
       {ref.gone && (
-        <span className="sb-gone" title="上游分支已被删除">
+        <span className="sb-gone" title={t("upstreamGone")}>
           <CloudOff size={14} />
         </span>
       )}
@@ -587,7 +594,7 @@ const RefRow = memo(function RefRow({
       )}
       <button
         className={`sb-eye${hidden ? " on" : ""}`}
-        title={hidden ? "在提交图中显示" : "在提交图中隐藏"}
+        title={hidden ? t("showInGraph") : t("hideInGraph")}
         onClick={(e) => {
           e.stopPropagation();
           setRefsHidden(root, [ref.full], !hidden);

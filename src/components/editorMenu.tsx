@@ -4,6 +4,7 @@ import type { OpenTarget } from "../api/editors";
 import { allEditorOptions, chosenEditor, detectEditors, openInEditor, useEditors } from "../store/editors";
 import { openSettings } from "./shortcuts";
 import type { MenuItem } from "./ui";
+import { m } from "../i18n/locales/chrome";
 
 export const editorIcon = (size = 14) => <SquareCode size={size} />;
 
@@ -12,7 +13,7 @@ export function editorPickItems(root: string, target: OpenTarget = {}): MenuItem
   const cur = chosenEditor(root)?.editor.id ?? null;
   return allEditorOptions().map((o) => ({
     label: o.name,
-    hint: o.custom ? "自定义" : undefined,
+    hint: o.custom ? m.t("editorCustom") : undefined,
     icon: o.id === cur ? <Check size={16} /> : undefined,
     onClick: () => void openInEditor(root, { ...target, editorId: o.id }),
   }));
@@ -26,19 +27,19 @@ export function editorMenuItems(root: string): MenuItem[] {
   if (picks.length) items.push(...picks);
   else
     items.push({
-      label: detecting || installed === null ? "正在检测编辑器…" : error ? `检测失败：${error}` : "没有检测到编辑器 / IDE",
+      label: detecting || installed === null ? m.t("editorDetecting") : error ? m.t("editorDetectFailed", { error }) : m.t("editorNone"),
       disabled: true,
     });
   items.push(
     "sep",
     {
-      label: "刷新列表",
+      label: m.t("editorRefresh"),
       icon: <RefreshCw size={16} />,
       onClick: () => void detectEditors(true),
     },
     picks.length
-      ? { label: "设置…", icon: <Settings2 size={16} />, onClick: () => openSettings("editors") }
-      : { label: "设置自定义编辑器…", icon: <Settings2 size={16} />, onClick: () => openSettings("editors") },
+      ? { label: m.t("editorSettings"), icon: <Settings2 size={16} />, onClick: () => openSettings("editors") }
+      : { label: m.t("editorSetupCustom"), icon: <Settings2 size={16} />, onClick: () => openSettings("editors") },
   );
   return items;
 }
@@ -52,7 +53,7 @@ export function openInEditorItems(root: string, target: OpenTarget = {}, opts: {
   const cur = chosenEditor(root)?.editor ?? null;
   const items: MenuItem[] = [
     {
-      label: cur && !generic ? `在 ${cur.name} 中打开` : "在 IDE 中打开",
+      label: cur && !generic ? m.t("editorOpenIn", { editor: cur.name }) : m.t("editorOpenInIde"),
       hint: generic ? cur?.name : undefined,
       icon: editorIcon(),
       disabled: disabled || !cur,
@@ -60,6 +61,6 @@ export function openInEditorItems(root: string, target: OpenTarget = {}, opts: {
     },
   ];
   const picks = editorPickItems(root, target);
-  if (picks.length > 1) items.push({ label: "用其他编辑器打开", disabled, submenu: picks });
+  if (picks.length > 1) items.push({ label: m.t("editorOpenWith"), disabled, submenu: picks });
   return items;
 }

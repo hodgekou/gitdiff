@@ -2,6 +2,7 @@
 import { create } from "zustand";
 import { git, errMsg, type SystemInfo } from "../api/git";
 import { checkGitVersion, type GitCheck } from "../lib/version";
+import { m } from "../i18n/locales/ops";
 
 interface SystemStore {
   info: SystemInfo | null;
@@ -31,7 +32,7 @@ export function loadSystemInfo(): Promise<SystemInfo | null> {
 
 /** How to install git on this OS. */
 export function gitInstallHint(os: SystemInfo["os"] | undefined): string {
-  if (os === "windows") return "请从 https://git-scm.com/download/win 安装 Git for Windows，然后重启 GitDiff。";
-  if (os === "macos") return "请在终端运行 xcode-select --install（或 brew install git）安装 git，然后重启 GitDiff。";
-  return "请用系统的包管理器安装 git，然后重启 GitDiff。";
+  if (os === "windows") return m.t("gitHintWindows");
+  if (os === "macos") return m.t("gitHintMac");
+  return m.t("gitHintOther");
 }

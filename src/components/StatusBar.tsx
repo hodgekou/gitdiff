@@ -5,10 +5,12 @@ import { useRepos } from "../store/repo";
 import { useSettings, type Theme } from "../store/settings";
 import { shortSha } from "../lib/format";
 import { formatKeys, openShortcutHelp, setZoom } from "./shortcuts";
+import { useT } from "../i18n";
+import { m } from "../i18n/locales/chrome";
 import "../styles/toolbar.css";
 
 const NEXT_THEME: Record<Theme, Theme> = { system: "light", light: "dark", dark: "system" };
-const THEME_LABEL: Record<Theme, string> = { system: "跟随系统", light: "浅色", dark: "深色" };
+const THEME_LABEL = { system: "themeSystem", light: "themeLight", dark: "themeDark" } as const satisfies Record<Theme, string>;
 
 export default function StatusBar() {
   // only what the bar shows (a whole-repo subscription re-rendered it on every selection / status change)
@@ -23,7 +25,8 @@ export default function StatusBar() {
   const zoom = useSettings((s) => s.zoom);
   const theme = useSettings((s) => s.theme);
   const set = useSettings((s) => s.set);
-  const branch = repo?.hasHead ? (repo.detached || !repo.branch ? (repo.sha ? `${shortSha(repo.sha)} (detached)` : "") : repo.branch) : "";
+  const t = useT(m);
+  const branch = repo?.hasHead ? (repo.detached || !repo.branch ? (repo.sha ? t("statusDetached", { sha: shortSha(repo.sha) }) : "") : repo.branch) : "";
   const ThemeIcon = theme === "light" ? Sun : theme === "dark" ? Moon : Monitor;
 
   return (
@@ -44,17 +47,17 @@ export default function StatusBar() {
       <span className="spacer" />
       <button
         className="stb-btn"
-        title={`点击重置为 100%（${formatKeys(["mod", "="])} / ${formatKeys(["mod", "-"])} 调整）`}
+        title={t("statusZoomReset", { zoomIn: formatKeys(["mod", "="]), zoomOut: formatKeys(["mod", "-"]) })}
         onClick={() => setZoom(1)}
       >
         <ZoomIn size={15} />
         {Math.round(zoom * 100)}%
       </button>
-      <button className="stb-btn" title={`主题：${THEME_LABEL[theme]}（点击切换）`} onClick={() => set({ theme: NEXT_THEME[theme] })}>
+      <button className="stb-btn" title={t("statusTheme", { theme: t(THEME_LABEL[theme]) })} onClick={() => set({ theme: NEXT_THEME[theme] })}>
         <ThemeIcon size={15} />
-        {THEME_LABEL[theme]}
+        {t(THEME_LABEL[theme])}
       </button>
-      <button className="stb-btn" title={`键盘快捷键 (${formatKeys(["mod", "/"])})`} onClick={openShortcutHelp}>
+      <button className="stb-btn" title={t("statusShortcuts", { keys: formatKeys(["mod", "/"]) })} onClick={openShortcutHelp}>
         <Keyboard size={16} />
       </button>
     </div>

@@ -5,6 +5,7 @@ import { copy, run } from "../../store/ops";
 import { toast, type MenuItem } from "../ui";
 import { isMac } from "../shortcuts";
 import { openInEditorItems } from "../editorMenu";
+import { m } from "../../i18n/locales/panel";
 
 /** Escape gitignore glob metacharacters so a literal path matches only itself. */
 export function escapeIgnore(p: string): string {
@@ -23,41 +24,41 @@ function extOf(path: string): string | null {
 }
 
 async function ignore(root: string, pattern: string) {
-  await run(root, "忽略", () => git.ignorePath(root, pattern), { success: `已添加到 .gitignore：${pattern}` });
+  await run(root, m.t("ignore"), () => git.ignorePath(root, pattern), { success: m.t("ignoreAdded", { pattern }) });
 }
 
 /** "忽略" submenu for an (untracked or modified) working-tree file. */
 export function ignoreMenu(root: string, path: string): MenuItem {
   const ext = extOf(path);
   const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : null;
-  const items: MenuItem[] = [{ label: `忽略此文件`, hint: path, onClick: () => ignore(root, "/" + escapeIgnore(path)) }];
-  if (ext) items.push({ label: `忽略所有 *.${ext} 文件`, onClick: () => ignore(root, `*.${ext}`) });
-  if (dir) items.push({ label: `忽略目录 ${dir}/`, onClick: () => ignore(root, "/" + escapeIgnore(dir) + "/") });
-  return { label: "忽略", icon: <EyeOff size={16} />, submenu: items };
+  const items: MenuItem[] = [{ label: m.t("ignoreThisFile"), hint: path, onClick: () => ignore(root, "/" + escapeIgnore(path)) }];
+  if (ext) items.push({ label: m.t("ignoreAllExt", { ext }), onClick: () => ignore(root, `*.${ext}`) });
+  if (dir) items.push({ label: m.t("ignoreDir", { dir }), onClick: () => ignore(root, "/" + escapeIgnore(dir) + "/") });
+  return { label: m.t("ignore"), icon: <EyeOff size={16} />, submenu: items };
 }
 
-const revealLabel = isMac ? "在 Finder 中显示" : "在资源管理器中显示";
+const revealLabel = () => m.t(isMac ? "revealInFinder" : "revealInExplorer");
 
 /** Open / reveal / copy-path items for a file in the working tree. */
 export function fileItems(root: string, path: string, opts: { existsOnDisk?: boolean } = {}): MenuItem[] {
   const exists = opts.existsOnDisk ?? true;
   return [
     {
-      label: "用默认程序打开",
+      label: m.t("openWithDefault"),
       icon: <ExternalLink size={16} />,
       disabled: !exists,
       onClick: () => git.openFile(root, path).catch((e) => toast.error(errMsg(e))),
     },
     ...openInEditorItems(root, { path }, { disabled: !exists }),
     {
-      label: revealLabel,
+      label: revealLabel(),
       icon: <FolderOpen size={16} />,
       disabled: !exists,
       onClick: () => git.revealFile(root, path).catch((e) => toast.error(errMsg(e))),
     },
     "sep",
-    { label: "复制路径", icon: <Copy size={16} />, onClick: () => copy(path, "路径") },
-    { label: "复制完整路径", onClick: () => copy(joinPath(root, path), "完整路径") },
+    { label: m.t("copyPath"), icon: <Copy size={16} />, onClick: () => copy(path, m.t("copiedPath")) },
+    { label: m.t("copyFullPath"), onClick: () => copy(joinPath(root, path), m.t("copiedFullPath")) },
   ];
 }
 

@@ -11,6 +11,8 @@ import { useSettings } from "../store/settings";
 import { loadSystemInfo } from "../store/system";
 import { isImeKey } from "../lib/keys";
 import { isMac } from "./shortcuts";
+import { useT } from "../i18n";
+import { m } from "../i18n/locales/chrome";
 
 const FONT = '"SF Mono", "JetBrains Mono", Menlo, Consolas, "Cascadia Mono", "Microsoft YaHei Mono", monospace';
 
@@ -91,6 +93,7 @@ const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
 
 export default function TerminalPanel({ root, visible }: { root: string; visible: boolean }) {
   const toggleTerminal = useRepos((s) => s.toggleTerminal);
+  const t = useT(m);
   const dark = useIsDark();
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -141,7 +144,7 @@ export default function TerminalPanel({ root, visible }: { root: string; visible
     termRef.current = term;
     fitRef.current = fa;
 
-    term.writeln(`\x1b[1;36mGitDiff Terminal\x1b[0m \x1b[2m—\x1b[0m 当前仓库：\x1b[33m${clean(root)}\x1b[0m`);
+    term.writeln(`\x1b[1;36mGitDiff ${m.t("termTitle")}\x1b[0m \x1b[2m—\x1b[0m ${m.t("termBanner")}\x1b[33m${clean(root)}\x1b[0m`);
 
     let disposed = false;
     let exited = false;
@@ -173,8 +176,8 @@ export default function TerminalPanel({ root, visible }: { root: string; visible
       const id = idRef.current;
       idRef.current = null;
       if (id !== null) pty.kill(id).catch(() => {});
-      const code = ev.code === null || ev.code === undefined ? "" : `，退出码 ${ev.code}`;
-      term.write(`\r\n\x1b[2m[进程已退出${code}] 按回车键重新启动 shell\x1b[0m\r\n`);
+      const code = ev.code === null || ev.code === undefined ? "" : m.t("termExitCode", { code: ev.code });
+      term.write(`\r\n\x1b[2m${m.t("termExited", { code })}\x1b[0m\r\n`);
     };
 
     const start = async () => {
@@ -205,8 +208,8 @@ export default function TerminalPanel({ root, visible }: { root: string; visible
         .catch((e) => {
           if (disposed) return;
           exited = true;
-          term.writeln(`\x1b[31m无法启动终端：${clean(errMsg(e))}\x1b[0m`);
-          term.writeln("\x1b[2m可以在设置中修改终端 shell，按回车键重试\x1b[0m");
+          term.writeln(`\x1b[31m${m.t("termStartFailed", { error: clean(errMsg(e)) })}\x1b[0m`);
+          term.writeln(`\x1b[2m${m.t("termStartFailedHint")}\x1b[0m`);
         });
     };
 
@@ -314,11 +317,11 @@ export default function TerminalPanel({ root, visible }: { root: string; visible
     <div className="term-panel">
       <div className="term-head">
         <span className="term-head-icon">›_</span>
-        <span className="term-head-title">Terminal</span>
+        <span className="term-head-title">{t("termTitle")}</span>
         <span className="term-head-path" title={root}>
           {root}
         </span>
-        <button className="icon-btn" title="关闭终端 (Ctrl+`)" onClick={() => toggleTerminal(root, false)}>
+        <button className="icon-btn" title={t("termClose")} onClick={() => toggleTerminal(root, false)}>
           <X size={16} />
         </button>
       </div>

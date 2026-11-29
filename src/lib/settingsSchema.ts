@@ -3,6 +3,7 @@
 // every field is type- and range-checked and falls back to its default, so a bad value can never
 // crash a consumer (e.g. `hiddenRefs: null` used to break every log refresh).
 import type { CustomEditor } from "../api/editors";
+import { m } from "../i18n/locales/lib.ts";
 
 export type Theme = "system" | "light" | "dark";
 /** UI language: follow the OS, or a fixed locale. */
@@ -93,16 +94,16 @@ export function isAbsolutePath(p: string): boolean {
   return p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p) || /^\\\\[^\\]/.test(p);
 }
 
-/** Why a custom editor can't be saved / used (Chinese, shown in Settings), or null when it is fine. */
+/** Why a custom editor can't be saved / used (current locale, shown in Settings), or null when it is fine. */
 export function customEditorProblem(e: { name: string; command: string; args: string[] }): string | null {
-  if (!e.name.trim()) return "请填写名称";
-  if (e.name.trim().length > MAX_NAME) return `名称不能超过 ${MAX_NAME} 个字符`;
+  if (!e.name.trim()) return m.t("editorNoName");
+  if (e.name.trim().length > MAX_NAME) return m.t("editorNameTooLong", { max: MAX_NAME });
   const cmd = e.command.trim();
-  if (!cmd) return "请填写命令路径";
-  if (cmd.length > MAX_COMMAND || cmd.includes("\u0000")) return "命令路径无效";
-  if (!isAbsolutePath(cmd)) return "命令必须是绝对路径";
-  if (e.args.length > MAX_ARGS) return `参数不能超过 ${MAX_ARGS} 个`;
-  if (e.args.some((a) => a.length > MAX_ARG_LEN || a.includes("\u0000"))) return "参数无效";
+  if (!cmd) return m.t("editorNoCommand");
+  if (cmd.length > MAX_COMMAND || cmd.includes("\u0000")) return m.t("editorBadCommand");
+  if (!isAbsolutePath(cmd)) return m.t("editorNotAbsolute");
+  if (e.args.length > MAX_ARGS) return m.t("editorTooManyArgs", { max: MAX_ARGS });
+  if (e.args.some((a) => a.length > MAX_ARG_LEN || a.includes("\u0000"))) return m.t("editorBadArgs");
   return null;
 }
 

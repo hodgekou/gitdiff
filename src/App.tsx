@@ -23,6 +23,7 @@ import BindDialogHost from "./components/BindDialog";
 import { loadAccounts } from "./store/accounts";
 import { routeUndo, useShortcuts } from "./components/shortcuts";
 import { resolveLocale, setLocale } from "./i18n";
+import { m } from "./i18n/locales/chrome";
 
 /** Apply the language setting; "system" follows the OS language and its changes. */
 function useLanguage() {
@@ -88,7 +89,8 @@ async function boot() {
     const r = results[i];
     return "error" in r && r.error === "resolve";
   });
-  if (failed.length) toast.info(`${failed.length} 个上次打开的仓库暂时无法打开（会在下次启动时重试）：\n${failed.join("\n")}`);
+  if (failed.length)
+    toast.info(m.t(failed.length === 1 ? "appRestoreFailedOne" : "appRestoreFailedMany", { n: failed.length, paths: failed.join("\n") }));
   if (cli) await useRepos.getState().openRepo(cli);
   else {
     const st = useRepos.getState();
@@ -104,10 +106,10 @@ async function checkGit() {
   const info = await loadSystemInfo();
   if (!info) return; // system_info unavailable: claim nothing
   if (!info.gitVersion) {
-    toast.error(`找不到 git，GitDiff 无法工作。\n${gitInstallHint(info.os)}`, { sticky: true });
+    toast.error(`${m.t("gitMissing")}\n${gitInstallHint(info.os)}`, { sticky: true });
   } else {
     if (useSystem.getState().git?.kind === "old") {
-      toast.info(`git ${info.gitVersion} 版本过旧，部分功能可能失败（建议 ${MIN_GIT.join(".")} 或更新）。\n${gitInstallHint(info.os)}`, { sticky: true });
+      toast.info(`${m.t("gitTooOldToast", { version: info.gitVersion, min: MIN_GIT.join(".") })}\n${gitInstallHint(info.os)}`, { sticky: true });
     }
   }
 }
