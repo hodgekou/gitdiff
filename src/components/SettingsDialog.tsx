@@ -64,7 +64,7 @@ export function Modal({ title, onClose, children, width = 520 }: { title: string
         <div className="gd-modal-head">
           <div className="dialog-title">{title}</div>
           <button className="icon-btn" onClick={onClose} title="关闭">
-            <X size={16} />
+            <X size={18} />
           </button>
         </div>
         {children}
@@ -110,9 +110,9 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
 }
 
 const THEMES: { value: Theme; label: string; icon: ReactNode }[] = [
-  { value: "system", label: "跟随系统", icon: <Monitor size={13} /> },
-  { value: "light", label: "浅色", icon: <Sun size={13} /> },
-  { value: "dark", label: "深色", icon: <Moon size={13} /> },
+  { value: "system", label: "跟随系统", icon: <Monitor size={15} /> },
+  { value: "light", label: "浅色", icon: <Sun size={15} /> },
+  { value: "dark", label: "深色", icon: <Moon size={15} /> },
 ];
 const PULL_MODES: { value: PullMode; label: string }[] = [
   { value: "ff-only", label: "Fast-forward only（不能快进时不合并）" },
@@ -180,7 +180,7 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
         </Row>
         <Row label="命令行工具" hint="安装后可在任意仓库目录运行 gd . 打开">
           <button className="btn btn-sm" onClick={() => void installCli()}>
-            <Terminal size={13} />
+            <Terminal size={15} />
             安装 gd 命令行
           </button>
         </Row>
@@ -193,7 +193,7 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
                 <div key={r} className="gd-trusted-item" title={r}>
                   <span className="ellipsis">{r}</span>
                   <button className="icon-btn" title="取消信任（下次打开时会再次询问）" aria-label={`取消信任 ${r}`} onClick={() => s.trustRepo(r, false)}>
-                    <X size={13} />
+                    <X size={15} />
                   </button>
                 </div>
               ))}
@@ -292,7 +292,7 @@ function EditorSettings() {
             {error ? `检测失败：${error}` : detected.length ? detected.map((e) => e.name).join("、") : installed === null ? "…" : "没有检测到，可添加自定义编辑器"}
           </span>
           <button className="btn btn-sm" disabled={detecting} onClick={() => void detectEditors(true)}>
-            <RefreshCw size={13} className={detecting ? "spin" : undefined} />
+            <RefreshCw size={15} className={detecting ? "spin" : undefined} />
             重新检测
           </button>
         </div>
@@ -308,7 +308,7 @@ function EditorSettings() {
                   {basename(root)} <span className="faint">→ {nameOf(id)}</span>
                 </span>
                 <button className="icon-btn" title="移除（恢复自动选择）" aria-label={`移除 ${root} 的编辑器设置`} onClick={() => setRepoEditor(root, null)}>
-                  <X size={13} />
+                  <X size={15} />
                 </button>
               </div>
             ))}
@@ -323,16 +323,16 @@ function EditorSettings() {
                 {c.name} <span className="faint">{c.command}</span>
               </span>
               <button className="icon-btn" title="编辑" aria-label={`编辑 ${c.name}`} onClick={() => setDraft(c)}>
-                <Pencil size={13} />
+                <Pencil size={15} />
               </button>
               <button className="icon-btn" title="删除" aria-label={`删除 ${c.name}`} onClick={() => void remove(c)}>
-                <Trash2 size={13} />
+                <Trash2 size={15} />
               </button>
             </div>
           ))}
           {!draft && (
             <button className="btn btn-sm gd-editor-add" onClick={() => setDraft({ id: newCustomId(), name: "", command: "", args: [...DEFAULT_EDITOR_ARGS] })}>
-              <Plus size={13} />
+              <Plus size={15} />
               添加自定义编辑器…
             </button>
           )}
@@ -422,7 +422,7 @@ function CustomEditorForm({
             onChange={(e) => setCommand(e.target.value)}
           />
           <button className="btn btn-sm" onClick={() => void pick()}>
-            <FolderOpen size={13} />
+            <FolderOpen size={15} />
             选择…
           </button>
         </div>
@@ -440,13 +440,13 @@ function CustomEditorForm({
                 onChange={(e) => setArgs(args.map((x, k) => (k === i ? e.target.value : x)))}
               />
               <button className="icon-btn" title="删除参数" aria-label={`删除参数 ${i + 1}`} onClick={() => setArgs(args.filter((_, k) => k !== i))}>
-                <X size={13} />
+                <X size={15} />
               </button>
             </div>
           ))}
           <div className="gd-editor-arg-actions">
             <button className="btn btn-sm" onClick={() => setArgs([...args, ""])}>
-              <Plus size={13} />
+              <Plus size={15} />
               添加参数
             </button>
             <button className="btn btn-sm" onClick={() => setArgs([...DEFAULT_EDITOR_ARGS])}>恢复默认</button>

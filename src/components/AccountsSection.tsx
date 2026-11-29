@@ -44,7 +44,7 @@ export default function AccountsSection() {
             {report ? (report.sshConfig ? `SSH 配置：${report.sshConfig}` : "未找到 SSH 配置文件") : ""}
           </span>
           <button className="btn btn-sm" disabled={loading} onClick={() => void loadAccounts(true)} aria-busy={loading}>
-            {loading ? <LoaderCircle size={13} className="spin" aria-hidden /> : <RefreshCw size={13} aria-hidden />}
+            {loading ? <LoaderCircle size={15} className="spin" aria-hidden /> : <RefreshCw size={15} aria-hidden />}
             重新检测
           </button>
         </div>

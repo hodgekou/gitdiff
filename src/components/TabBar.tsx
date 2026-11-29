@@ -29,7 +29,7 @@ export default function TabBar() {
   const reveal = (root: string) => git.revealFile(root, "").catch((e) => toast.error(errMsg(e)));
   const tabMenu = (e: React.MouseEvent, root: string) =>
     showMenu(e, [
-      { label: "关闭", hint: formatKeys(["mod", "W"]), icon: <X size={14} />, onClick: () => void closeTab(root) },
+      { label: "关闭", hint: formatKeys(["mod", "W"]), icon: <X size={16} />, onClick: () => void closeTab(root) },
       {
         label: "关闭其他标签页",
         disabled: tabs.length < 2,
@@ -41,8 +41,8 @@ export default function TabBar() {
       },
       "sep",
       ...openInEditorItems(root, {}, { generic: true }),
-      { label: isMac ? "在 Finder 中显示" : "在资源管理器中显示", icon: <FolderOpen size={14} />, onClick: () => reveal(root) },
-      { label: "复制路径", icon: <Copy size={14} />, onClick: () => copy(root, "路径") },
+      { label: isMac ? "在 Finder 中显示" : "在资源管理器中显示", icon: <FolderOpen size={16} />, onClick: () => reveal(root) },
+      { label: "复制路径", icon: <Copy size={16} />, onClick: () => copy(root, "路径") },
     ]);
 
   // The webview is natively zoomed (1 CSS px = `zoom` window points) but the macOS traffic lights are not:
@@ -107,7 +107,7 @@ export default function TabBar() {
                   void closeTab(root);
                 }}
               >
-                <X size={12} />
+                <X size={14} />
               </button>
             </div>
           );
@@ -117,12 +117,12 @@ export default function TabBar() {
           title={`新标签页 (${formatKeys(["mod", "T"])})`}
           onClick={() => setActive(null)}
         >
-          <Plus size={15} />
+          <Plus size={17} />
         </button>
         <div className="tabbar-fill" data-tauri-drag-region />
       </div>
       <button className="tabbar-btn" title={`设置 (${formatKeys(["mod", ","])})`} onClick={() => openSettings()}>
-        <Settings size={15} />
+        <Settings size={17} />
       </button>
     </div>
     <Overlays />
@@ -144,7 +144,7 @@ const TabLabel = memo(function TabLabel({ root }: { root: string }) {
   }, [root]);
   return (
     <>
-      {busy ? <LoaderCircle size={13} className="spin repo-tab-icon" /> : <GitBranch size={13} className="repo-tab-icon" />}
+      {busy ? <LoaderCircle size={15} className="spin repo-tab-icon" /> : <GitBranch size={15} className="repo-tab-icon" />}
       <span className="repo-tab-name ellipsis">{name || basename(root)}</span>
     </>
   );

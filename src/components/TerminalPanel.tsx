@@ -26,15 +26,15 @@ export function killOrphanTerminals(): Promise<void> {
 
 const LIGHT: ITheme = {
   background: "#ffffff",
-  foreground: "#23262f",
-  cursor: "#2f6fe4",
+  foreground: "#17181c",
+  cursor: "#4f46e5",
   cursorAccent: "#ffffff",
-  selectionBackground: "#cfdcfa",
-  black: "#23262f",
+  selectionBackground: "#dcdafb",
+  black: "#17181c",
   red: "#c22f2f",
   green: "#1f8a46",
   yellow: "#9a6a00",
-  blue: "#2f6fe4",
+  blue: "#2563eb",
   magenta: "#a03fb5",
   cyan: "#0f7f8f",
   white: "#9aa0ac",
@@ -49,16 +49,16 @@ const LIGHT: ITheme = {
 };
 
 const DARK: ITheme = {
-  background: "#1d2029",
-  foreground: "#dfe2ea",
-  cursor: "#5b8ef0",
-  cursorAccent: "#1d2029",
-  selectionBackground: "#34456e",
-  black: "#2a2f3d",
+  background: "#0e1014",
+  foreground: "#e7e8ec",
+  cursor: "#818cf8",
+  cursorAccent: "#0e1014",
+  selectionBackground: "#2e3263",
+  black: "#1a1d24",
   red: "#ef6464",
   green: "#4cc07a",
   yellow: "#e5c07b",
-  blue: "#5b8ef0",
+  blue: "#60a5fa",
   magenta: "#c678dd",
   cyan: "#56b6c2",
   white: "#dfe2ea",
@@ -126,7 +126,7 @@ export default function TerminalPanel({ root, visible }: { root: string; visible
     if (!host) return;
     const term = new Terminal({
       fontFamily: FONT,
-      fontSize: 13,
+      fontSize: 14,
       lineHeight: 1.15,
       cursorBlink: true,
       scrollback: 5000,
@@ -319,7 +319,7 @@ export default function TerminalPanel({ root, visible }: { root: string; visible
           {root}
         </span>
         <button className="icon-btn" title="关闭终端 (Ctrl+`)" onClick={() => toggleTerminal(root, false)}>
-          <X size={14} />
+          <X size={16} />
         </button>
       </div>
       <div className="term-body" style={{ background: (dark ? DARK : LIGHT).background }}>

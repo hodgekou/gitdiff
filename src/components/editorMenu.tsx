@@ -13,7 +13,7 @@ export function editorPickItems(root: string, target: OpenTarget = {}): MenuItem
   return allEditorOptions().map((o) => ({
     label: o.name,
     hint: o.custom ? "自定义" : undefined,
-    icon: o.id === cur ? <Check size={14} /> : undefined,
+    icon: o.id === cur ? <Check size={16} /> : undefined,
     onClick: () => void openInEditor(root, { ...target, editorId: o.id }),
   }));
 }
@@ -33,12 +33,12 @@ export function editorMenuItems(root: string): MenuItem[] {
     "sep",
     {
       label: "刷新列表",
-      icon: <RefreshCw size={14} />,
+      icon: <RefreshCw size={16} />,
       onClick: () => void detectEditors(true),
     },
     picks.length
-      ? { label: "设置…", icon: <Settings2 size={14} />, onClick: () => openSettings("editors") }
-      : { label: "设置自定义编辑器…", icon: <Settings2 size={14} />, onClick: () => openSettings("editors") },
+      ? { label: "设置…", icon: <Settings2 size={16} />, onClick: () => openSettings("editors") }
+      : { label: "设置自定义编辑器…", icon: <Settings2 size={16} />, onClick: () => openSettings("editors") },
   );
   return items;
 }

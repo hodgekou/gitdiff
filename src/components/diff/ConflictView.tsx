@@ -148,7 +148,7 @@ export default function ConflictView({
   else if (!cur)
     body = (
       <div className="empty">
-        <LoaderCircle size={16} className="spin" />
+        <LoaderCircle size={18} className="spin" />
         &nbsp;加载中…
       </div>
     );

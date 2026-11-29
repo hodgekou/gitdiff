@@ -205,7 +205,7 @@ function IdentityWarning({ root }: { root: string }) {
   if (!w) return null;
   return (
     <div className="cb-warn" role="alert" title={w.problems || undefined}>
-      <ShieldAlert size={14} aria-hidden />
+      <ShieldAlert size={16} aria-hidden />
       <span className="cb-warn-text">
         提交身份与绑定账号 <b>@{w.login}</b> 不一致，提交会被阻止
         <span className="cb-warn-detail">

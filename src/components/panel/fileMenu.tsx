@@ -33,7 +33,7 @@ export function ignoreMenu(root: string, path: string): MenuItem {
   const items: MenuItem[] = [{ label: `忽略此文件`, hint: path, onClick: () => ignore(root, "/" + escapeIgnore(path)) }];
   if (ext) items.push({ label: `忽略所有 *.${ext} 文件`, onClick: () => ignore(root, `*.${ext}`) });
   if (dir) items.push({ label: `忽略目录 ${dir}/`, onClick: () => ignore(root, "/" + escapeIgnore(dir) + "/") });
-  return { label: "忽略", icon: <EyeOff size={14} />, submenu: items };
+  return { label: "忽略", icon: <EyeOff size={16} />, submenu: items };
 }
 
 const revealLabel = isMac ? "在 Finder 中显示" : "在资源管理器中显示";
@@ -44,19 +44,19 @@ export function fileItems(root: string, path: string, opts: { existsOnDisk?: boo
   return [
     {
       label: "用默认程序打开",
-      icon: <ExternalLink size={14} />,
+      icon: <ExternalLink size={16} />,
       disabled: !exists,
       onClick: () => git.openFile(root, path).catch((e) => toast.error(errMsg(e))),
     },
     ...openInEditorItems(root, { path }, { disabled: !exists }),
     {
       label: revealLabel,
-      icon: <FolderOpen size={14} />,
+      icon: <FolderOpen size={16} />,
       disabled: !exists,
       onClick: () => git.revealFile(root, path).catch((e) => toast.error(errMsg(e))),
     },
     "sep",
-    { label: "复制路径", icon: <Copy size={14} />, onClick: () => copy(path, "路径") },
+    { label: "复制路径", icon: <Copy size={16} />, onClick: () => copy(path, "路径") },
     { label: "复制完整路径", onClick: () => copy(joinPath(root, path), "完整路径") },
   ];
 }

@@ -48,7 +48,7 @@ function GitBanner() {
   if (!check || check.kind === "ok") return null;
   return (
     <div className={`welcome-banner ${check.kind === "missing" ? "error" : "warn"}`} role="alert">
-      <AlertTriangle size={16} aria-hidden />
+      <AlertTriangle size={18} aria-hidden />
       <div>
         <div>{check.kind === "missing" ? "找不到 git，GitDiff 无法工作。" : `git ${check.version} 版本过旧（建议 ${MIN_GIT.join(".")} 或更新），部分功能可能失败。`}</div>
         <div className="small">{gitInstallHint(os)}</div>
@@ -67,16 +67,16 @@ function MissingTabs() {
       <div className="welcome-recent">
         {missing.map((p) => (
           <div key={p} className="welcome-recent-item unavailable" title={p}>
-            <AlertTriangle size={16} aria-hidden />
+            <AlertTriangle size={18} aria-hidden />
             <div className="welcome-recent-text">
               <div className="ellipsis">{basename(p)}</div>
               <div className="faint small ellipsis">{p}</div>
             </div>
             <button className="icon-btn" title="重试打开" aria-label="重试打开" onClick={() => void useRepos.getState().openRepo(p)}>
-              <RotateCw size={14} />
+              <RotateCw size={16} />
             </button>
             <button className="icon-btn" title="不再尝试打开" aria-label="不再尝试打开" onClick={() => useRepos.getState().forgetMissing(p)}>
-              <X size={14} />
+              <X size={16} />
             </button>
           </div>
         ))}
@@ -138,7 +138,7 @@ export default function Welcome() {
           <div className="welcome-recent">
             {recent.map((r) => (
               <div key={r} className="welcome-recent-item" title={r} onClick={() => void useRepos.getState().openRepo(r)}>
-                <FolderGit2 size={16} />
+                <FolderGit2 size={18} />
                 <div className="welcome-recent-text">
                   <div className="ellipsis">{basename(r)}</div>
                   <div className="faint small ellipsis">{r}</div>
@@ -151,7 +151,7 @@ export default function Welcome() {
                     setSettings({ recent: recent.filter((x) => x !== r) });
                   }}
                 >
-                  <X size={14} />
+                  <X size={16} />
                 </button>
               </div>
             ))}
@@ -160,7 +160,7 @@ export default function Welcome() {
         <div className="welcome-hint faint small">
           命令行：在任意仓库目录运行 <code>gd .</code> 打开
           <button className="btn btn-sm welcome-cli" onClick={() => void installCli()} title="安装 gd 命令行启动器">
-            <Terminal size={13} />
+            <Terminal size={15} />
             安装 gd 命令行
           </button>
         </div>
@@ -264,7 +264,7 @@ function CloneDialog({ onClose }: { onClose: () => void }) {
           <div className="gd-path-row">
             <input value={parent} readOnly placeholder="选择父文件夹…" onClick={() => !busy && void browse()} />
             <button className="btn" disabled={busy} onClick={() => void browse()}>
-              <FolderOpen size={14} />
+              <FolderOpen size={16} />
               选择…
             </button>
           </div>
@@ -286,7 +286,7 @@ function CloneDialog({ onClose }: { onClose: () => void }) {
         <div className="dialog-buttons">
           <button className="btn" disabled={busy} onClick={close}>取消</button>
           <button className="btn btn-primary" disabled={busy} onClick={() => void submit()}>
-            {busy && <LoaderCircle size={14} className="spin" />}
+            {busy && <LoaderCircle size={16} className="spin" />}
             {busy ? "正在克隆…" : "克隆"}
           </button>
         </div>

@@ -36,7 +36,7 @@ function SectionHead({
 }) {
   return (
     <div className="wip-section-head" onClick={onToggle}>
-      {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+      {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
       <span className={`wip-section-title ${className ?? ""}`}>
         {title} <span className="faint">({count})</span>
       </span>
@@ -112,8 +112,8 @@ export default function WipPanel({ root }: { root: string }) {
 
   const unstagedMenu = (e: MouseEvent, f: FileChange, targets: FileChange[]) => {
     const items: MenuItem[] = [
-      { label: many(targets, "暂存", "暂存"), icon: <Plus size={14} />, onClick: () => stage(targets) },
-      { label: many(targets, "丢弃改动", "丢弃改动"), icon: <Undo2 size={14} />, danger: true, onClick: () => discard(targets) },
+      { label: many(targets, "暂存", "暂存"), icon: <Plus size={16} />, onClick: () => stage(targets) },
+      { label: many(targets, "丢弃改动", "丢弃改动"), icon: <Undo2 size={16} />, danger: true, onClick: () => discard(targets) },
       "sep",
       { label: "查看差异", onClick: () => open("unstaged")(f) },
     ];
@@ -124,7 +124,7 @@ export default function WipPanel({ root }: { root: string }) {
 
   const stagedMenu = (e: MouseEvent, f: FileChange, targets: FileChange[]) => {
     const items: MenuItem[] = [
-      { label: many(targets, "取消暂存", "取消暂存"), icon: <Minus size={14} />, onClick: () => unstage(targets) },
+      { label: many(targets, "取消暂存", "取消暂存"), icon: <Minus size={16} />, onClick: () => unstage(targets) },
       "sep",
       { label: "查看差异", onClick: () => open("staged")(f) },
       "sep",
@@ -137,7 +137,7 @@ export default function WipPanel({ root }: { root: string }) {
     const items: MenuItem[] = [
       { label: "使用我们的版本 (ours)", onClick: () => ops.resolveWith(root, f.path, "ours") },
       { label: "使用他们的版本 (theirs)", onClick: () => ops.resolveWith(root, f.path, "theirs") },
-      { label: "标记已解决（暂存）", icon: <Check size={14} />, onClick: () => ops.stageFiles(root, [f.path]) },
+      { label: "标记已解决（暂存）", icon: <Check size={16} />, onClick: () => ops.stageFiles(root, [f.path]) },
       "sep",
       { label: "查看差异", onClick: () => openDiff(root, { source: "unstaged", path: f.path, status: "U" }) },
       "sep",
@@ -162,7 +162,7 @@ export default function WipPanel({ root }: { root: string }) {
           disabled={total === 0 || !!busy || unborn}
           onClick={() => ops.discardAll(root)}
         >
-          <Trash2 size={16} />
+          <Trash2 size={18} />
         </button>
         <div className="rp-header-title">
           {total} file change{total === 1 ? "" : "s"} on{" "}
@@ -181,7 +181,7 @@ export default function WipPanel({ root }: { root: string }) {
 
       {op && (
         <div className="rp-notice">
-          <AlertTriangle size={14} style={{ color: "var(--warn)" }} />
+          <AlertTriangle size={16} style={{ color: "var(--warn)" }} />
           <span className="rp-notice-text">
             正在进行 {opLabel(op)}
             {op === "bisect" ? "" : conflicts.length > 0 ? `，还有 ${conflicts.length} 个冲突文件` : "，冲突已全部解决"}

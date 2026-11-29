@@ -33,7 +33,7 @@ export default function StatusBar() {
           <span className="stb-path ellipsis selectable" title={repo.root}>{repo.root}</span>
           {branch && (
             <span className="stb-branch">
-              <GitBranch size={12} />
+              <GitBranch size={14} />
               <span className="ellipsis">{branch}</span>
             </span>
           )}
@@ -47,15 +47,15 @@ export default function StatusBar() {
         title={`点击重置为 100%（${formatKeys(["mod", "="])} / ${formatKeys(["mod", "-"])} 调整）`}
         onClick={() => setZoom(1)}
       >
-        <ZoomIn size={13} />
+        <ZoomIn size={15} />
         {Math.round(zoom * 100)}%
       </button>
       <button className="stb-btn" title={`主题：${THEME_LABEL[theme]}（点击切换）`} onClick={() => set({ theme: NEXT_THEME[theme] })}>
-        <ThemeIcon size={13} />
+        <ThemeIcon size={15} />
         {THEME_LABEL[theme]}
       </button>
       <button className="stb-btn" title={`键盘快捷键 (${formatKeys(["mod", "/"])})`} onClick={openShortcutHelp}>
-        <Keyboard size={14} />
+        <Keyboard size={16} />
       </button>
     </div>
   );

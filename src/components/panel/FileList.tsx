@@ -120,10 +120,10 @@ export function PathTreeToggle() {
   return (
     <div className="seg">
       <button className={mode === "path" ? "active" : ""} onClick={() => set({ fileListMode: "path" })} title="按完整路径列出">
-        <List size={14} /> Path
+        <List size={16} /> Path
       </button>
       <button className={mode === "tree" ? "active" : ""} onClick={() => set({ fileListMode: "tree" })} title="按目录树列出">
-        <ListTree size={14} /> Tree
+        <ListTree size={16} /> Tree
       </button>
     </div>
   );
@@ -255,8 +255,8 @@ export default function FileList<T extends FileRow>({ files, isActive, selected,
                 setCollapsed(next);
               }}
             >
-              <span className="fl-chevron">{open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
-              <Folder size={14} className="fl-folder-icon" />
+              <span className="fl-chevron">{open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}</span>
+              <Folder size={16} className="fl-folder-icon" />
               <span className="fl-label">
                 <span className="fl-name">{r.node.name}</span>
               </span>

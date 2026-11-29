@@ -255,7 +255,7 @@ export default function CommitDetail({ root, sha, isStash }: { root: string; sha
         {isStash && (
           <div className="cd-stash-actions" style={{ paddingTop: 0, paddingBottom: 10 }}>
             <button className="btn btn-sm" disabled={stashActionsDisabled} onClick={() => ops.stashApply(root, sha)} title="应用 stash，保留 stash 记录">
-              <Play size={13} /> Apply
+              <Play size={15} /> Apply
             </button>
             <button
               className="btn btn-sm"
@@ -265,7 +265,7 @@ export default function CommitDetail({ root, sha, isStash }: { root: string; sha
                 if (await ops.stashPop(root, sha)) select(root, { kind: "wip" });
               }}
             >
-              <Download size={13} /> Pop
+              <Download size={15} /> Pop
             </button>
             <button
               className="btn btn-sm btn-danger-soft"
@@ -274,11 +274,11 @@ export default function CommitDetail({ root, sha, isStash }: { root: string; sha
                 if (await ops.stashDrop(root, sha)) select(root, { kind: "wip" });
               }}
             >
-              <Trash2 size={13} /> 删除
+              <Trash2 size={15} /> 删除
             </button>
             <span className="spacer" />
             <button className="btn btn-sm" title="以 stash 的基准提交为起点新建分支" onClick={() => parent && ops.createBranch(root, parent)} disabled={!parent}>
-              <GitBranch size={13} /> 新建分支
+              <GitBranch size={15} /> 新建分支
             </button>
           </div>
         )}
@@ -320,14 +320,14 @@ export default function CommitDetail({ root, sha, isStash }: { root: string; sha
             )}
             <div>
               <span className="cd-parent" title="复制提交信息" onClick={() => ops.copy(detail.message, "提交信息")}>
-                <Copy size={11} /> 复制信息
+                <Copy size={12} /> 复制信息
               </span>
             </div>
           </div>
         </div>
 
         <div className="cd-summary">
-          <Pencil size={13} />
+          <Pencil size={15} />
           {counts.length === 0 ? (
             <span>没有文件改动</span>
           ) : (

@@ -249,14 +249,14 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
           </button>
         )}
         <button className="icon-btn" title="关闭 (Esc)" onClick={close}>
-          <X size={16} />
+          <X size={18} />
         </button>
       </div>
 
       <div className="dv-toolbar">
         {working && target.status !== "D" && conflict?.xy !== "DD" && (
           <button className="btn btn-sm dv-edit" onClick={editFile} title="用默认程序打开这个文件">
-            <Pencil size={13} />
+            <Pencil size={15} />
             Edit this file
           </button>
         )}
@@ -303,10 +303,10 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
         </div>
         <div className="seg">
           <button disabled={!canNav} onClick={() => navRef.current?.prev()} title={conflictView ? "上一处冲突" : "上一处改动"}>
-            <ArrowUp size={14} />
+            <ArrowUp size={16} />
           </button>
           <button disabled={!canNav} onClick={() => navRef.current?.next()} title={conflictView ? "下一处冲突" : "下一处改动"}>
-            <ArrowDown size={14} />
+            <ArrowDown size={16} />
           </button>
         </div>
         <div className="seg">
@@ -321,13 +321,13 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
                 if (!diffLike) setView("diff");
               }}
             >
-              <Icon size={14} />
+              <Icon size={16} />
             </button>
           ))}
         </div>
         <div className="seg">
           <button className={showWhitespace ? "active" : ""} onClick={() => set({ showWhitespace: !showWhitespace })} title="显示空白字符 (¶)">
-            <Pilcrow size={14} />
+            <Pilcrow size={16} />
           </button>
           <button
             className={ignoreWhitespace ? "active" : ""}
@@ -335,7 +335,7 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
             onClick={() => set({ ignoreWhitespace: !ignoreWhitespace })}
             title={ignoreWhitespace ? "忽略空白改动：开（此时不能按块 / 按行暂存）" : "忽略空白改动：关"}
           >
-            <Space size={14} />
+            <Space size={16} />
           </button>
         </div>
       </div>

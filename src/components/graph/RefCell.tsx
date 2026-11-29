@@ -52,11 +52,11 @@ function RefCellImpl({ root, groups, color }: { root: string; groups: RefGroup[]
           showMenu({ clientX: e.clientX, clientY: e.clientY }, dropMenu(root, source, g));
         }}
       >
-        {g.isHead && <Check size={12} className="cg-pill-head" />}
+        {g.isHead && <Check size={14} className="cg-pill-head" />}
         <span className="cg-pill-name">{g.label}</span>
-        {g.local && <Laptop size={12} className="cg-pill-icon" />}
-        {g.remotes.length > 0 && <Cloud size={12} className="cg-pill-icon" />}
-        {g.tag && <Tag size={12} className="cg-pill-icon" />}
+        {g.local && <Laptop size={14} className="cg-pill-icon" />}
+        {g.remotes.length > 0 && <Cloud size={14} className="cg-pill-icon" />}
+        {g.tag && <Tag size={14} className="cg-pill-icon" />}
       </div>
       {groups.length > 1 && (
         <span className="cg-pill-more" title={title} style={{ background: alpha(color, 0.18) }}>

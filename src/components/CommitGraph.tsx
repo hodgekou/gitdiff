@@ -236,7 +236,7 @@ function GraphView({ root }: { root: string }) {
         <Header cols={cols} scrollbarW={0} hiddenLanes={0} />
         {repo.loading ? (
           <div className="empty">
-            <Loader2 size={16} className="spin" />
+            <Loader2 size={18} className="spin" />
             &nbsp;正在加载提交…
           </div>
         ) : (
@@ -299,7 +299,7 @@ function GraphView({ root }: { root: string }) {
           {hasMore && (
             <div className="cg-more" style={{ top: items.length * rowH, height: rowH }}>
               <button className="btn btn-sm" disabled={loadingMore} onClick={(e) => { e.stopPropagation(); void loadMore(); }}>
-                {loadingMore && <Loader2 size={12} className="spin" />}
+                {loadingMore && <Loader2 size={14} className="spin" />}
                 加载更多提交
               </button>
               <span className="faint small">已显示 {commits.length} 个提交</span>
@@ -334,7 +334,7 @@ const Row = memo(function Row({ root, index, item, top, rowH, cols, color, group
       <>
         <span className="cg-wip-label">// WIP</span>
         <span className="cg-wip-count" title={`${wipCount} 个文件有改动`}>
-          <Pencil size={12} />
+          <Pencil size={14} />
           {wipCount}
         </span>
       </>
@@ -343,7 +343,7 @@ const Row = memo(function Row({ root, index, item, top, rowH, cols, color, group
     const s = item.stash;
     message = (
       <>
-        <Archive size={13} className="cg-stash-icon" />
+        <Archive size={15} className="cg-stash-icon" />
         <span className="ellipsis cg-stash-msg">{s.message}</span>
       </>
     );

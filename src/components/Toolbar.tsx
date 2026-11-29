@@ -70,7 +70,7 @@ export default function Toolbar() {
       <div className="toolbar">
         <div className="tb-left">
           <RepoPicker root={root} />
-          <ChevronRight size={16} className="tb-chevron" />
+          <ChevronRight size={18} className="tb-chevron" />
           <BranchPicker key={root} root={root} />
         </div>
         <div className="tb-center">
@@ -100,7 +100,7 @@ function BusyIndicator({ root }: { root: string }) {
   const text = busy ?? "加载中";
   return (
     <span className="tb-busy" title={text} role="status">
-      <LoaderCircle size={14} className="spin" aria-hidden />
+      <LoaderCircle size={16} className="spin" aria-hidden />
       <span className="ellipsis">{text}…</span>
       {busy && cancelable && (
         <button className="tb-cancel" title="终止正在运行的网络操作" onClick={() => void ops.cancelNetwork(root)}>
@@ -119,12 +119,12 @@ function RepoPicker({ root }: { root: string }) {
     const items: MenuItem[] = recent.map((r) => ({
       label: basename(r),
       hint: r.length > 42 ? "…" + r.slice(-40) : r,
-      icon: r === root ? <Check size={14} /> : undefined,
+      icon: r === root ? <Check size={16} /> : undefined,
       onClick: () => void useRepos.getState().openRepo(r),
     }));
     if (items.length) items.push("sep");
     items.push(
-      { label: "打开仓库…", hint: formatKeys(["mod", "O"]), icon: <FolderOpen size={14} />, onClick: () => void openRepoDialog() },
+      { label: "打开仓库…", hint: formatKeys(["mod", "O"]), icon: <FolderOpen size={16} />, onClick: () => void openRepoDialog() },
       {
         label: isMac ? "在 Finder 中显示" : "在资源管理器中显示",
         onClick: () => git.revealFile(root, "").catch((e) => toast.error(errMsg(e))),
@@ -137,7 +137,7 @@ function RepoPicker({ root }: { root: string }) {
       <span className="tb-label">repository</span>
       <span className="tb-value">
         <span className="ellipsis">{name || basename(root)}</span>
-        <ChevronDown size={13} />
+        <ChevronDown size={15} />
       </span>
     </button>
   );
@@ -184,7 +184,7 @@ function BranchPicker({ root }: { root: string }) {
         <span className="tb-value">
           <span className="ellipsis">{label}</span>
           {head?.detached && <span className="tb-detached">detached</span>}
-          <ChevronDown size={13} />
+          <ChevronDown size={15} />
         </span>
       </button>
       {open && (
@@ -224,7 +224,7 @@ function BranchPicker({ root }: { root: string }) {
                 onMouseEnter={() => setHi(i)}
                 onClick={() => choose(r)}
               >
-                {r.isHead ? <Check size={13} /> : <GitBranch size={13} />}
+                {r.isHead ? <Check size={15} /> : <GitBranch size={15} />}
                 <span className="ellipsis">{r.name}</span>
                 {(r.ahead > 0 || r.behind > 0) && (
                   <span className="tb-ab">
@@ -243,7 +243,7 @@ function BranchPicker({ root }: { root: string }) {
               void ops.createBranch(root);
             }}
           >
-            <GitBranchPlus size={13} />
+            <GitBranchPlus size={15} />
             <span>新建分支…</span>
           </div>
         </div>
@@ -254,21 +254,24 @@ function BranchPicker({ root }: { root: string }) {
 
 // ---------------------------------------------------------------- actions
 function TbButton({
-  icon, label, title, disabled, onClick, onContextMenu, active,
+  icon, label, title, disabled, onClick, onContextMenu, active, compact,
 }: {
   icon: ReactNode; label: string; title?: string; disabled?: boolean; active?: boolean;
+  /** icon only (the label stays as the accessible name) */
+  compact?: boolean;
   onClick: () => void; onContextMenu?: (e: React.MouseEvent) => void;
 }) {
   return (
     <button
-      className={`tb-btn${active ? " active" : ""}`}
+      className={`tb-btn${active ? " active" : ""}${compact ? " tb-btn-compact" : ""}`}
       title={title ?? label}
+      aria-label={label}
       disabled={disabled}
       onClick={onClick}
       onContextMenu={onContextMenu}
     >
-      <span className="tb-btn-label">{label}</span>
       {icon}
+      <span className="tb-btn-label">{label}</span>
     </button>
   );
 }
@@ -301,7 +304,7 @@ function Actions({ root }: { root: string }) {
 
   const pullMenu = (el: HTMLElement) =>
     menuBelow(el, [
-      { label: "Fetch All", icon: <CloudDownload size={14} />, onClick: () => void ops.fetchAll(root) },
+      { label: "Fetch All", icon: <CloudDownload size={16} />, onClick: () => void ops.fetchAll(root) },
       "sep",
       ...(Object.keys(PULL_LABELS) as PullMode[]).map((m) => ({
         label: PULL_LABELS[m],
@@ -313,7 +316,7 @@ function Actions({ root }: { root: string }) {
         label: "设为默认",
         submenu: (Object.keys(PULL_LABELS) as PullMode[]).map((m) => ({
           label: PULL_LABELS[m],
-          icon: m === pullMode ? <Check size={14} /> : undefined,
+          icon: m === pullMode ? <Check size={16} /> : undefined,
           onClick: () => setSettings({ pullMode: m }),
         })),
       },
@@ -334,6 +337,7 @@ function Actions({ root }: { root: string }) {
       <TbButton
         icon={<Undo2 size={18} />}
         label="Undo"
+        compact
         title={a.undoLabel ? `撤销：${a.undoLabel} (${formatKeys(["mod", "Z"])})` : "没有可撤销的操作"}
         disabled={!a.undoLabel || busy}
         onClick={() => void ops.undo(root)}
@@ -341,6 +345,7 @@ function Actions({ root }: { root: string }) {
       <TbButton
         icon={<Redo2 size={18} />}
         label="Redo"
+        compact
         title={a.redoLabel ? `重做：${a.redoLabel} (${formatKeys(isMac ? ["mod", "shift", "Z"] : ["mod", "Y"])})` : "没有可重做的操作"}
         disabled={!a.redoLabel || busy}
         onClick={() => void ops.redo(root)}
@@ -359,7 +364,7 @@ function Actions({ root }: { root: string }) {
           }}
         />
         <button className="tb-caret" title="Pull 选项" disabled={!hasRemote || busy} onClick={(e) => pullMenu(e.currentTarget)}>
-          <ChevronDown size={12} />
+          <ChevronDown size={14} />
         </button>
       </div>
       <div className="tb-split">
@@ -380,7 +385,7 @@ function Actions({ root }: { root: string }) {
             pushMenu({ clientX: r.left, clientY: r.bottom + 2 });
           }}
         >
-          <ChevronDown size={12} />
+          <ChevronDown size={14} />
         </button>
       </div>
       <TbButton
@@ -415,6 +420,7 @@ function Actions({ root }: { root: string }) {
       <TbButton
         icon={<SquareTerminal size={18} />}
         label="Terminal"
+        compact
         title={`终端 (${formatKeys(["ctrl", "`"])})`}
         active={a.terminalOpen}
         onClick={() => useRepos.getState().toggleTerminal(root)}
@@ -451,7 +457,7 @@ function EditorButton({ root }: { root: string }) {
         {editorIcon(18)}
       </button>
       <button className="tb-caret" title="选择编辑器 / IDE" aria-label="选择编辑器 / IDE" aria-haspopup="menu" onClick={(e) => menu(e.currentTarget)}>
-        <ChevronDown size={12} />
+        <ChevronDown size={14} />
       </button>
     </div>
   );
@@ -563,7 +569,7 @@ function SearchField({
   }
   return (
     <div className="tb-search">
-      <Search size={14} />
+      <Search size={16} />
       <input
         ref={input}
         value={search}
@@ -587,7 +593,7 @@ function SearchField({
       />
       {q && <span className={`tb-search-count${matches.length === 0 ? " none" : ""}`}>{cur >= 0 ? cur + 1 : 0}/{matches.length}</span>}
       <button className="tb-search-x" title="清空 (Esc)" onMouseDown={(e) => e.preventDefault()} onClick={clear}>
-        <X size={13} />
+        <X size={15} />
       </button>
     </div>
   );
@@ -604,7 +610,7 @@ function OpBanner({ root }: { root: string }) {
   if (!op) return null;
   return (
     <div className={`op-banner op-${op}`} role="status">
-      <AlertTriangle size={15} aria-hidden />
+      <AlertTriangle size={17} aria-hidden />
       <span>
         正在进行 <b>{opLabel(op)}</b>
         {op === "bisect" ? " — 在终端里用 git bisect good / bad 标记提交" : " — 解决冲突后继续"}
@@ -643,19 +649,19 @@ function AccountBadge({ root }: { root: string }) {
       ? report.accounts.map((a) => ({
           label: `@${a.login}`,
           hint: a.aliases[0],
-          icon: sameLogin(binding?.login, a.login) ? <Check size={14} /> : undefined,
+          icon: sameLogin(binding?.login, a.login) ? <Check size={16} /> : undefined,
           onClick: () => openBindDialog(root, a.login),
         }))
       : [{ label: loading || !report ? (error ? "检测失败" : "正在检测账号…") : "未检测到 GitHub 账号", disabled: true }];
     const items: MenuItem[] = [];
     if (binding) {
-      items.push({ label: `已绑定 @${binding.login}`, hint: binding.alias, icon: <UserCheck size={14} />, disabled: true });
-      if (!binding.ok) items.push({ label: "修正身份", icon: <Wrench size={14} />, disabled: busy, onClick: () => void ops.fixIdentity(root) });
+      items.push({ label: `已绑定 @${binding.login}`, hint: binding.alias, icon: <UserCheck size={16} />, disabled: true });
+      if (!binding.ok) items.push({ label: "修正身份", icon: <Wrench size={16} />, disabled: busy, onClick: () => void ops.fixIdentity(root) });
       items.push("sep");
     }
-    items.push({ label: binding ? "改绑到账号" : "绑定到账号", icon: <UserRound size={14} />, submenu: accountItems });
-    if (binding) items.push({ label: "解除绑定", icon: <Link2Off size={14} />, danger: true, disabled: busy, onClick: () => void ops.unbindAccount(root) });
-    items.push("sep", { label: "管理账号…", icon: <Settings2 size={14} />, onClick: () => openSettingsAt("accounts") });
+    items.push({ label: binding ? "改绑到账号" : "绑定到账号", icon: <UserRound size={16} />, submenu: accountItems });
+    if (binding) items.push({ label: "解除绑定", icon: <Link2Off size={16} />, danger: true, disabled: busy, onClick: () => void ops.unbindAccount(root) });
+    items.push("sep", { label: "管理账号…", icon: <Settings2 size={16} />, onClick: () => openSettingsAt("accounts") });
     menuBelow(el, items);
   };
 
@@ -668,9 +674,9 @@ function AccountBadge({ root }: { root: string }) {
       aria-haspopup="menu"
       onClick={(e) => openMenu(e.currentTarget)}
     >
-      <Icon size={14} aria-hidden />
+      <Icon size={16} aria-hidden />
       <span className="ellipsis">{badge.label}</span>
-      <ChevronDown size={12} aria-hidden />
+      <ChevronDown size={14} aria-hidden />
     </button>
   );
 }
@@ -703,7 +709,7 @@ function AccountSuggestBanner({ root }: { root: string }) {
   if (!shouldSuggest(binding, login, root, dismissed) || !login) return null;
   return (
     <div className="op-banner acc-banner" role="status">
-      <UserRound size={15} aria-hidden />
+      <UserRound size={17} aria-hidden />
       <span>
         此仓库属于 <b>@{login}</b>，绑定到该账号提交？
         <span className="faint small"> 绑定后会校验提交邮箱，避免用错身份</span>

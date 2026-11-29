@@ -129,7 +129,7 @@ function BindDialog({ req }: { req: BindDialogReq }) {
         </div>
         {options.length === 0 && loading && (
           <div className="faint small" role="status">
-            <LoaderCircle size={13} className="spin" aria-hidden /> 正在检测账号（最多约 8 秒）…
+            <LoaderCircle size={15} className="spin" aria-hidden /> 正在检测账号（最多约 8 秒）…
           </div>
         )}
         {noAccounts && (
@@ -194,7 +194,7 @@ function BindDialog({ req }: { req: BindDialogReq }) {
                 {fetching && (
                   <>
                     {" "}
-                    <LoaderCircle size={11} className="spin" aria-hidden /> 正在获取 noreply 邮箱…
+                    <LoaderCircle size={12} className="spin" aria-hidden /> 正在获取 noreply 邮箱…
                   </>
                 )}
               </span>

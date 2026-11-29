@@ -50,7 +50,7 @@ export default function HistoryView({
   if (!cur) {
     return (
       <div className="empty">
-        <LoaderCircle size={16} className="spin" />
+        <LoaderCircle size={18} className="spin" />
         &nbsp;加载中…
       </div>
     );

@@ -41,7 +41,7 @@ function Toasts() {
       {toasts.map((t) => (
         <div key={t.id} className={`toast toast-${t.kind}`} title="点击关闭" onClick={() => dismiss(t.id)}>
           <pre>{t.text}</pre>
-          <X size={14} aria-hidden />
+          <X size={16} aria-hidden />
         </div>
       ))}
     </div>
@@ -178,7 +178,7 @@ function MenuList({ items, x, y, autoFocusFirst, onBack }: { items: MenuItem[]; 
             <span className="menu-icon">{it.icon}</span>
             <span className="menu-label">{it.label}</span>
             {it.hint && <span className="menu-hint">{it.hint}</span>}
-            {it.submenu && <ChevronRight size={14} />}
+            {it.submenu && <ChevronRight size={16} />}
             {it.submenu && open === i && (
               <SubMenu
                 items={it.submenu}

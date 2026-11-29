@@ -100,16 +100,16 @@ function Rail({ state }: { state: RepoState | null }) {
     set({ sidebarCollapsed: false });
   };
   const items: { key: SectionKey; icon: ReactNode; count: number; title: string }[] = [
-    { key: "local", icon: <Laptop size={18} />, count: g.local.length, title: "本地分支" },
-    { key: "remote", icon: <Cloud size={18} />, count: g.remote.length, title: "远程分支" },
-    { key: "stashes", icon: <Archive size={18} />, count: state?.stashes.length ?? 0, title: "Stashes" },
-    { key: "tags", icon: <Tag size={18} />, count: g.tags.length, title: "标签" },
+    { key: "local", icon: <Laptop size={20} />, count: g.local.length, title: "本地分支" },
+    { key: "remote", icon: <Cloud size={20} />, count: g.remote.length, title: "远程分支" },
+    { key: "stashes", icon: <Archive size={20} />, count: state?.stashes.length ?? 0, title: "Stashes" },
+    { key: "tags", icon: <Tag size={20} />, count: g.tags.length, title: "标签" },
   ];
-  if (state?.submodules.length) items.push({ key: "submodules", icon: <Layers size={18} />, count: state.submodules.length, title: "子模块" });
+  if (state?.submodules.length) items.push({ key: "submodules", icon: <Layers size={20} />, count: state.submodules.length, title: "子模块" });
   return (
     <div className="sb-rail">
       <button className="sb-rail-toggle" title="展开侧边栏" onClick={() => set({ sidebarCollapsed: false })}>
-        <PanelLeftOpen size={18} />
+        <PanelLeftOpen size={20} />
       </button>
       {items.map((it) => (
         <button key={it.key} className="sb-rail-item" title={`${it.title} (${it.count})`} onClick={() => expand(it.key)}>
@@ -128,7 +128,7 @@ type SbRow =
   | { kind: "folder"; key: string; name: string; path: string; depth: number; open: boolean }
   | { kind: "remote"; key: string; name: string; count: number; fulls: string[]; open: boolean };
 
-const ROW_H = 24; // .sb-row height (CSS px)
+const ROW_H = 28; // .sb-row height (CSS px)
 
 /** Flatten a ref tree into rows; folders are collapsible. */
 function flattenTree(nodes: TreeNode<RefInfo>[], depth: number, prefix: string, isOpen: (key: string) => boolean, out: SbRow[]) {
@@ -326,7 +326,7 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
     <div className="sidebar">
       <div className="sb-header">
         <button className="icon-btn" title="收起侧边栏" aria-label="收起侧边栏" onClick={() => set({ sidebarCollapsed: true })}>
-          <PanelLeftClose size={16} />
+          <PanelLeftClose size={18} />
         </button>
         <span className="sb-viewing" title={hiddenCount ? `${hiddenCount} 个引用已在提交图中隐藏` : "全部引用可见"}>
           Viewing <b>{visibleCount}/{total}</b>
@@ -355,20 +355,20 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
         />
         {filter ? (
           <button className="sb-filter-x" title="清空" aria-label="清空过滤" onClick={() => setFilter("")}>
-            <X size={13} />
+            <X size={15} />
           </button>
         ) : (
-          <Search size={13} className="sb-filter-icon" />
+          <Search size={15} className="sb-filter-icon" />
         )}
       </div>
       <div className="sb-scroll" ref={scrollRef}>
-        <Section k="local" icon={<Laptop size={14} />} title="LOCAL" count={countLabel(local, g.local)} open={localOpen} onToggle={toggleSection}>
+        <Section k="local" icon={<Laptop size={16} />} title="LOCAL" count={countLabel(local, g.local)} open={localOpen} onToggle={toggleSection}>
           {localRows.length ? <RowList rows={localRows} render={renderRow} /> : <Empty filtered={!!needle} />}
         </Section>
-        <Section k="remote" icon={<Cloud size={14} />} title="REMOTE" count={countLabel(remote, g.remote)} open={remoteOpen} onToggle={toggleSection}>
+        <Section k="remote" icon={<Cloud size={16} />} title="REMOTE" count={countLabel(remote, g.remote)} open={remoteOpen} onToggle={toggleSection}>
           {remoteRows.length ? <RowList rows={remoteRows} render={renderRow} /> : <Empty filtered={!!needle} />}
         </Section>
-        <Section k="stashes" icon={<Archive size={14} />} title="STASHES" count={String(stashes.length)} open={isOpen("stashes")} onToggle={toggleSection}>
+        <Section k="stashes" icon={<Archive size={16} />} title="STASHES" count={String(stashes.length)} open={isOpen("stashes")} onToggle={toggleSection}>
           {stashes.length ? (
             stashes.map((s) => (
               <div
@@ -383,7 +383,7 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
                   showMenu(e, stashMenu(root, s));
                 }}
               >
-                <Archive size={14} className="sb-icon" />
+                <Archive size={16} className="sb-icon" />
                 <span className="sb-stash-idx">{s.index}</span>
                 <span className="sb-name ellipsis">{s.message}</span>
               </div>
@@ -392,11 +392,11 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
             <Empty filtered={!!needle} />
           )}
         </Section>
-        <Section k="tags" icon={<Tag size={14} />} title="TAGS" count={countLabel(tags, g.tags)} open={tagsOpen} onToggle={toggleSection}>
+        <Section k="tags" icon={<Tag size={16} />} title="TAGS" count={countLabel(tags, g.tags)} open={tagsOpen} onToggle={toggleSection}>
           {tagRows.length ? <RowList rows={tagRows} render={renderRow} /> : <Empty filtered={!!needle} />}
         </Section>
         {(state?.submodules.length ?? 0) > 0 && (
-          <Section k="submodules" icon={<Layers size={14} />} title="SUBMODULES" count={String(submodules.length)} open={isOpen("submodules")} onToggle={toggleSection}>
+          <Section k="submodules" icon={<Layers size={16} />} title="SUBMODULES" count={String(submodules.length)} open={isOpen("submodules")} onToggle={toggleSection}>
             {submodules.map((p) => (
               <div
                 key={p}
@@ -408,7 +408,7 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
                   void useRepos.getState().openRepo(`${root.replace(/[\\/]+$/, "")}${sep}${p}`);
                 }}
               >
-                <Layers size={14} className="sb-icon" />
+                <Layers size={16} className="sb-icon" />
                 <span className="sb-name ellipsis">{p}</span>
               </div>
             ))}
@@ -445,7 +445,7 @@ function Section({
   return (
     <div className="sb-section" data-section={k}>
       <div className="sb-section-head" role="button" aria-expanded={open} onClick={() => onToggle(k)}>
-        {open ? <ChevronDown size={13} className="sb-caret" /> : <ChevronRight size={13} className="sb-caret" />}
+        {open ? <ChevronDown size={15} className="sb-caret" /> : <ChevronRight size={15} className="sb-caret" />}
         {icon}
         <span className="sb-section-title">{title}</span>
         <span className="spacer" />
@@ -464,8 +464,8 @@ const FolderRow = memo(function FolderRow({
 }) {
   return (
     <div className="sb-row sb-folder" style={{ paddingLeft: indent(depth) }} onClick={() => onToggle(rowKey)} title={path}>
-      {open ? <ChevronDown size={12} className="sb-caret" /> : <ChevronRight size={12} className="sb-caret" />}
-      {open ? <FolderOpen size={14} className="sb-icon" /> : <Folder size={14} className="sb-icon" />}
+      {open ? <ChevronDown size={14} className="sb-caret" /> : <ChevronRight size={14} className="sb-caret" />}
+      {open ? <FolderOpen size={16} className="sb-icon" /> : <Folder size={16} className="sb-icon" />}
       <span className="sb-name ellipsis">{name}</span>
     </div>
   );
@@ -483,8 +483,8 @@ const RemoteRow = memo(function RemoteRow({
       onClick={() => onToggle(rowKey)}
       onContextMenu={(e) => showMenu(e, remoteNodeMenu(root, name, fulls, allHidden))}
     >
-      {open ? <ChevronDown size={12} className="sb-caret" /> : <ChevronRight size={12} className="sb-caret" />}
-      <Globe size={14} className="sb-icon" />
+      {open ? <ChevronDown size={14} className="sb-caret" /> : <ChevronRight size={14} className="sb-caret" />}
+      <Globe size={16} className="sb-icon" />
       <span className="sb-name ellipsis">{name}</span>
       <span className="sb-count">{count}</span>
       <button
@@ -496,7 +496,7 @@ const RemoteRow = memo(function RemoteRow({
           setRefsHidden(root, fulls, !allHidden);
         }}
       >
-        {allHidden ? <EyeOff size={13} /> : <Eye size={13} />}
+        {allHidden ? <EyeOff size={15} /> : <Eye size={15} />}
       </button>
     </div>
   );
@@ -566,16 +566,16 @@ const RefRow = memo(function RefRow({
       }}
     >
       {ref.isHead ? (
-        <Check size={13} className="sb-icon sb-head-icon" />
+        <Check size={15} className="sb-icon sb-head-icon" />
       ) : ref.kind === "tag" ? (
-        <Tag size={13} className="sb-icon" />
+        <Tag size={15} className="sb-icon" />
       ) : (
-        <GitBranch size={13} className="sb-icon" />
+        <GitBranch size={15} className="sb-icon" />
       )}
       <span className="sb-name ellipsis">{label}</span>
       {ref.gone && (
         <span className="sb-gone" title="上游分支已被删除">
-          <CloudOff size={12} />
+          <CloudOff size={14} />
         </span>
       )}
       {(ref.ahead > 0 || ref.behind > 0) && (
@@ -594,7 +594,7 @@ const RefRow = memo(function RefRow({
         }}
         onDoubleClick={(e) => e.stopPropagation()}
       >
-        {hidden ? <EyeOff size={13} /> : <Eye size={13} />}
+        {hidden ? <EyeOff size={15} /> : <Eye size={15} />}
       </button>
     </div>
   );

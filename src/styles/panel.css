@@ -35,7 +35,7 @@
   margin: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px;
   background: var(--bg); max-height: 40%; min-height: 64px; overflow: auto; flex: none;
 }
-.cd-subject { font-size: 16px; line-height: 1.35; font-weight: 500; white-space: pre-wrap; word-break: break-word; }
+.cd-subject { font-size: 17px; line-height: 1.35; font-weight: 500; white-space: pre-wrap; word-break: break-word; }
 .cd-body { margin: 10px 0 0; font-family: inherit; font-size: var(--fs); line-height: 1.5; white-space: pre-wrap; word-break: break-word; color: var(--fg); }
 .cd-people { flex: none; display: flex; gap: 8px; padding: 0 10px; }
 .cd-people-list { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
@@ -111,7 +111,7 @@
 .cb-fields { border: 1px solid var(--border-strong); border-radius: 6px; background: var(--bg); overflow: hidden; }
 .cb-fields:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent); }
 .cb-summary-row { display: flex; align-items: center; border-bottom: 1px solid var(--border); }
-.cb-summary { flex: 1; min-width: 0; border: none; outline: none; background: transparent; padding: 8px 10px; font-size: 14px; }
+.cb-summary { flex: 1; min-width: 0; border: none; outline: none; background: transparent; padding: 8px 10px; font-size: 15px; }
 .cb-counter { flex: none; padding: 0 10px; font-size: var(--fs-small); color: var(--fg-faint); font-family: var(--font-mono); }
 .cb-counter.over { color: var(--danger); font-weight: 600; }
 .cb-desc { display: block; width: 100%; border: none; outline: none; background: transparent; padding: 8px 10px; min-height: 64px; max-height: 220px; resize: vertical; line-height: 1.45; }
