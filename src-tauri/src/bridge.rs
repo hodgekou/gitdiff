@@ -64,6 +64,7 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
             arg(a, "repo")?,
             arg(a, "tracked")?,
             arg(a, "untracked")?,
+            arg(a, "renames")?,
         ))),
         "discard_all" => val(block_on(c::discard_all(arg(a, "repo")?))),
         "apply_patch" => val(block_on(c::apply_patch(

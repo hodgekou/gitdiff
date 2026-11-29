@@ -91,7 +91,7 @@ export default function WipPanel({ root }: { root: string }) {
   const unstage = (fs: FileRow[]) => {
     if (fs.length) void ops.unstageFiles(root, withOldPaths(fs));
   };
-  const discard = (fs: FileChange[]) => ops.discardFiles(root, fs.map((f) => ({ path: f.path, status: f.status })));
+  const discard = (fs: FileChange[]) => ops.discardFiles(root, fs);
   // One git command at a time: parallel checkouts race for .git/index.lock.
   const resolveAll = async (fs: FileRow[], side: "ours" | "theirs") => {
     for (const p of paths(fs)) {

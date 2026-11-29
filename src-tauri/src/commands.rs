@@ -49,6 +49,11 @@ pub struct RefInfo {
     sha: String,        // peeled target commit
     remote: Option<String>,
     upstream: Option<String>,
+    upstream_ref: Option<String>,
+    upstream_remote: Option<String>,
+    upstream_remote_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tag_created_at: Option<i64>,
     ahead: u32,
     behind: u32,
     gone: bool,
@@ -488,38 +493,53 @@ pub struct RemoteUrls {
 struct RemoteConfig {
     url: Vec<String>,
     push_url: Vec<String>,
-    /// Defined in the repository's own config file (needed to rename it).
+    /// All entries are in the repository's own config file.
     local: bool,
     url_editable: bool,
     push_url_editable: bool,
 }
 
-fn remote_config(repo: &Path, name: &str) -> RemoteConfig {
-    let values = |key: &str, local: bool| -> Vec<String> {
-        let key = format!("remote.{name}.{key}");
+fn remote_config(repo: &Path, name: &str) -> Result<RemoteConfig, String> {
+    let section = format!("remote.{name}");
+    let entries = |local| -> Result<Vec<(String, String)>, String> {
         let mut args = vec!["config"];
         if local {
-            args.push("--local");
+            args.extend(["--local", "--no-includes"]);
         }
-        args.extend(["--get-all", &key]);
-        git::try_run(repo, &args)
-            .map(|out| {
-                out.lines()
-                    .map(|l| l.trim().to_string())
-                    .filter(|l| !l.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default()
+        args.extend(["--null", "--get-regexp", r"^remote\."]);
+        let out = git::exec(repo, &args, None)?;
+        match out.code {
+            0 => Ok(out
+                .stdout_str()
+                .split('\0')
+                .filter_map(|entry| {
+                    let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+                    let (key_section, variable) = key.rsplit_once('.')?;
+                    (key_section == section).then(|| (variable.to_string(), value.to_string()))
+                })
+                .collect()),
+            1 if out.stderr.is_empty() => Ok(Vec::new()),
+            _ => Err(redact_credentials(&out.message())),
+        }
     };
-    let (url, local_url) = (values("url", false), values("url", true));
-    let (push_url, local_push) = (values("pushurl", false), values("pushurl", true));
-    RemoteConfig {
-        local: !local_url.is_empty(),
-        url_editable: url.len() == 1 && url == local_url,
-        push_url_editable: push_url.len() <= 1 && push_url == local_push,
+    let all = entries(false)?;
+    let local = entries(true)?;
+    fn values(entries: &[(String, String)], name: &str) -> Vec<String> {
+        entries
+            .iter()
+            .filter(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+            .collect()
+    }
+    let url = values(&all, "url");
+    let push_url = values(&all, "pushurl");
+    Ok(RemoteConfig {
+        local: !local.is_empty() && all == local,
+        url_editable: url.len() == 1 && url == values(&local, "url"),
+        push_url_editable: push_url.len() <= 1 && push_url == values(&local, "pushurl"),
         url,
         push_url,
-    }
+    })
 }
 
 /// Hide the user-info part of URLs (`https://user:token@host/…` -> `https://***@host/…`)
@@ -552,14 +572,14 @@ pub async fn remote_urls(repo: String, name: String) -> CmdResult<RemoteUrls> {
     blocking(move || {
         let repo = v::dir(&repo)?;
         let n = v::remote(&name)?;
-        let cfg = remote_config(&repo, &n);
+        let cfg = remote_config(&repo, &n)?;
         Ok(RemoteUrls {
             url: cfg
                 .url
                 .first()
-                .cloned()
+                .map(|url| redact_credentials(url))
                 .ok_or_else(|| format!("remote {n} 不存在或没有配置 URL"))?,
-            push_url: cfg.push_url.first().cloned(),
+            push_url: cfg.push_url.first().map(|url| redact_credentials(url)),
             url_editable: cfg.url_editable,
             push_url_editable: cfg.push_url_editable,
         })
@@ -625,7 +645,7 @@ fn edit_remote(
         Some("") => Some(None),
         Some(p) => Some(Some(v::clone_url(p)?)),
     };
-    let cfg = remote_config(r, &old);
+    let cfg = remote_config(r, &old)?;
     if cfg.url.is_empty() {
         return Err(format!("remote {old} 不存在或没有配置 URL"));
     }
@@ -665,7 +685,7 @@ fn edit_remote(
                 git::run_verbose(r, &["config", "--local", "--unset-all", &key])?;
             }
             // Never report success while git would still push somewhere else.
-            if !remote_config(r, &new).push_url.is_empty() {
+            if !remote_config(r, &new)?.push_url.is_empty() {
                 return Err(format!("remote {new} 仍然配置了单独的推送 URL，未能移除"));
             }
         }
@@ -707,6 +727,14 @@ fn parse_ref_line(line: &str) -> Option<RefInfo> {
         sha: target.to_string(),
         remote,
         upstream: Some(f[3].to_string()).filter(|s| !s.is_empty()),
+        upstream_ref: f.get(6).filter(|s| !s.is_empty()).map(|s| s.to_string()),
+        upstream_remote: f.get(7).filter(|s| !s.is_empty()).map(|s| s.to_string()),
+        upstream_remote_ref: f.get(8).filter(|s| !s.is_empty()).map(|s| s.to_string()),
+        tag_created_at: if kind == "tag" {
+            f.get(9).and_then(|s| s.parse().ok())
+        } else {
+            None
+        },
         ahead,
         behind,
         gone,
@@ -718,7 +746,7 @@ fn parse_ref_line(line: &str) -> Option<RefInfo> {
 /// tracking branch) is most of the command's cost, but measured at ~35 ms for 150
 /// tracking branches on a 20k-commit repository, so it stays (the UI shows it on every
 /// branch).
-const REF_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(HEAD)";
+const REF_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(HEAD)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(if:equals=refs/tags)%(refname:rstrip=-2)%(then)%(creatordate:unix)%(end)";
 
 /// user.name / user.email / remote names from one `git config -z --get-regexp` (instead
 /// of `git config user.name`, `git config user.email` and `git remote`).
@@ -1028,89 +1056,93 @@ pub async fn commit_detail(repo: String, sha: String) -> CmdResult<CommitDetail>
 pub async fn status(repo: String) -> CmdResult<WorkStatus> {
     blocking(move || {
         let repo = v::dir(&repo)?;
-        let out = git::run(
-            &repo,
-            &["status", "--porcelain=v2", "-z", "--untracked-files=all"],
-        )?;
-        let mut staged = Vec::new();
-        let mut unstaged = Vec::new();
-        let mut conflicted = Vec::new();
-        let mut toks = out.split('\0');
-        while let Some(t) = toks.next() {
-            if t.is_empty() {
-                continue;
-            }
-            match t.as_bytes()[0] {
-                b'1' | b'2' => {
-                    let n = if t.starts_with('1') { 9 } else { 10 };
-                    let parts: Vec<&str> = t.splitn(n, ' ').collect();
-                    if parts.len() < n {
-                        continue;
-                    }
-                    let xy: Vec<char> = parts[1].chars().collect();
-                    let path = parts[n - 1].to_string();
-                    // `<sub>`: "N..." for a non-submodule, "S<c><m><u>" for a submodule.
-                    let submodule = Some(parts[2].to_string()).filter(|s| s.starts_with('S'));
-                    let orig = if t.starts_with('2') {
-                        toks.next().map(String::from)
+        status_sync(&repo)
+    })
+    .await
+}
+
+fn status_sync(repo: &Path) -> CmdResult<WorkStatus> {
+    let out = git::run(
+        repo,
+        &["status", "--porcelain=v2", "-z", "--untracked-files=all"],
+    )?;
+    let mut staged = Vec::new();
+    let mut unstaged = Vec::new();
+    let mut conflicted = Vec::new();
+    let mut toks = out.split('\0');
+    while let Some(t) = toks.next() {
+        if t.is_empty() {
+            continue;
+        }
+        match t.as_bytes()[0] {
+            b'1' | b'2' => {
+                let n = if t.starts_with('1') { 9 } else { 10 };
+                let parts: Vec<&str> = t.splitn(n, ' ').collect();
+                if parts.len() < n {
+                    continue;
+                }
+                let xy: Vec<char> = parts[1].chars().collect();
+                let path = parts[n - 1].to_string();
+                // `<sub>`: "N..." for a non-submodule, "S<c><m><u>" for a submodule.
+                let submodule = Some(parts[2].to_string()).filter(|s| s.starts_with('S'));
+                let orig = if t.starts_with('2') {
+                    toks.next().map(String::from)
+                } else {
+                    None
+                };
+                if xy[0] != '.' {
+                    staged.push(FileChange {
+                        path: path.clone(),
+                        old_path: if xy[0] == 'R' || xy[0] == 'C' {
+                            orig.clone()
+                        } else {
+                            None
+                        },
+                        status: xy[0].to_string(),
+                        submodule: submodule.clone(),
+                    });
+                }
+                if xy.len() > 1 && xy[1] != '.' {
+                    // An unstaged rename (intent-to-add after a move): the origin belongs here,
+                    // so staging it stages the removal of the old path too.
+                    let old_path = if xy[0] == '.' && (xy[1] == 'R' || xy[1] == 'C') {
+                        orig
                     } else {
                         None
                     };
-                    if xy[0] != '.' {
-                        staged.push(FileChange {
-                            path: path.clone(),
-                            old_path: if xy[0] == 'R' || xy[0] == 'C' {
-                                orig.clone()
-                            } else {
-                                None
-                            },
-                            status: xy[0].to_string(),
-                            submodule: submodule.clone(),
-                        });
-                    }
-                    if xy.len() > 1 && xy[1] != '.' {
-                        // An unstaged rename (intent-to-add after a move): the origin belongs here,
-                        // so staging it stages the removal of the old path too.
-                        let old_path = if xy[0] == '.' && (xy[1] == 'R' || xy[1] == 'C') {
-                            orig
-                        } else {
-                            None
-                        };
-                        unstaged.push(FileChange {
-                            path,
-                            old_path,
-                            status: xy[1].to_string(),
-                            submodule,
-                        });
-                    }
-                }
-                b'u' => {
-                    let parts: Vec<&str> = t.splitn(11, ' ').collect();
-                    if parts.len() == 11 {
-                        conflicted.push(Conflict {
-                            path: parts[10].to_string(),
-                            xy: parts[1].to_string(),
-                        });
-                    }
-                }
-                b'?' if t.len() > 2 => {
                     unstaged.push(FileChange {
-                        path: t[2..].to_string(),
-                        old_path: None,
-                        status: "?".into(),
-                        submodule: None,
+                        path,
+                        old_path,
+                        status: xy[1].to_string(),
+                        submodule,
                     });
                 }
-                _ => {}
             }
+            b'u' => {
+                let parts: Vec<&str> = t.splitn(11, ' ').collect();
+                if parts.len() == 11 {
+                    conflicted.push(Conflict {
+                        path: parts[10].to_string(),
+                        xy: parts[1].to_string(),
+                    });
+                }
+            }
+            b'?' if t.len() > 2 => {
+                unstaged.push(FileChange {
+                    path: t[2..].to_string(),
+                    old_path: None,
+                    status: "?".into(),
+                    submodule: None,
+                });
+            }
+            _ => {}
         }
-        Ok(WorkStatus {
-            staged,
-            unstaged,
-            conflicted,
-        })
+    }
+    Ok(WorkStatus {
+        staged,
+        unstaged,
+        conflicted,
     })
-    .await
 }
 
 /// Largest diff output we hand to the UI (hard cap of `DiffRequest::max_bytes`).
@@ -1520,8 +1552,20 @@ pub async fn unstage(repo: String, paths: Vec<String>) -> CmdResult<()> {
 
 /// Discard unstaged changes for tracked files and delete untracked ones. Never acts on
 /// the whole repository: "." / "" are rejected, and empty lists are no-ops.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscardRename {
+    path: String,
+    old_path: String,
+}
+
 #[tauri::command]
-pub async fn discard(repo: String, tracked: Vec<String>, untracked: Vec<String>) -> CmdResult<()> {
+pub async fn discard(
+    repo: String,
+    tracked: Vec<String>,
+    untracked: Vec<String>,
+    renames: Option<Vec<DiscardRename>>,
+) -> CmdResult<()> {
     blocking(move || {
         let repo = v::dir(&repo)?;
         let tracked = v::rel_file_paths(&tracked)?;
@@ -1536,6 +1580,25 @@ pub async fn discard(repo: String, tracked: Vec<String>, untracked: Vec<String>)
                     "{p} 是嵌套的 git 仓库（或目录），为避免删除其中的提交，GitDiff 不会丢弃它，请手动处理"
                 ));
             }
+        }
+        let renames = renames.unwrap_or_default();
+        if !renames.is_empty() {
+            let status = status_sync(&repo)?;
+            let mut paths = Vec::with_capacity(renames.len() * 2);
+            for rename in renames {
+                let path = v::rel_file_path(&rename.path)?;
+                let old = v::rel_file_path(&rename.old_path)?;
+                if !status.unstaged.iter().any(|f| {
+                    f.status == "R" && f.path == path && f.old_path.as_deref() == Some(old.as_str())
+                }) {
+                    return Err("工作区的重命名已变化，请刷新后重试".into());
+                }
+                paths.extend([old, path]);
+            }
+            let tree = index_tree(&repo)?;
+            let source = format!("--source={tree}");
+            // The index tree includes the old path and excludes the intent-to-add destination.
+            git::run_pathspecs(&repo, &["restore", &source, "--staged", "--worktree"], &paths)?;
         }
         if !tracked.is_empty() {
             git::run_pathspecs(&repo, &["checkout"], &tracked)?;
@@ -1802,6 +1865,10 @@ pub enum Action {
         /// Only reset if HEAD is still where the caller saw it (undo / redo / stale UI).
         #[serde(default)]
         guard: Option<HeadGuard>,
+        #[serde(default)]
+        save_index: bool,
+        expect_index: Option<String>,
+        restore_index: Option<String>,
     },
     CreateTag {
         name: String,
@@ -1926,6 +1993,49 @@ fn check_head(repo: &Path, g: &HeadGuard) -> Result<(), String> {
 
 /// Prefix of the error a skipped background fetch returns (the UI shows it once, softly).
 const FETCH_SKIPPED: &str = "AUTO_FETCH_SKIPPED:";
+
+fn index_tree(repo: &Path) -> CmdResult<String> {
+    v::sha(git::run(repo, &["write-tree"])?.trim())
+}
+
+#[derive(Serialize)]
+struct IndexReset {
+    before: String,
+    after: String,
+}
+
+fn reset_with_index(
+    repo: &Path,
+    target: &str,
+    expected: Option<&str>,
+    restore: Option<&str>,
+) -> CmdResult<String> {
+    let before = index_tree(repo)?;
+    if let Some(expected) = expected {
+        if before != v::sha(expected)? {
+            return Err("暂存区已变化，请先保留新的暂存改动".into());
+        }
+    }
+    let target_tree = format!("{target}^{{tree}}");
+    let after = match restore {
+        Some(tree) => v::sha(tree)?,
+        None => v::sha(git::run(repo, &["rev-parse", "--verify", &target_tree])?.trim())?,
+    };
+    if restore.is_some() {
+        // Restore the staged tree without touching the working tree. If moving HEAD fails,
+        // restore the index we started with.
+        git::run(repo, &["read-tree", "--reset", &after])?;
+        if let Err(error) = git::run(repo, &["reset", "-q", "--soft", target, "--"]) {
+            return match git::run(repo, &["read-tree", "--reset", &before]) {
+                Ok(_) => Err(error),
+                Err(rollback) => Err(format!("{error}\n恢复暂存区失败：{rollback}")),
+            };
+        }
+    } else {
+        git::run(repo, &["reset", "-q", "--mixed", target, "--"])?;
+    }
+    serde_json::to_string(&IndexReset { before, after }).map_err(|e| e.to_string())
+}
 
 /// Why a config key makes git start a program, if it does. `value` is needed for keys
 /// that only run something in a particular form.
@@ -2308,8 +2418,14 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
                 args.push(&s);
                 git::run_verbose(r, &args)
             }
-            Action::Reset { target, mode, guard } => {
+            Action::Reset { target, mode, guard, save_index, expect_index, restore_index } => {
                 let t = v::rev(&target)?;
+                if let Some(g) = &guard {
+                    check_head(r, g)?;
+                }
+                if mode == "mixed" && (save_index || expect_index.is_some() || restore_index.is_some()) {
+                    return reset_with_index(r, &t, expect_index.as_deref(), restore_index.as_deref());
+                }
                 let flag = match mode.as_str() {
                     "soft" => "--soft",
                     "hard" => "--hard",
@@ -2317,9 +2433,6 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
                     "keep" => "--keep",
                     _ => "--mixed",
                 };
-                if let Some(g) = &guard {
-                    check_head(r, g)?;
-                }
                 if flag == "--keep" {
                     // --keep compares stat data: refresh it so a file edited back to its committed
                     // content isn't mistaken for a local change.
@@ -2404,8 +2517,8 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
                 // `git remote remove` deletes the tracking refs and branch upstreams
                 // before it finds out it can't remove a section that lives in an
                 // included / global config file: refuse before anything is touched.
-                let cfg = remote_config(r, &n);
-                if !cfg.url.is_empty() && !cfg.local {
+                let cfg = remote_config(r, &n)?;
+                if !cfg.local {
                     return Err(format!(
                         "remote {n} 定义在仓库配置文件之外（include / 全局配置），无法在这里移除，请直接编辑 git 配置。未做任何改动。"
                     ));
@@ -2826,12 +2939,11 @@ mod tests {
         let sha = git::try_run(repo, &["rev-parse", "-q", "--verify", "HEAD"])
             .map(|s| s.trim().to_string());
         let detached = branch.is_none() && sha.is_some();
-        let fmt = "%(refname)%00%(objectname)%00%(*objectname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(HEAD)";
         let out = git::run(
             repo,
             &[
                 "for-each-ref",
-                &format!("--format={fmt}"),
+                REF_FORMAT,
                 "refs/heads",
                 "refs/remotes",
                 "refs/tags",

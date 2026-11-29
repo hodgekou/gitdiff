@@ -4,13 +4,28 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-11-29
+
 ### Added
 
 - A default GitHub account. GitHub repositories without a binding of their own are bound to it when opened, and "Apply to all repositories" in Settings binds every open and recent repository in one step. A repository is left for you to decide when its remote belongs to another of your accounts, when it has a commit name or email of its own, or when its fetch and push would not run as the default account.
+- Add, edit and remove remotes from the sidebar.
+- Click the colored markers beside the diff scrollbar to jump to changes in unified and split views.
 
 ### Changed
 
 - The account badge and the binding suggestion in the toolbar appear only when two or more GitHub accounts are detected, or when the repository is already bound.
+- Sidebar tags appear newest first. Lightweight tags use the timestamp of the commit they point to.
+- Hover over the zoom percentage to see the keyboard shortcuts for zooming in and out.
+
+### Fixed
+
+- The Pull menu's "Set as Default" submenu opens next to its parent item.
+- Push uses the upstream branch on the remote when a custom fetch refspec changes its local tracking name.
+- Undoing a mixed reset restores the previous staged content and protects staging changes made since the reset.
+- Discarding an unstaged rename restores the original path and removes the rename destination.
+- File watcher events received during an app refresh trigger a follow-up refresh.
+- Remote editing masks URL credentials and guards against partially renaming or removing a remote defined across Git configuration files.
 
 ## [0.1.0] - 2026-11-29
 
@@ -31,5 +46,6 @@ The first release, for macOS (universal, Apple silicon and Intel) and Windows (x
 - A trust prompt before running git in a repository whose own configuration would start programs.
 - One-line install scripts for macOS (`scripts/install.sh`) and Windows (`scripts/install.ps1`) that check each download against the release's `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/hodgekou/gitdiff/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/hodgekou/gitdiff/releases/tag/v0.1.0

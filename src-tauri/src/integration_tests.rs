@@ -59,6 +59,14 @@ fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
+fn discard(
+    repo: String,
+    tracked: Vec<String>,
+    untracked: Vec<String>,
+) -> impl std::future::Future<Output = Result<(), String>> {
+    crate::commands::discard(repo, tracked, untracked, None)
+}
+
 #[test]
 fn full_workflow() {
     let dir = temp_repo("wf");
@@ -2052,4 +2060,195 @@ fn credentials_in_urls_are_redacted() {
     ] {
         assert_eq!(redact_credentials(text), want);
     }
+}
+
+#[test]
+fn mixed_reset_restores_staged_version_and_protects_new_staging() {
+    let dir = temp_repo("mixed-reset-index");
+    let repo = s(&dir);
+    let file = dir.join("file");
+    std::fs::write(&file, "first\n").unwrap();
+    commit_all(&dir, "first");
+    let first = sh(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+    std::fs::write(&file, "second\n").unwrap();
+    commit_all(&dir, "second");
+    let second = sh(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+    std::fs::write(&file, "staged\n").unwrap();
+    sh(&dir, &["add", "--", "file"]);
+    std::fs::write(&file, "worktree\n").unwrap();
+
+    let reset = serde_json::json!({"type":"reset","target":first,"mode":"mixed","saveIndex":true,"guard":{"head":second,"branch":"main"}});
+    let snapshot: serde_json::Value = serde_json::from_str(&act(&repo, reset).unwrap()).unwrap();
+    let undo = serde_json::json!({"type":"reset","target":second,"mode":"mixed","expectIndex":snapshot["after"],"restoreIndex":snapshot["before"],"guard":{"head":first,"branch":"main"}});
+    assert_eq!(sh(&dir, &["show", ":file"]), "first\n");
+    act(&repo, undo).unwrap();
+    assert_eq!(sh(&dir, &["rev-parse", "HEAD"]).trim(), second);
+    assert_eq!(sh(&dir, &["show", ":file"]), "staged\n");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "worktree\n");
+
+    sh(&dir, &["add", "--", "file"]);
+    let redo = serde_json::json!({"type":"reset","target":first,"mode":"mixed","expectIndex":snapshot["before"],"guard":{"head":second,"branch":"main"}});
+    assert!(act(&repo, redo).is_err());
+    assert_eq!(sh(&dir, &["rev-parse", "HEAD"]).trim(), second);
+    assert_eq!(sh(&dir, &["show", ":file"]), "worktree\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn discard_unstaged_rename_restores_index_and_worktree() {
+    let dir = temp_repo("discard-unstaged-rename");
+    let repo = s(&dir);
+    let old = dir.join("old.txt");
+    let new = dir.join("new.txt");
+    std::fs::write(&old, "old\n").unwrap();
+    commit_all(&dir, "base");
+    std::fs::rename(&old, &new).unwrap();
+    sh(&dir, &["add", "-N", "--", "new.txt"]);
+    let renames =
+        serde_json::from_value(serde_json::json!([{"path":"new.txt","oldPath":"old.txt"}]))
+            .unwrap();
+    block(crate::commands::discard(
+        repo,
+        vec![],
+        vec![],
+        Some(renames),
+    ))
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&old).unwrap(), "old\n");
+    assert!(!new.exists());
+    assert!(sh(&dir, &["status", "--porcelain"]).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn remote_edit_guards_mixed_origins_and_masks_url_userinfo() {
+    let dir = temp_repo("remote-mixed-config");
+    let repo = s(&dir);
+    std::fs::write(dir.join("file"), "base\n").unwrap();
+    commit_all(&dir, "base");
+    sh(
+        &dir,
+        &["remote", "add", "origin", "ssh://git@example.invalid/repo"],
+    );
+    sh(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    sh(&dir, &["branch", "--set-upstream-to=origin/main", "main"]);
+    let include = s(&dir.join("include.config"));
+    sh(
+        &dir,
+        &[
+            "config",
+            "--file",
+            &include,
+            "remote.origin.tagOpt",
+            "--no-tags",
+        ],
+    );
+    sh(
+        &dir,
+        &["config", "--local", "--add", "include.path", &include],
+    );
+    assert!(act(
+        &repo,
+        serde_json::json!({"type":"editRemote","name":"origin","newName":"other"})
+    )
+    .is_err());
+    assert!(act(
+        &repo,
+        serde_json::json!({"type":"removeRemote","name":"origin"})
+    )
+    .is_err());
+    assert_eq!(sh(&dir, &["remote"]).trim(), "origin");
+    assert_eq!(
+        sh(
+            &dir,
+            &[
+                "for-each-ref",
+                "--format=%(upstream:short)",
+                "refs/heads/main"
+            ]
+        )
+        .trim(),
+        "origin/main"
+    );
+    let urls = serde_json::to_value(block(remote_urls(repo, "origin".into())).unwrap()).unwrap();
+    assert_eq!(urls["url"], "ssh://***@example.invalid/repo");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn upstream_state_distinguishes_tracking_ref_from_server_ref() {
+    let dir = temp_repo("upstream-refspec");
+    let repo = s(&dir);
+    std::fs::write(dir.join("file"), "base\n").unwrap();
+    commit_all(&dir, "base");
+    sh(
+        &dir,
+        &["remote", "add", "origin", "https://example.invalid/repo"],
+    );
+    sh(
+        &dir,
+        &[
+            "config",
+            "--local",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/mirror/*",
+        ],
+    );
+    sh(
+        &dir,
+        &["update-ref", "refs/remotes/origin/mirror/main", "HEAD"],
+    );
+    sh(
+        &dir,
+        &["branch", "--set-upstream-to=origin/mirror/main", "main"],
+    );
+    let state = state_json(&repo);
+    let branch = state["refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["full"] == "refs/heads/main")
+        .unwrap();
+    assert_eq!(branch["upstreamRef"], "refs/remotes/origin/mirror/main");
+    assert_eq!(branch["upstreamRemote"], "origin");
+    assert_eq!(branch["upstreamRemoteRef"], "refs/heads/main");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn state_exposes_tag_object_date_and_lightweight_commit_date() {
+    let dir = temp_repo("tag-dates");
+    let repo = s(&dir);
+    sh(
+        &dir,
+        &[
+            "commit",
+            "--allow-empty",
+            "--date=2022-01-01T00:00:00Z",
+            "-m",
+            "base",
+        ],
+    );
+    sh(&dir, &["tag", "releases/light"]);
+    std::process::Command::new("git")
+        .current_dir(&dir)
+        .env("GIT_COMMITTER_DATE", "2023-01-01T00:00:00Z")
+        .args(["tag", "-a", "releases/annotated", "-m", "release"])
+        .status()
+        .map(|status| assert!(status.success()))
+        .unwrap();
+    let commit_date: i64 = sh(&dir, &["show", "-s", "--format=%ct"])
+        .trim()
+        .parse()
+        .unwrap();
+    let state = state_json(&repo);
+    let refs = state["refs"].as_array().unwrap();
+    let get = |name: &str| refs.iter().find(|r| r["full"] == name).unwrap();
+    assert_eq!(get("refs/tags/releases/light")["tagCreatedAt"], commit_date);
+    assert_eq!(
+        get("refs/tags/releases/annotated")["tagCreatedAt"],
+        1_672_531_200
+    );
+    assert!(get("refs/heads/main").get("tagCreatedAt").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
 }

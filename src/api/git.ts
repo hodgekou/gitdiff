@@ -11,6 +11,10 @@ export interface RefInfo {
   sha: string; // peeled commit sha
   remote: string | null;
   upstream: string | null; // "origin/feat/x"
+  upstreamRef?: string | null;
+  upstreamRemote?: string | null;
+  upstreamRemoteRef?: string | null;
+  tagCreatedAt?: number;
   ahead: number;
   behind: number;
   gone: boolean;
@@ -146,7 +150,7 @@ export type Action =
   | { type: "cherryPick"; sha: string }
   | { type: "revert"; sha: string; mainline: number | null }
   /** `keep`: like hard, but refuses to overwrite local changes. `guard`: only if HEAD is still there. */
-  | { type: "reset"; target: string; mode: "soft" | "mixed" | "hard" | "keep"; guard?: HeadGuard | null }
+  | { type: "reset"; target: string; mode: "soft" | "mixed" | "hard" | "keep"; guard?: HeadGuard | null; saveIndex?: boolean; expectIndex?: string; restoreIndex?: string }
   | { type: "createTag"; name: string; target: string; message: string | null }
   | { type: "deleteTag"; name: string }
   | { type: "pushTag"; remote: string; name: string }
@@ -189,7 +193,8 @@ export const git = {
   headMessage: (repo: string) => invoke<string>("head_message", { repo }),
   stage: (repo: string, paths: string[]) => invoke<void>("stage", { repo, paths }),
   unstage: (repo: string, paths: string[]) => invoke<void>("unstage", { repo, paths }),
-  discard: (repo: string, tracked: string[], untracked: string[]) => invoke<void>("discard", { repo, tracked, untracked }),
+  discard: (repo: string, tracked: string[], untracked: string[], renames: { path: string; oldPath: string }[] = []) =>
+    invoke<void>("discard", { repo, tracked, untracked, renames }),
   /** returns the sha of a stash commit holding the discarded changes (for undo) */
   discardAll: (repo: string) => invoke<string | null>("discard_all", { repo }),
   applyPatch: (repo: string, patch: string, cached: boolean, reverse: boolean) =>
