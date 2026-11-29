@@ -1940,11 +1940,14 @@ fn remotes_can_be_added_edited_and_removed() {
     );
     // ... and the remote itself can't be removed from here either: refused before the
     // tracking refs and branch upstreams are deleted.
-    std::fs::write(
-        &inc,
-        format!("[remote \"inc\"]\n\turl = {url}\n\tfetch = +refs/heads/*:refs/remotes/inc/*\n"),
-    )
-    .unwrap();
+    // Written by git itself: a Windows path holds backslashes, which need escaping.
+    let inc_file = s(&inc);
+    for (key, value) in [
+        ("remote.inc.url", url.as_str()),
+        ("remote.inc.fetch", "+refs/heads/*:refs/remotes/inc/*"),
+    ] {
+        sh(&dir, &["config", "--file", &inc_file, key, value]);
+    }
     sh(&dir, &["fetch", "-q", "inc"]);
     let tip = sh(
         &dir,
