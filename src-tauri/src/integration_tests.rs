@@ -1938,6 +1938,95 @@ fn remotes_can_be_added_edited_and_removed() {
         sh(&dir, &["remote", "get-url", "--push", "taken"]).trim(),
         "https://example.invalid/included.git"
     );
+    // ... and the remote itself can't be removed from here either: refused before the
+    // tracking refs and branch upstreams are deleted.
+    std::fs::write(
+        &inc,
+        format!("[remote \"inc\"]\n\turl = {url}\n\tfetch = +refs/heads/*:refs/remotes/inc/*\n"),
+    )
+    .unwrap();
+    sh(&dir, &["fetch", "-q", "inc"]);
+    let tip = sh(
+        &dir,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/remotes/inc",
+        ],
+    );
+    let tip = tip
+        .lines()
+        .find(|l| !l.ends_with("/HEAD") && l.contains('/'))
+        .unwrap()
+        .to_string();
+    sh(&dir, &["branch", "-q", "--track", "feat", &tip]);
+    assert!(act(&r, serde_json::json!({"type":"removeRemote","name":"inc"})).is_err());
+    assert!(!sh(&dir, &["for-each-ref", "refs/remotes/inc"])
+        .trim()
+        .is_empty());
+    assert_eq!(sh(&dir, &["config", "branch.feat.remote"]).trim(), "inc");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&origin);
+}
+
+#[test]
+fn remote_rename_changing_only_case_keeps_upstreams() {
+    let origin = temp_repo("remote-case-origin");
+    std::fs::write(origin.join("f"), "1\n").unwrap();
+    commit_all(&origin, "base");
+    let dir = temp_repo("remote-case");
+    let r = s(&dir);
+    let url = format!("file://{}", s(&origin));
+    sh(&dir, &["remote", "add", "origin", &url]);
+    sh(&dir, &["fetch", "-q", "origin"]);
+    let branch = sh(&origin, &["symbolic-ref", "--short", "HEAD"])
+        .trim()
+        .to_string();
+    sh(
+        &dir,
+        &[
+            "checkout",
+            "-q",
+            "-B",
+            "work",
+            "--track",
+            &format!("origin/{branch}"),
+        ],
+    );
+
+    act(
+        &r,
+        serde_json::json!({"type":"editRemote","name":"origin","newName":"Origin"}),
+    )
+    .unwrap();
+    assert_eq!(sh(&dir, &["remote"]).trim(), "Origin");
+    assert_eq!(sh(&dir, &["config", "branch.work.remote"]).trim(), "Origin");
+    assert_eq!(
+        sh(&dir, &["rev-parse", "--abbrev-ref", "work@{upstream}"]).trim(),
+        format!("Origin/{branch}")
+    );
+    assert_eq!(
+        sh(&dir, &["config", "remote.Origin.fetch"]).trim(),
+        "+refs/heads/*:refs/remotes/Origin/*"
+    );
+
+    // a second remote that differs only in case is never created
+    assert!(act(
+        &r,
+        serde_json::json!({"type":"addRemote","name":"ORIGIN","url":url})
+    )
+    .is_err());
+    act(
+        &r,
+        serde_json::json!({"type":"addRemote","name":"other","url":url}),
+    )
+    .unwrap();
+    assert!(act(
+        &r,
+        serde_json::json!({"type":"editRemote","name":"other","newName":"origin"}),
+    )
+    .is_err());
+    assert_eq!(sh(&dir, &["remote"]).trim(), "Origin\nother");
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&origin);
 }

@@ -723,7 +723,9 @@ function remoteNameError(name: string, taken: string[]): string | null {
     !name || name.length > 256 || /^[-/]|[/.]$|\.lock$|\.\.|\/\/|@\{|[\s:~^?*[\\\x00-\x1f\x7f]/.test(name) ||
     name === "@" || name.split("/").some((c) => c.startsWith("."));
   if (bad) return m.t("remoteNameInvalid");
-  return taken.includes(name) ? m.t("remoteExists", { name }) : null;
+  // Ignoring case: two remotes that differ only in case share refs/remotes/<name>/ on macOS and Windows.
+  const clash = taken.find((x) => x.toLowerCase() === name.toLowerCase());
+  return clash ? m.t("remoteExists", { name: clash }) : null;
 }
 /** Same rules as the backend (`validate::clone_url`). */
 function remoteUrlError(url: string): string | null {

@@ -567,6 +567,46 @@ pub async fn remote_urls(repo: String, name: String) -> CmdResult<RemoteUrls> {
     .await
 }
 
+/// An existing remote whose name equals `name` ignoring case, other than `except`.
+/// Two such remotes share `refs/remotes/<name>/` on the case-insensitive file systems
+/// macOS and Windows use by default, so they are never created.
+fn remote_name_clash(
+    repo: &Path,
+    name: &str,
+    except: Option<&str>,
+) -> Result<Option<String>, String> {
+    let wanted = name.to_lowercase();
+    Ok(git::run(repo, &["remote"])?
+        .lines()
+        .map(str::trim)
+        .find(|l| Some(*l) != except && l.to_lowercase() == wanted)
+        .map(str::to_string))
+}
+
+/// `git remote rename`, which also moves refs/remotes/<old>/* and the upstream of local
+/// branches. A change of case only (`origin` -> `Origin`) goes through a temporary
+/// name: done directly, git fails on a case-insensitive file system after it has
+/// already renamed the config section, leaving branches without their upstream.
+fn rename_remote(repo: &Path, old: &str, new: &str) -> Result<(), String> {
+    if old.to_lowercase() != new.to_lowercase() {
+        return git::run_verbose(repo, &["remote", "rename", old, new]).map(|_| ());
+    }
+    let mut tmp = format!("{new}-gitdiff-renaming");
+    while remote_name_clash(repo, &tmp, None)?.is_some() {
+        tmp.push('_');
+    }
+    git::run_verbose(repo, &["remote", "rename", old, &tmp])?;
+    git::run_verbose(repo, &["remote", "rename", &tmp, new])
+        .map(|_| ())
+        .map_err(|e| {
+            // Back to the old name; if even that fails, say what the remote is called now.
+            match git::run_verbose(repo, &["remote", "rename", &tmp, old]) {
+                Ok(_) => e,
+                Err(_) => format!("{e}\nremote 目前名为 {tmp}，请手动改名。"),
+            }
+        })
+}
+
 /// Rename a remote and / or change its URLs. Everything that can be checked is checked
 /// before the first write, so a refused edit leaves the remote exactly as it was.
 fn edit_remote(
@@ -598,9 +638,8 @@ fn edit_remote(
         if !cfg.local {
             return Err(locked("配置"));
         }
-        let taken = git::run(r, &["remote"])?;
-        if taken.lines().any(|l| l.trim() == new) {
-            return Err(format!("remote {new} 已存在"));
+        if let Some(other) = remote_name_clash(r, &new, Some(&old))? {
+            return Err(format!("remote {other} 已存在"));
         }
     }
     if url.is_some() && !cfg.url_editable {
@@ -611,8 +650,7 @@ fn edit_remote(
     }
 
     if new != old {
-        // Also moves refs/remotes/<old>/* and the upstream of local branches.
-        git::run_verbose(r, &["remote", "rename", &old, &new])?;
+        rename_remote(r, &old, &new)?;
     }
     if let Some(u) = &url {
         git::run_verbose(r, &["remote", "set-url", &new, u])?;
@@ -2351,6 +2389,9 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
             Action::AddRemote { name, url } => {
                 let n = v::remote(name.trim())?;
                 let u = v::clone_url(&url)?;
+                if let Some(other) = remote_name_clash(r, &n, None)? {
+                    return Err(format!("remote {other} 已存在"));
+                }
                 git::run_verbose(r, &["remote", "add", &n, &u])
                     .map_err(|e| redact_credentials(&e))
             }
@@ -2360,6 +2401,15 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
             }
             Action::RemoveRemote { name } => {
                 let n = v::remote(&name)?;
+                // `git remote remove` deletes the tracking refs and branch upstreams
+                // before it finds out it can't remove a section that lives in an
+                // included / global config file: refuse before anything is touched.
+                let cfg = remote_config(r, &n);
+                if !cfg.url.is_empty() && !cfg.local {
+                    return Err(format!(
+                        "remote {n} 定义在仓库配置文件之外（include / 全局配置），无法在这里移除，请直接编辑 git 配置。未做任何改动。"
+                    ));
+                }
                 git::run_verbose(r, &["remote", "remove", &n])
             }
             Action::Fetch { remote, prune, background } => {
