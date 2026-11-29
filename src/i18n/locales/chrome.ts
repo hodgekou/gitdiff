@@ -60,6 +60,7 @@ export const m = defineMessages({
     tabCloseAria: "关闭标签页",
     tabNew: "新标签页 ({keys})",
     tabSettings: "设置 ({keys})",
+    tabNotLoaded: "{path}\n尚未加载，点击后加载",
 
     // Status bar
     statusDetached: "{sha}（游离）",
@@ -174,6 +175,7 @@ export const m = defineMessages({
     tabCloseAria: "Close tab",
     tabNew: "New Tab ({keys})",
     tabSettings: "Settings ({keys})",
+    tabNotLoaded: "{path}\nNot loaded yet: loads when opened",
 
     statusDetached: "{sha} (detached)",
     statusZoomReset: "Click to reset to 100% ({zoomIn} / {zoomOut} to adjust)",

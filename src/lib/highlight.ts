@@ -4,6 +4,9 @@ import { createHighlighterCore, type GrammarState, type HighlighterCore, type Th
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 import { bundledLanguages, bundledLanguagesInfo } from "shiki/langs";
 import { bundledThemes } from "shiki/themes";
+import { Lru } from "./lru";
+import { fingerprintLines, type LinesFingerprint } from "./textHash";
+import { isDarkTheme, subscribeTheme } from "./theme";
 
 /** One token: text + optional color + fontStyle bit flags (1 italic, 2 bold, 4 underline). */
 export interface Tok {
@@ -20,25 +23,7 @@ const LIGHT = "github-light";
 const DARK = "github-dark";
 
 // ---------------------------------------------------------------- theme
-export function isDarkTheme(): boolean {
-  if (typeof document === "undefined") return false;
-  const t = document.documentElement.getAttribute("data-theme");
-  if (t === "dark") return true;
-  if (t === "light") return false;
-  return typeof window !== "undefined" && !!window.matchMedia?.("(prefers-color-scheme: dark)").matches;
-}
-
-/** Call `cb` whenever the effective light/dark theme may have changed. */
-export function subscribeTheme(cb: () => void): () => void {
-  const mo = new MutationObserver(cb);
-  mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-  const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
-  mq?.addEventListener("change", cb);
-  return () => {
-    mo.disconnect();
-    mq?.removeEventListener("change", cb);
-  };
-}
+export { isDarkTheme, subscribeTheme };
 
 // ---------------------------------------------------------------- language detection
 const EXTRA_EXT: Record<string, string> = {
@@ -156,20 +141,24 @@ function ensure(hl: HighlighterCore, kind: "lang" | "theme", id: string): Promis
   return p;
 }
 
-// LRU cache keyed by lang|theme|text
-const CACHE_MAX = 24;
-const cache = new Map<string, LineTokens[]>();
-function cacheGet(key: string) {
-  const v = cache.get(key);
-  if (v) {
-    cache.delete(key);
-    cache.set(key, v);
-  }
-  return v;
+// Token cache: LRU bounded by an estimate of the memory the tokens take (not by entry count: one 400 KB
+// file used to cost as much as 24 small ones). Keyed by lang|theme|fingerprint of the text, so the key
+// is ~30 chars instead of a copy of the whole text.
+/** Estimated bytes of token data kept at most (≈ 4 MB of source text plus its token objects). */
+export const HIGHLIGHT_CACHE_BYTES = 8 * 1024 * 1024;
+const TOKEN_BYTES = 40; // one Tok object + its array slot
+const LINE_BYTES = 32; // one LineTokens array
+interface Cached {
+  tokens: LineTokens[];
+  bytes: number;
 }
-function cachePut(key: string, v: LineTokens[]) {
-  cache.set(key, v);
-  while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value!);
+const cache = new Lru<string, Cached>({ maxEntries: 64, maxSize: HIGHLIGHT_CACHE_BYTES, sizeOf: (c) => c.bytes });
+
+/** Estimated heap bytes of highlighted `tokens` for a text of `chars` characters. */
+function tokenBytes(tokens: LineTokens[], chars: number): number {
+  let n = 0;
+  for (const l of tokens) n += l.length;
+  return chars * 2 + n * TOKEN_BYTES + tokens.length * LINE_BYTES;
 }
 
 function convert(line: ThemedToken[], defaultFg: string): LineTokens {
@@ -219,34 +208,48 @@ function chunkEnd(lines: string[], from: number): number {
   return i;
 }
 
-/**
- * Tokenize `lines` (one text, so multi-line constructs are right) for the language of `path`.
- * Resolves to one token array per input line, or null when not highlightable (unknown language, too
- * large, error). Work is chunked so the UI stays responsive.
- */
-function cacheKey(lines: string[], path: string, dark: boolean): { key: string; lang: string; theme: string } | null {
+// Fingerprint per lines array: callers pass the same array on every render, so the text is hashed once
+// (a re-render no longer joins up to 400 KB just to look the cache up). null = too large.
+const fingerprints = new WeakMap<readonly string[], LinesFingerprint | null>();
+function fingerprintOf(lines: readonly string[]): LinesFingerprint | null {
+  let fp = fingerprints.get(lines);
+  if (fp === undefined) {
+    fp = fingerprintLines(lines, MAX_HIGHLIGHT_CHARS);
+    fingerprints.set(lines, fp);
+  }
+  return fp;
+}
+
+function cacheKey(lines: string[], path: string, dark: boolean): { key: string; lang: string; theme: string; chars: number } | null {
   const lang = langForPath(path);
   if (!lang || lines.length === 0) return null;
-  let size = 0;
-  for (const l of lines) {
-    size += l.length + 1;
-    if (size > MAX_HIGHLIGHT_CHARS) return null;
-  }
+  const fp = fingerprintOf(lines);
+  if (!fp) return null;
   const theme = dark ? DARK : LIGHT;
-  return { key: `${lang}|${theme}|${lines.join("\n")}`, lang, theme };
+  return { key: `${lang}|${theme}|${fp.key}`, lang, theme, chars: fp.chars };
+}
+
+function cacheGet(key: string, lines: readonly string[]): LineTokens[] | undefined {
+  const hit = cache.get(key)?.tokens;
+  return hit && hit.length === lines.length ? hit : undefined;
 }
 
 /** Synchronous cache lookup (lets a re-render reuse tokens without a plain-text flash). */
 export function peekHighlight(lines: string[], path: string, dark: boolean): LineTokens[] | null {
   const k = cacheKey(lines, path, dark);
-  return k ? cacheGet(k.key) ?? null : null;
+  return k ? cacheGet(k.key, lines) ?? null : null;
 }
 
+/**
+ * Tokenize `lines` (one text, so multi-line constructs are right) for the language of `path`.
+ * Resolves to one token array per input line, or null when not highlightable (unknown language, too
+ * large, error). Work is chunked so the UI stays responsive.
+ */
 export async function highlightLines(lines: string[], path: string, dark = isDarkTheme()): Promise<LineTokens[] | null> {
   const k = cacheKey(lines, path, dark);
   if (!k) return null;
-  const { key, lang, theme } = k;
-  const hit = cacheGet(key);
+  const { key, lang, theme, chars } = k;
+  const hit = cacheGet(key, lines);
   if (hit) return hit;
   try {
     const hl = await highlighter();
@@ -276,7 +279,7 @@ export async function highlightLines(lines: string[], path: string, dark = isDar
         }
       }
     }
-    cachePut(key, out);
+    cache.set(key, { tokens: out, bytes: tokenBytes(out, chars) });
     return out;
   } catch (e) {
     console.warn("highlight failed", e);

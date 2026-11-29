@@ -192,7 +192,8 @@ function onKey(e: KeyboardEvent) {
     e.stopPropagation();
     if (reload === "refresh" && !isModalOpen()) {
       const { active, refreshAll } = useRepos.getState();
-      if (active) void refreshAll(active);
+      // explicit refresh: re-read the log even if no ref moved
+      if (active) void refreshAll(active, true);
     }
     return;
   }

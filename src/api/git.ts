@@ -74,6 +74,9 @@ export interface DiffRequest {
   parent?: string | null;
   context: number;
   ignoreWhitespace: boolean;
+  /** Soft size limit in bytes (default: backend hard cap). Output above it is not read further
+   *  and the result comes back `tooLarge` — the UI offers "show anyway" with a larger limit. */
+  maxBytes?: number;
 }
 /** `lossy`: the diff is not valid UTF-8 (shown with U+FFFD) – hunk/line patches built from it would
  *  corrupt the file, so only whole-file stage / unstage / discard may be offered. */

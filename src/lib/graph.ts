@@ -51,7 +51,11 @@ export interface Segment {
 export interface GraphRow {
   /** column of the node */
   lane: number;
-  segments: Segment[];
+  /**
+   * Segments of this row in drawing order: top / converge, pass, bottom / merge. Built on access from
+   * the compact storage below (callers only read the visible rows); treat the objects as read-only.
+   */
+  readonly segments: Segment[];
   /** number of lane columns touched by this row (max lane + 1) */
   width: number;
 }
@@ -67,75 +71,168 @@ interface Slot {
   dashed: boolean;
 }
 
+// ---------------------------------------------------------------- compact storage
+//
+// "pass" segments are O(rows × lanes): every open lane passes through every row. Storing them as objects
+// cost ~60 bytes each (50k rows × 10 lanes ≈ 30 MB); here they are packed as (lane << 1 | dashed) into
+// one typed array shared by all rows (2 bytes each). Every other segment is a pure function of
+// (kind, from, to, dashed), so those are interned and shared between rows.
+
+/** Growable packed-integer buffer: Uint16 until a value needs more, then Uint32. */
+class PackedBuffer {
+  data: Uint16Array | Uint32Array = new Uint16Array(1024);
+  length = 0;
+  push(v: number) {
+    if (v > 0xffff && this.data instanceof Uint16Array) this.data = Uint32Array.from(this.data);
+    if (this.length === this.data.length) {
+      const next = this.data instanceof Uint16Array ? new Uint16Array(this.length * 2) : new Uint32Array(this.length * 2);
+      next.set(this.data);
+      this.data = next;
+    }
+    this.data[this.length++] = v;
+  }
+  /** Copy trimmed to the used length. */
+  trimmed(): Uint16Array | Uint32Array {
+    return this.data.slice(0, this.length);
+  }
+}
+
+/** Distinct segments are O(lanes²) at worst; past this many the table starts over (old objects stay valid). */
+const MAX_INTERNED = 50_000;
+const interned = new Map<string, Segment>();
+/** Shared Segment object for (kind, from, to, dashed); `color` follows from the kind. */
+function seg(kind: SegmentKind, from: number, to: number, dashed: boolean): Segment {
+  const key = `${kind}${from},${to}${dashed ? "d" : ""}`;
+  let s = interned.get(key);
+  if (!s) {
+    if (interned.size >= MAX_INTERNED) interned.clear();
+    // color: merge → target lane, everything else → the lane it starts in
+    s = { kind, from, to, color: kind === "merge" ? to : from, dashed };
+    interned.set(key, s);
+  }
+  return s;
+}
+
+/** pass segments of all rows: shared, filled in after the layout pass */
+interface PassStore {
+  data: Uint16Array | Uint32Array;
+}
+
+class Row implements GraphRow {
+  lane: number;
+  width: number;
+  /** non-pass segments; the first `head` are top / converge, then bottom / merge */
+  private readonly own: Segment[];
+  private readonly head: number;
+  private readonly store: PassStore;
+  /** this row's pass segments: store.data[p0 .. p1) */
+  private readonly p0: number;
+  private readonly p1: number;
+
+  constructor(lane: number, width: number, own: Segment[], head: number, store: PassStore, p0: number, p1: number) {
+    this.lane = lane;
+    this.width = width;
+    this.own = own;
+    this.head = head;
+    this.store = store;
+    this.p0 = p0;
+    this.p1 = p1;
+  }
+
+  get segments(): Segment[] {
+    const out = this.own.slice(0, this.head);
+    const d = this.store.data;
+    for (let i = this.p0; i < this.p1; i++) {
+      const lane = d[i] >>> 1;
+      out.push(seg("pass", lane, lane, (d[i] & 1) === 1));
+    }
+    for (let i = this.head; i < this.own.length; i++) out.push(this.own[i]);
+    return out;
+  }
+}
+
+const EMPTY: Segment[] = [];
+
 export function computeGraph(nodes: readonly GraphNode[]): GraphLayout {
   const lanes: (Slot | null)[] = [];
   const rows: GraphRow[] = new Array(nodes.length);
+  const pass = new PackedBuffer();
+  const store: PassStore = { data: pass.data };
   let maxWidth = 0;
+  const reserved = new Set<number>(); // lanes freed in the current row; not reusable until the next row
+  const seen = new Set<string>();
 
-  const firstFree = (from: number, reserved: Set<number>) => {
+  const firstFree = (from: number) => {
     for (let i = from; i < lanes.length; i++) if (lanes[i] === null && !reserved.has(i)) return i;
     return lanes.length;
   };
 
   for (let r = 0; r < nodes.length; r++) {
     const node = nodes[r];
-    const segments: Segment[] = [];
+    let own: Segment[] | null = null;
+    const add = (s: Segment) => (own ??= []).push(s);
+    let width = 0;
 
-    // Lanes waiting for this commit.
-    const expecting: number[] = [];
-    for (let i = 0; i < lanes.length; i++) if (lanes[i]?.sha === node.sha) expecting.push(i);
-
-    let lane: number;
-    const reserved = new Set<number>(); // freed in this row; not reusable until next row
-    if (expecting.length > 0) {
-      lane = expecting[0];
-      segments.push({ kind: "top", from: lane, to: lane, color: lane, dashed: lanes[lane]!.dashed });
-      for (let k = 1; k < expecting.length; k++) {
-        const l = expecting[k];
-        segments.push({ kind: "converge", from: l, to: lane, color: l, dashed: lanes[l]!.dashed });
-        lanes[l] = null;
-        reserved.add(l);
+    // Lanes waiting for this commit (the first one is the node's lane).
+    let lane = -1;
+    reserved.clear();
+    for (let i = 0; i < lanes.length; i++) {
+      const s = lanes[i];
+      if (s?.sha !== node.sha) continue;
+      if (lane < 0) {
+        lane = i;
+        add(seg("top", i, i, s.dashed));
+      } else {
+        add(seg("converge", i, lane, s.dashed));
+        lanes[i] = null;
+        reserved.add(i);
       }
-    } else {
-      lane = firstFree(0, reserved);
+      width = Math.max(width, i + 1);
     }
+    if (lane < 0) lane = firstFree(0);
+    const head = own ? (own as Segment[]).length : 0;
 
     // Everything else just passes through.
+    const p0 = pass.length;
     for (let i = 0; i < lanes.length; i++) {
       const s = lanes[i];
       if (s && i !== lane && s.sha !== node.sha) {
-        segments.push({ kind: "pass", from: i, to: i, color: i, dashed: s.dashed });
+        pass.push((i << 1) | (s.dashed ? 1 : 0));
+        width = Math.max(width, i + 1);
       }
     }
+    const p1 = pass.length;
 
-    // Parents.
+    // Parents (duplicates ignored).
     const dashed = !!node.dashed;
-    const seen = new Set<string>();
-    const parents = node.parents.filter((p) => (seen.has(p) ? false : (seen.add(p), true)));
-    if (parents.length > 0) {
-      lanes[lane] = { sha: parents[0], dashed };
-      segments.push({ kind: "bottom", from: lane, to: lane, color: lane, dashed });
-    } else if (lane < lanes.length) {
-      lanes[lane] = null;
-    }
-    for (let k = 1; k < parents.length; k++) {
-      const p = parents[k];
+    seen.clear();
+    let k = 0;
+    for (const p of node.parents) {
+      if (seen.has(p)) continue;
+      seen.add(p);
+      if (k++ === 0) {
+        lanes[lane] = { sha: p, dashed };
+        add(seg("bottom", lane, lane, dashed));
+        continue;
+      }
       let target = lanes.findIndex((s, i) => i !== lane && s?.sha === p);
       if (target < 0) {
-        target = firstFree(lane + 1, reserved);
+        target = firstFree(lane + 1);
         lanes[target] = { sha: p, dashed };
       }
-      segments.push({ kind: "merge", from: lane, to: target, color: target, dashed });
+      add(seg("merge", lane, target, dashed));
+      width = Math.max(width, target + 1);
     }
+    if (k === 0 && lane < lanes.length) lanes[lane] = null;
 
     while (lanes.length > 0 && lanes[lanes.length - 1] === null) lanes.pop();
 
-    let width = lane + 1;
-    for (const s of segments) width = Math.max(width, s.from + 1, s.to + 1);
+    width = Math.max(width, lane + 1);
     maxWidth = Math.max(maxWidth, width);
-    rows[r] = { lane, segments, width };
+    rows[r] = new Row(lane, width, own ?? EMPTY, head, store, p0, p1);
   }
 
+  store.data = pass.trimmed();
   return { rows, maxWidth };
 }
 

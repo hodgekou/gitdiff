@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { UiLayer, Splitter } from "./components/ui";
-import { useRepos, scheduleRefresh, setBootOrder } from "./store/repo";
+import { backgroundLimit, useRepos, scheduleRefresh, setBootOrder, startTabSweep } from "./store/repo";
 import { useSettings } from "./store/settings";
 import { git } from "./api/git";
 import { fetchAll, isBusy } from "./store/ops";
@@ -72,14 +72,17 @@ async function boot() {
   const cli = await git.initialPath().catch(() => null);
   const wantActive = cli ? null : s.activeTab;
   const { openRepoDetailed, setActive } = useRepos.getState();
-  // Restore all tabs in parallel, in their saved order, without flipping the active tab through each.
+  // Restore all tabs in their saved order, without flipping the active tab through each. Only the active
+  // tab is loaded (right away); the others are resolved, trust-checked and watched, at most a few at a time
+  // (backgroundLimit), and load their commits / status on first activation.
   // Until a saved tab resolves it counts as "missing", so a persist meanwhile keeps it; tabs that fail
   // (path gone / drive not mounted, check failed) stay saved for the next start. Declined = dropped.
   setBootOrder(saved);
   useRepos.setState({ missing: [...saved] });
   const results = await Promise.all(
     saved.map(async (p) => {
-      const r = await openRepoDetailed(p, { activate: p === wantActive, boot: true });
+      const open = () => openRepoDetailed(p, { activate: p === wantActive, boot: true });
+      const r = await (p === wantActive ? open() : backgroundLimit.run(open));
       if ("error" in r && r.error === "declined") useRepos.getState().forgetMissing(p);
       return r;
     }),
@@ -139,6 +142,8 @@ function useBoot() {
       subscribe<string>("menu-action", (action) => {
         if (action === "undo" || action === "redo") routeUndo(action, true);
       }),
+      // unload the heavy data of tabs left inactive for long (one interval for all tabs)
+      startTabSweep(),
     ];
     return () => subs.forEach((dispose) => dispose());
   }, []);
@@ -173,35 +178,40 @@ export default function App() {
   const terminalHeight = useSettings((s) => s.terminalHeight);
   const set = useSettings((s) => s.set);
 
+  // The repo view and the welcome / new tab page share one tree: `.app-main` (and the terminals inside
+  // it) stays mounted, only hidden, while no repo is active, so opening a new tab (⌘T / +) never
+  // unmounts a terminal (that would kill its shell). Each `{cond && …}` keeps its slot, so the
+  // terminals' position in the tree never changes.
   return (
     <div className="app">
       <TabBar />
-      {active ? (
-        <>
-          <Toolbar />
-          <div className="app-main">
-            <div className="app-left" style={{ width: collapsed ? 48 : sidebarWidth }}>
-              <Sidebar />
-            </div>
-            {!collapsed && (
-              <Splitter dir="x" onDrag={(d) => set({ sidebarWidth: Math.max(180, Math.min(520, sidebarWidthAtDrag + d)) })} onEnd={() => (sidebarWidthAtDrag = useSettings.getState().sidebarWidth)} />
-            )}
-            <div className="app-center">
-              <div className="app-center-body">{center === "diff" ? <DiffView /> : <CommitGraph />}</div>
-              {/* Keep one terminal per open repo mounted so sessions survive tab switches. */}
-              {tabs.map((root) => (
-                <TerminalHost key={root} root={root} visible={root === active && !!terminalOpen} height={terminalHeight} />
-              ))}
-            </div>
-            <Splitter dir="x" onDrag={(d) => set({ rightWidth: Math.max(280, Math.min(720, rightWidthAtDrag - d)) })} onEnd={() => (rightWidthAtDrag = useSettings.getState().rightWidth)} />
-            <div className="app-right" style={{ width: rightWidth }}>
-              <RightPanel />
-            </div>
+      {active && <Toolbar />}
+      <div className="app-main" style={active ? undefined : { display: "none" }}>
+        {active && (
+          <div className="app-left" style={{ width: collapsed ? 48 : sidebarWidth }}>
+            <Sidebar />
           </div>
-        </>
-      ) : (
-        <Welcome />
-      )}
+        )}
+        {active && !collapsed && (
+          <Splitter dir="x" onDrag={(d) => set({ sidebarWidth: Math.max(180, Math.min(520, sidebarWidthAtDrag + d)) })} onEnd={() => (sidebarWidthAtDrag = useSettings.getState().sidebarWidth)} />
+        )}
+        <div className="app-center">
+          {active && <div className="app-center-body">{center === "diff" ? <DiffView /> : <CommitGraph />}</div>}
+          {/* Keep one terminal per open repo mounted so sessions survive tab switches (unmounted = shell killed, on tab close). */}
+          {tabs.map((root) => (
+            <TerminalHost key={root} root={root} visible={root === active && !!terminalOpen} height={terminalHeight} />
+          ))}
+        </div>
+        {active && (
+          <Splitter dir="x" onDrag={(d) => set({ rightWidth: Math.max(280, Math.min(720, rightWidthAtDrag - d)) })} onEnd={() => (rightWidthAtDrag = useSettings.getState().rightWidth)} />
+        )}
+        {active && (
+          <div className="app-right" style={{ width: rightWidth }}>
+            <RightPanel />
+          </div>
+        )}
+      </div>
+      {!active && <Welcome />}
       <StatusBar />
       <BindDialogHost />
       <UiLayer />

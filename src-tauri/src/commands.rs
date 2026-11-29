@@ -86,18 +86,38 @@ pub struct RepoState {
     user_email: Option<String>,
 }
 
-#[derive(Serialize)]
+/// A commit of the graph (`Commit` in src/api/git.ts), borrowing every string from
+/// git's output: `log` serializes straight from that buffer, with no per-commit
+/// allocations and no intermediate `Vec` (see `log_json`).
+#[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct Commit {
-    sha: String,
-    parents: Vec<String>,
-    author: String,
-    email: String,
+pub struct Commit<'a> {
+    sha: &'a str,
+    parents: Parents<'a>,
+    author: &'a str,
+    email: &'a str,
     time: i64,
-    committer: String,
-    committer_email: String,
+    committer: &'a str,
+    committer_email: &'a str,
     commit_time: i64,
-    subject: String,
+    subject: &'a str,
+}
+
+/// `%P` (space-separated parent shas), serialized as a JSON array.
+#[derive(Debug, PartialEq)]
+pub struct Parents<'a>(&'a str);
+
+impl Serialize for Parents<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(self.0.split_whitespace())
+    }
+}
+
+impl Parents<'_> {
+    #[cfg(test)]
+    fn list(&self) -> Vec<&str> {
+        self.0.split_whitespace().collect()
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -153,6 +173,20 @@ pub struct DiffRequest {
     parent: Option<String>, // commit kind: parent sha, None = root, "EMPTY" = empty tree
     context: u32,
     ignore_whitespace: bool,
+    /// Soft output limit in bytes (clamped to `MAX_DIFF`, the default): more output is
+    /// not read and the result is `too_large`.
+    #[serde(default)]
+    max_bytes: Option<f64>,
+}
+
+impl DiffRequest {
+    /// The effective output limit.
+    fn limit(&self) -> usize {
+        match self.max_bytes {
+            Some(n) if n.is_finite() && n >= 0.0 => (n.min(MAX_DIFF as f64)) as usize,
+            _ => MAX_DIFF,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -208,27 +242,38 @@ pub struct HistoryEntry {
 
 /// Parse `git log -z --format=LOG_FORMAT` output: NUL-separated fields, `LOG_FIELDS`
 /// per commit (the last field of a record is followed by git's `-z` record NUL).
-fn parse_log(out: &str) -> Vec<Commit> {
+/// Lazy: commits borrow from `out`.
+fn parse_log(out: &str) -> impl Iterator<Item = Commit<'_>> {
     let out = out.strip_suffix('\0').unwrap_or(out);
-    if out.is_empty() {
-        return Vec::new();
-    }
-    let toks: Vec<&str> = out.split('\0').collect();
-    let (records, _) = toks.as_chunks::<LOG_FIELDS>();
-    records
-        .iter()
-        .map(|f| Commit {
-            sha: f[0].trim_start_matches(['\n', '\r']).to_string(),
-            parents: f[1].split_whitespace().map(String::from).collect(),
-            author: f[2].to_string(),
-            email: f[3].to_string(),
+    let mut toks = out.split('\0').filter(|_| !out.is_empty());
+    std::iter::from_fn(move || {
+        // An incomplete trailing record (which git never writes) is dropped.
+        let mut f = [""; LOG_FIELDS];
+        for field in f.iter_mut() {
+            *field = toks.next()?;
+        }
+        Some(Commit {
+            sha: f[0].trim_start_matches(['\n', '\r']),
+            parents: Parents(f[1]),
+            author: f[2],
+            email: f[3],
             time: f[4].parse().unwrap_or(0),
-            committer: f[5].to_string(),
-            committer_email: f[6].to_string(),
+            committer: f[5],
+            committer_email: f[6],
             commit_time: f[7].parse().unwrap_or(0),
-            subject: f[8].to_string(),
+            subject: f[8],
         })
-        .collect()
+    })
+}
+
+/// Serializes the commits of a `git log` output as a JSON array, without collecting
+/// them first.
+struct LogJson<'a>(&'a str);
+
+impl Serialize for LogJson<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(parse_log(self.0))
+    }
 }
 
 /// Parse `--name-status -z` output.
@@ -306,9 +351,9 @@ fn has_unmerged(repo: &Path) -> bool {
     git::try_run(repo, &["ls-files", "-u", "-z"]).is_some_and(|s| !s.is_empty())
 }
 
-/// The operation in progress, as reported to the UI (`Operation` in git.ts).
-fn operation_in_progress(repo: &Path) -> Option<&'static str> {
-    let gd = git_dir(repo);
+/// The operation in progress, as reported to the UI (`Operation` in git.ts). `gd` is
+/// the repository's (absolute) git dir.
+fn operation_in_progress(repo: &Path, gd: &Path) -> Option<&'static str> {
     if gd.join("rebase-apply").join("applying").exists() {
         return Some("am");
     }
@@ -423,120 +468,232 @@ pub async fn clone_repo(url: String, parent: String, name: String) -> CmdResult<
 
 #[tauri::command]
 pub async fn repo_state(repo: String) -> CmdResult<RepoState> {
-    blocking(move || {
-        let repo = v::dir(&repo)?;
-        let branch = git::try_run(&repo, &["symbolic-ref", "-q", "--short", "HEAD"])
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let sha = git::try_run(&repo, &["rev-parse", "-q", "--verify", "HEAD"])
-            .map(|s| s.trim().to_string());
-        let detached = branch.is_none() && sha.is_some();
-
-        let fmt = "%(refname)%00%(objectname)%00%(*objectname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(HEAD)";
-        let out = git::run(
-            &repo,
-            &["for-each-ref", &format!("--format={fmt}"), "refs/heads", "refs/remotes", "refs/tags"],
-        )?;
-        let mut refs = Vec::new();
-        for line in out.lines() {
-            let f: Vec<&str> = line.split('\0').collect();
-            if f.len() < 6 {
-                continue;
-            }
-            let full = f[0];
-            let target = if f[2].is_empty() { f[1] } else { f[2] };
-            let (kind, name, remote) = if let Some(n) = full.strip_prefix("refs/heads/") {
-                ("local", n.to_string(), None)
-            } else if let Some(n) = full.strip_prefix("refs/remotes/") {
-                if n.ends_with("/HEAD") {
-                    continue;
-                }
-                let remote = n.split('/').next().map(String::from);
-                ("remote", n.to_string(), remote)
-            } else if let Some(n) = full.strip_prefix("refs/tags/") {
-                ("tag", n.to_string(), None)
-            } else {
-                continue;
-            };
-            let (ahead, behind, gone) = parse_track(f[4]);
-            refs.push(RefInfo {
-                kind,
-                name,
-                full: full.to_string(),
-                sha: target.to_string(),
-                remote,
-                upstream: Some(f[3].to_string()).filter(|s| !s.is_empty()),
-                ahead,
-                behind,
-                gone,
-                is_head: f[5] == "*",
-            });
-        }
-
-        let stash_out = git::try_run(
-            &repo,
-            &["stash", "list", "--format=%H%x00%P%x00%ct%x00%s"],
-        )
-        .unwrap_or_default();
-        let stashes = stash_out
-            .lines()
-            .enumerate()
-            .filter_map(|(i, l)| {
-                let f: Vec<&str> = l.splitn(4, '\0').collect();
-                (f.len() == 4).then(|| StashInfo {
-                    index: i as u32,
-                    sha: f[0].to_string(),
-                    parents: f[1].split_whitespace().map(String::from).collect(),
-                    time: f[2].parse().unwrap_or(0),
-                    message: f[3].to_string(),
-                })
-            })
-            .collect();
-
-        let remotes = git::try_run(&repo, &["remote"])
-            .unwrap_or_default()
-            .lines()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-
-        let operation = operation_in_progress(&repo);
-
-        let submodules = if repo.join(".gitmodules").exists() {
-            // `-z`: each entry is `key\nvalue\0`, so paths with spaces stay intact.
-            git::try_run(
-                &repo,
-                &["config", "-z", "--file", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$"],
-            )
-            .unwrap_or_default()
-            .split('\0')
-            .filter_map(|e| e.split_once('\n').map(|(_, p)| p.to_string()))
-            .filter(|p| !p.is_empty())
-            .collect()
-        } else {
-            Vec::new()
-        };
-
-        let user_name = git::try_run(&repo, &["config", "user.name"]).map(|s| s.trim().to_string());
-        let user_email = git::try_run(&repo, &["config", "user.email"]).map(|s| s.trim().to_string());
-
-        Ok(RepoState {
-            head: HeadInfo { branch, sha, detached },
-            refs,
-            stashes,
-            remotes,
-            operation,
-            submodules,
-            user_name,
-            user_email,
-        })
-    })
-    .await
+    blocking(move || repo_state_sync(&v::dir(&repo)?)).await
 }
 
-/// Commit graph data. `tips` empty => all branches, remotes, tags and HEAD.
+/// One `RefInfo` from a `for-each-ref` line (`REF_FORMAT` fields), None for refs the UI
+/// doesn't list (`<remote>/HEAD`, refs outside heads / remotes / tags).
+fn parse_ref_line(line: &str) -> Option<RefInfo> {
+    let f: Vec<&str> = line.split('\0').collect();
+    if f.len() < 6 {
+        return None;
+    }
+    let full = f[0];
+    let target = if f[2].is_empty() { f[1] } else { f[2] };
+    let (kind, name, remote) = if let Some(n) = full.strip_prefix("refs/heads/") {
+        ("local", n.to_string(), None)
+    } else if let Some(n) = full.strip_prefix("refs/remotes/") {
+        if n.ends_with("/HEAD") {
+            return None;
+        }
+        let remote = n.split('/').next().map(String::from);
+        ("remote", n.to_string(), remote)
+    } else {
+        ("tag", full.strip_prefix("refs/tags/")?.to_string(), None)
+    };
+    let (ahead, behind, gone) = parse_track(f[4]);
+    Some(RefInfo {
+        kind,
+        name,
+        full: full.to_string(),
+        sha: target.to_string(),
+        remote,
+        upstream: Some(f[3].to_string()).filter(|s| !s.is_empty()),
+        ahead,
+        behind,
+        gone,
+        is_head: f[5] == "*",
+    })
+}
+
+/// `for-each-ref` format for `parse_ref_line`. `%(upstream:track)` (ahead / behind per
+/// tracking branch) is most of the command's cost, but measured at ~35 ms for 150
+/// tracking branches on a 20k-commit repository, so it stays (the UI shows it on every
+/// branch).
+const REF_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(HEAD)";
+
+/// user.name / user.email / remote names from one `git config -z --get-regexp` (instead
+/// of `git config user.name`, `git config user.email` and `git remote`).
+#[derive(Default, Debug, PartialEq)]
+struct ConfigInfo {
+    user_name: Option<String>,
+    user_email: Option<String>,
+    /// Sorted and unique, like `git remote`.
+    remotes: Vec<String>,
+}
+
+const CONFIG_REGEXP: &str = r"^(user\.(name|email)$|remote\..+\.)";
+
+/// Parse `git config -z --get-regexp CONFIG_REGEXP`: `key\nvalue\0` per entry, `key\0`
+/// for a key without value. Like `git config <key>`, the last value wins, and a last
+/// entry without value (which `git config <key>` rejects) gives None.
+fn parse_config_info(out: &str) -> ConfigInfo {
+    let mut info = ConfigInfo::default();
+    for entry in out.split('\0').filter(|e| !e.is_empty()) {
+        let (key, value) = match entry.split_once('\n') {
+            Some((k, v)) => (k, Some(v.trim().to_string())),
+            None => (entry, None),
+        };
+        match key {
+            "user.name" => info.user_name = value,
+            "user.email" => info.user_email = value,
+            // `remote.<name>.<var>`: the name (a subsection, may contain dots) is
+            // everything between the first and the last dot.
+            _ => {
+                if let Some((name, _)) = key
+                    .strip_prefix("remote.")
+                    .and_then(|rest| rest.rsplit_once('.'))
+                {
+                    if !name.is_empty() {
+                        info.remotes.push(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    info.remotes.sort();
+    info.remotes.dedup();
+    info
+}
+
+/// `repo_state` without the thread hop. Typically 4 git processes (rev-parse,
+/// symbolic-ref, for-each-ref, config), plus one when there are stashes and one when
+/// there is a .gitmodules.
+fn repo_state_sync(repo: &Path) -> CmdResult<RepoState> {
+    // git dir and HEAD's commit in one process. With an unborn HEAD `--verify` fails
+    // after the git dir was printed.
+    let rp = git::exec(
+        repo,
+        &["rev-parse", "--absolute-git-dir", "-q", "--verify", "HEAD"],
+        None,
+    )?;
+    let rp_out = rp.stdout_str();
+    let mut rp_lines = rp_out.lines();
+    let gd = rp_lines
+        .next()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo.join(".git"));
+    let sha = rp_lines
+        .next()
+        .filter(|_| rp.code == 0)
+        .map(|s| s.trim().to_string());
+    let branch = git::try_run(repo, &["symbolic-ref", "-q", "--short", "HEAD"])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let detached = branch.is_none() && sha.is_some();
+
+    // refs/stash too, only to know whether listing stashes is needed at all.
+    let out = git::run(
+        repo,
+        &[
+            "for-each-ref",
+            REF_FORMAT,
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+            "refs/stash",
+        ],
+    )?;
+    let mut has_stash = false;
+    let mut refs = Vec::new();
+    for line in out.lines() {
+        match parse_ref_line(line) {
+            Some(r) => refs.push(r),
+            None => has_stash |= line.starts_with("refs/stash\0"),
+        }
+    }
+
+    // What `git stash list` runs, minus its extra process: the reflog of refs/stash.
+    let stash_out = if has_stash {
+        git::try_run(
+            repo,
+            &[
+                "log",
+                "-g",
+                "--first-parent",
+                "--format=%H%x00%P%x00%ct%x00%s",
+                "refs/stash",
+                "--",
+            ],
+        )
+        .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let stashes = stash_out
+        .lines()
+        .enumerate()
+        .filter_map(|(i, l)| {
+            let f: Vec<&str> = l.splitn(4, '\0').collect();
+            (f.len() == 4).then(|| StashInfo {
+                index: i as u32,
+                sha: f[0].to_string(),
+                parents: f[1].split_whitespace().map(String::from).collect(),
+                time: f[2].parse().unwrap_or(0),
+                message: f[3].to_string(),
+            })
+        })
+        .collect();
+
+    let config = parse_config_info(
+        &git::try_run(repo, &["config", "-z", "--get-regexp", CONFIG_REGEXP]).unwrap_or_default(),
+    );
+
+    let operation = operation_in_progress(repo, &gd);
+
+    let submodules = if repo.join(".gitmodules").exists() {
+        // `-z`: each entry is `key\nvalue\0`, so paths with spaces stay intact.
+        git::try_run(
+            repo,
+            &[
+                "config",
+                "-z",
+                "--file",
+                ".gitmodules",
+                "--get-regexp",
+                r"^submodule\..*\.path$",
+            ],
+        )
+        .unwrap_or_default()
+        .split('\0')
+        .filter_map(|e| e.split_once('\n').map(|(_, p)| p.to_string()))
+        .filter(|p| !p.is_empty())
+        .collect()
+    } else {
+        Vec::new()
+    };
+
+    Ok(RepoState {
+        head: HeadInfo {
+            branch,
+            sha,
+            detached,
+        },
+        refs,
+        stashes,
+        remotes: config.remotes,
+        operation,
+        submodules,
+        user_name: config.user_name,
+        user_email: config.user_email,
+    })
+}
+
+/// Commit graph data. `tips` empty => all branches, remotes, tags and HEAD. Returns the
+/// JSON of `Commit[]` (pre-serialized: see `log_json`).
 #[tauri::command]
-pub async fn log(repo: String, tips: Vec<String>, limit: u32) -> CmdResult<Vec<Commit>> {
+pub async fn log(repo: String, tips: Vec<String>, limit: u32) -> CmdResult<tauri::ipc::Response> {
+    log_json(repo, tips, limit)
+        .await
+        .map(tauri::ipc::Response::new)
+}
+
+/// `log` as a JSON string. Serialized straight from git's output: for 5000 commits that
+/// avoids ~40k small allocations, a ~1 MB copy of the output and a ~1.9 MB owned
+/// `Vec<Commit>` (`perf_repo_state_and_log` in the tests measures it).
+pub async fn log_json(repo: String, tips: Vec<String>, limit: u32) -> CmdResult<String> {
     blocking(move || {
         let repo = v::dir(&repo)?;
         let tips = tips
@@ -548,23 +705,33 @@ pub async fn log(repo: String, tips: Vec<String>, limit: u32) -> CmdResult<Vec<C
         let mut args: Vec<&str> = vec!["log", "-z", "--date-order", &limit, &fmt];
         if tips.is_empty() {
             args.extend(["--branches", "--remotes", "--tags"]);
-            if head_exists(&repo) {
-                args.push("HEAD");
-            }
         } else {
             args.extend(tips.iter().map(String::as_str));
         }
-        args.push("--");
-        match git::exec(&repo, &args, None) {
-            Ok(o) if o.code == 0 => Ok(parse_log(&o.stdout_str())),
-            // Empty repository / no refs at all.
-            Ok(o) if !head_exists(&repo) && tips.is_empty() => {
-                let _ = o;
-                Ok(Vec::new())
-            }
-            Ok(o) => Err(o.message()),
-            Err(e) => Err(e),
+        let rest = args.len();
+        // HEAD is included optimistically (one process instead of checking first);
+        // only an unborn HEAD makes this fail.
+        if tips.is_empty() {
+            args.push("HEAD");
         }
+        args.push("--");
+        let mut o = git::exec(&repo, &args, None)?;
+        if o.code != 0 && tips.is_empty() && !head_exists(&repo) {
+            args.remove(rest);
+            o = git::exec(&repo, &args, None)?;
+            // Empty repository / no refs at all.
+            if o.code != 0 {
+                return Ok("[]".to_string());
+            }
+        }
+        if o.code != 0 {
+            return Err(o.message());
+        }
+        // No copy of the output when it is valid UTF-8 (git's `i18n.logOutputEncoding`
+        // is UTF-8; only broken commits can make it invalid).
+        let out = String::from_utf8(o.stdout)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        serde_json::to_string(&LogJson(&out)).map_err(|e| e.to_string())
     })
     .await
 }
@@ -738,7 +905,7 @@ pub async fn status(repo: String) -> CmdResult<WorkStatus> {
     .await
 }
 
-/// Largest diff output we hand to the UI.
+/// Largest diff output we hand to the UI (hard cap of `DiffRequest::max_bytes`).
 const MAX_DIFF: usize = 40 * 1024 * 1024;
 
 /// Error for an untracked directory entry (`?? nested/`): git lists untracked folders
@@ -760,6 +927,7 @@ pub async fn diff(repo: String, req: DiffRequest) -> CmdResult<DiffResult> {
         let path = v::rel_path(&req.path)?;
         let old_path = req.old_path.as_deref().map(v::rel_path).transpose()?;
         let ctx = format!("-U{}", req.context.min(1_000_000));
+        let limit = req.limit();
         let too_large = || DiffResult {
             text: String::new(),
             binary: false,
@@ -848,12 +1016,14 @@ pub async fn diff(repo: String, req: DiffRequest) -> CmdResult<DiffResult> {
             args.push(path);
         }
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-        let out = git::exec_literal(&repo, &argv, None)?;
+        // Never more than `limit` bytes in memory: git is stopped at the limit.
+        let capped = git::exec_capped(&repo, &argv, git::Pathspec::Literal, &[], limit)?;
+        if capped.truncated {
+            return Ok(too_large());
+        }
+        let out = capped.out;
         if !ok_codes.contains(&out.code) {
             return Err(out.message());
-        }
-        if out.stdout.len() > MAX_DIFF {
-            return Ok(too_large());
         }
         let (text, lossy) = match String::from_utf8(out.stdout) {
             Ok(t) => (t, false),
@@ -899,20 +1069,17 @@ pub async fn file_content(repo: String, rev: Option<String>, path: String) -> Cm
                 } else {
                     format!("{}:{path}", v::rev(r)?)
                 };
-                // Check the blob size first so a huge file is never read into memory.
-                let size = git::exec(&repo, &["cat-file", "-s", &spec], None)?;
-                if size.code != 0 {
-                    return Err(size.message());
-                }
-                let n: u64 = size.stdout_str().trim().parse().unwrap_or(0);
-                if n > MAX as u64 {
+                // Read at most MAX bytes: a huge blob is never read into memory (and no
+                // separate `cat-file -s` process is needed to check its size first).
+                let o =
+                    git::exec_capped(&repo, &["show", &spec], git::Pathspec::Default, &[], MAX)?;
+                if o.truncated {
                     return Err("文件过大".into());
                 }
-                let o = git::exec(&repo, &["show", &spec], None)?;
-                if o.code != 0 {
-                    return Err(o.message());
+                if o.out.code != 0 {
+                    return Err(o.out.message());
                 }
-                o.stdout
+                o.out.stdout
             }
         };
         if bytes.len() > MAX {
@@ -931,6 +1098,9 @@ const NULL_DEVICE: &str = "NUL";
 #[cfg(not(windows))]
 const NULL_DEVICE: &str = "/dev/null";
 
+/// Largest `blame --porcelain` output read (~2x the file plus a header per line group).
+const MAX_BLAME: usize = 64 * 1024 * 1024;
+
 #[tauri::command]
 pub async fn blame(repo: String, rev: Option<String>, path: String) -> CmdResult<BlameResult> {
     blocking(move || {
@@ -944,24 +1114,26 @@ pub async fn blame(repo: String, rev: Option<String>, path: String) -> CmdResult
         }
         args.push("--");
         args.push(&path);
-        let mut o = git::exec_literal(&repo, &args, None)?;
+        let lit = git::Pathspec::Literal;
+        let mut o = git::exec_capped(&repo, &args, lit, &[], MAX_BLAME)?;
         // A global `blame.ignoreRevsFile` (common: `.git-blame-ignore-revs`) makes blame
         // fail in every repository that lacks the file, and `-c blame.ignoreRevsFile=`
         // can't clear it. Retry once without the global config (git >= 2.32); our own
         // `-c` settings still apply.
-        if o.code != 0 && o.stderr.contains("could not open object name list") {
-            o = git::exec_env(
-                &repo,
-                &args,
-                None,
-                git::Pathspec::Literal,
-                &[("GIT_CONFIG_GLOBAL", NULL_DEVICE)],
-            )?;
+        if !o.truncated
+            && o.out.code != 0
+            && o.out.stderr.contains("could not open object name list")
+        {
+            let env = [("GIT_CONFIG_GLOBAL", NULL_DEVICE)];
+            o = git::exec_capped(&repo, &args, lit, &env, MAX_BLAME)?;
         }
-        if o.code != 0 {
-            return Err(o.message());
+        if o.truncated {
+            return Err("文件过大".into());
         }
-        let out = o.stdout_str();
+        if o.out.code != 0 {
+            return Err(o.out.message());
+        }
+        let out = o.out.stdout_str();
         let mut commits: HashMap<String, BlameCommit> = HashMap::new();
         let mut lines = Vec::new();
         let mut cur = String::new();
@@ -2369,13 +2541,312 @@ mod tests {
 
     #[test]
     fn parses_log_records() {
-        let out = "abc\0p1 p2\0Ann\0a@x\x00100\0Bob\0b@x\x00200\0Merge stuff\0def\0\0A\x1enn\0a@x\x00100\0Ann\0a@x\x00100\0ro\x1eot\0";
-        let c = parse_log(out);
+        let out = "abc\0p1 p2\0Ann\0a@x\x00100\0Bob\0b@x\x00200\0Merge stuff\0\ndef\0\0A\x1enn\0a@x\x00100\0Ann\0a@x\x00100\0ro\x1eot\0";
+        let c: Vec<Commit> = parse_log(out).collect();
         assert_eq!(c.len(), 2);
-        assert_eq!(c[0].parents, vec!["p1", "p2"]);
-        assert_eq!(c[1].parents.len(), 0);
+        assert_eq!(c[0].parents.list(), vec!["p1", "p2"]);
+        assert_eq!(c[1].sha, "def");
+        assert!(c[1].parents.list().is_empty());
         assert_eq!(c[1].subject, "ro\x1eot");
         assert_eq!(c[1].author, "A\x1enn");
-        assert!(parse_log("").is_empty());
+        assert_eq!(parse_log("").count(), 0);
+        assert_eq!(parse_log("\0").count(), 0);
+        // Same JSON as the former owned `Commit` struct.
+        let json: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&LogJson(out)).unwrap()).unwrap();
+        assert_eq!(
+            json[0],
+            serde_json::json!({
+                "sha": "abc", "parents": ["p1", "p2"], "author": "Ann", "email": "a@x",
+                "time": 100, "committer": "Bob", "committerEmail": "b@x", "commitTime": 200,
+                "subject": "Merge stuff"
+            })
+        );
+        assert_eq!(json[1]["parents"], serde_json::json!([]));
+        assert_eq!(serde_json::to_string(&LogJson("")).unwrap(), "[]");
+    }
+
+    /// `repo_state` before the process consolidation (8-10 git processes), kept to
+    /// check that the consolidated version reports exactly the same.
+    fn legacy_repo_state(repo: &Path) -> RepoState {
+        let branch = git::try_run(repo, &["symbolic-ref", "-q", "--short", "HEAD"])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let sha = git::try_run(repo, &["rev-parse", "-q", "--verify", "HEAD"])
+            .map(|s| s.trim().to_string());
+        let detached = branch.is_none() && sha.is_some();
+        let fmt = "%(refname)%00%(objectname)%00%(*objectname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(HEAD)";
+        let out = git::run(
+            repo,
+            &[
+                "for-each-ref",
+                &format!("--format={fmt}"),
+                "refs/heads",
+                "refs/remotes",
+                "refs/tags",
+            ],
+        )
+        .unwrap();
+        let refs = out.lines().filter_map(parse_ref_line).collect();
+        let stash_out = git::try_run(repo, &["stash", "list", "--format=%H%x00%P%x00%ct%x00%s"])
+            .unwrap_or_default();
+        let stashes = stash_out
+            .lines()
+            .enumerate()
+            .filter_map(|(i, l)| {
+                let f: Vec<&str> = l.splitn(4, '\0').collect();
+                (f.len() == 4).then(|| StashInfo {
+                    index: i as u32,
+                    sha: f[0].to_string(),
+                    parents: f[1].split_whitespace().map(String::from).collect(),
+                    time: f[2].parse().unwrap_or(0),
+                    message: f[3].to_string(),
+                })
+            })
+            .collect();
+        let remotes = git::try_run(repo, &["remote"])
+            .unwrap_or_default()
+            .lines()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let operation = operation_in_progress(repo, &git_dir(repo));
+        let submodules = if repo.join(".gitmodules").exists() {
+            git::try_run(
+                repo,
+                &[
+                    "config",
+                    "-z",
+                    "--file",
+                    ".gitmodules",
+                    "--get-regexp",
+                    r"^submodule\..*\.path$",
+                ],
+            )
+            .unwrap_or_default()
+            .split('\0')
+            .filter_map(|e| e.split_once('\n').map(|(_, p)| p.to_string()))
+            .filter(|p| !p.is_empty())
+            .collect()
+        } else {
+            Vec::new()
+        };
+        let user_name = git::try_run(repo, &["config", "user.name"]).map(|s| s.trim().to_string());
+        let user_email =
+            git::try_run(repo, &["config", "user.email"]).map(|s| s.trim().to_string());
+        RepoState {
+            head: HeadInfo {
+                branch,
+                sha,
+                detached,
+            },
+            refs,
+            stashes,
+            remotes,
+            operation,
+            submodules,
+            user_name,
+            user_email,
+        }
+    }
+
+    /// git processes `f` starts on this thread.
+    fn spawns<T>(f: impl FnOnce() -> T) -> (T, usize) {
+        let before = git::SPAWNED.with(|n| n.get());
+        let r = f();
+        (r, git::SPAWNED.with(|n| n.get()) - before)
+    }
+
+    /// (legacy, new) state JSON and process counts; asserts they're equal.
+    fn compare_states(repo: &Path, what: &str) -> (usize, usize) {
+        let (old, old_n) = spawns(|| serde_json::to_value(legacy_repo_state(repo)).unwrap());
+        let (new, new_n) = spawns(|| serde_json::to_value(repo_state_sync(repo).unwrap()).unwrap());
+        assert_eq!(old, new, "{what}");
+        eprintln!("repo_state {what}: {old_n} -> {new_n} git processes");
+        (old_n, new_n)
+    }
+
+    #[test]
+    fn repo_state_matches_the_unconsolidated_version() {
+        use std::process::Command;
+        let dir = std::env::temp_dir().join(format!("gitdiff-state-eq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = v::simplify(std::fs::canonicalize(&dir).unwrap());
+        let sh = |args: &[&str]| {
+            let o = Command::new("git")
+                .current_dir(&dir)
+                .env("GIT_AUTHOR_NAME", "T")
+                .env("GIT_AUTHOR_EMAIL", "t@e")
+                .env("GIT_COMMITTER_NAME", "T")
+                .env("GIT_COMMITTER_EMAIL", "t@e")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+        };
+        sh(&["init", "-q", "-b", "main"]);
+        sh(&["config", "commit.gpgsign", "false"]);
+        compare_states(&dir, "unborn");
+        sh(&["config", "user.name", " Name With Spaces "]);
+        sh(&["config", "user.email", "me@example.com"]);
+        std::fs::write(dir.join("a.txt"), "1\n").unwrap();
+        sh(&["add", "a.txt"]);
+        sh(&["commit", "-qm", "one"]);
+        sh(&["commit", "-q", "--allow-empty", "-m", "two"]);
+        sh(&["tag", "light"]);
+        sh(&["tag", "-a", "-m", "annotated", "v1.0", "HEAD~1"]);
+        // Remotes (sorted, dotted names, defined without url) and tracking branches.
+        sh(&["remote", "add", "zeta", "https://example.invalid/z.git"]);
+        sh(&["remote", "add", "origin", "https://example.invalid/o.git"]);
+        sh(&[
+            "config",
+            "remote.dot.ted.url",
+            "https://example.invalid/d.git",
+        ]);
+        sh(&[
+            "config",
+            "remote.fetchonly.fetch",
+            "+refs/heads/*:refs/remotes/fetchonly/*",
+        ]);
+        sh(&["config", "remote.pushDefault", "origin"]);
+        sh(&["update-ref", "refs/remotes/origin/main", "HEAD~1"]);
+        sh(&["update-ref", "refs/remotes/origin/HEAD", "HEAD~1"]);
+        sh(&["update-ref", "refs/remotes/dot.ted/feature", "HEAD"]);
+        sh(&["branch", "--set-upstream-to=origin/main", "main"]);
+        sh(&["branch", "gone-branch"]);
+        sh(&["config", "branch.gone-branch.remote", "origin"]);
+        sh(&["config", "branch.gone-branch.merge", "refs/heads/nope"]);
+        sh(&["branch", "plain", "HEAD~1"]);
+        compare_states(&dir, "branches");
+        // Stashes (one with a multi-word message).
+        std::fs::write(dir.join("a.txt"), "2\n").unwrap();
+        sh(&["stash", "push", "-q", "-m", "first stash"]);
+        std::fs::write(dir.join("a.txt"), "3\n").unwrap();
+        sh(&["stash", "push", "-q"]);
+        let (old_n, new_n) = compare_states(&dir, "stashes");
+        assert!(new_n < old_n, "{old_n} -> {new_n}");
+        assert!(new_n <= 5, "{new_n}");
+        // Submodule config, a value-less user.name, detached HEAD, merge in progress.
+        std::fs::write(
+            dir.join(".gitmodules"),
+            "[submodule \"s\"]\n\tpath = sub dir\n\turl = ./x\n",
+        )
+        .unwrap();
+        compare_states(&dir, "gitmodules");
+        sh(&["config", "--add", "user.name", "Second"]);
+        compare_states(&dir, "multi-valued user.name");
+        sh(&["checkout", "-q", "--detach", "HEAD~1"]);
+        compare_states(&dir, "detached");
+        sh(&["checkout", "-q", "main"]);
+        sh(&["checkout", "-q", "-b", "side", "HEAD~1"]);
+        std::fs::write(dir.join("a.txt"), "side\n").unwrap();
+        sh(&["commit", "-qam", "side"]);
+        sh(&["checkout", "-q", "main"]);
+        std::fs::write(dir.join("a.txt"), "main\n").unwrap();
+        sh(&["commit", "-qam", "main"]);
+        let _ = Command::new("git")
+            .current_dir(&dir)
+            .args(["merge", "-q", "side"])
+            .output();
+        compare_states(&dir, "merge conflict");
+        // Branch named like a tag: `symbolic-ref --short` disambiguates.
+        sh(&["merge", "--abort"]);
+        sh(&["tag", "side"]);
+        sh(&["checkout", "-q", "side"]);
+        compare_states(&dir, "ambiguous branch name");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Timings on a big repository (not run by default):
+    /// `GITDIFF_PERF_REPO=/path cargo test --release perf_ -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn perf_repo_state_and_log() {
+        use std::time::Instant;
+        let Ok(path) = std::env::var("GITDIFF_PERF_REPO") else {
+            return;
+        };
+        let repo = v::dir(&path).unwrap();
+        let runs = 20;
+        let time = |f: &dyn Fn()| {
+            f();
+            let t = Instant::now();
+            for _ in 0..runs {
+                f();
+            }
+            t.elapsed().as_secs_f64() * 1000.0 / runs as f64
+        };
+        let (_, old_n) = spawns(|| legacy_repo_state(&repo));
+        let (_, new_n) = spawns(|| repo_state_sync(&repo).unwrap());
+        let old_ms = time(&|| {
+            legacy_repo_state(&repo);
+        });
+        let new_ms = time(&|| {
+            repo_state_sync(&repo).unwrap();
+        });
+        let refs = repo_state_sync(&repo).unwrap().refs.len();
+        eprintln!(
+            "repo_state ({refs} refs): legacy {old_n} processes {old_ms:.1} ms, new {new_n} processes {new_ms:.1} ms"
+        );
+        assert_eq!(
+            serde_json::to_value(legacy_repo_state(&repo)).unwrap(),
+            serde_json::to_value(repo_state_sync(&repo).unwrap()).unwrap()
+        );
+        for limit in [5000u32, 20000] {
+            let r = path.clone();
+            let t = Instant::now();
+            let json = tauri::async_runtime::block_on(log_json(r, vec![], limit)).unwrap();
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            // What the former owned `Vec<Commit>` held on top of git's output and the JSON.
+            let fmt = format!("--format={LOG_FORMAT}");
+            let lim = format!("--max-count={limit}");
+            let out = git::exec(
+                &repo,
+                &[
+                    "log",
+                    "-z",
+                    "--date-order",
+                    &lim,
+                    &fmt,
+                    "--branches",
+                    "--remotes",
+                    "--tags",
+                    "HEAD",
+                    "--",
+                ],
+                None,
+            )
+            .unwrap()
+            .stdout;
+            let out = String::from_utf8(out).unwrap();
+            let commits: Vec<Commit> = parse_log(&out).collect();
+            let strings: usize = commits
+                .iter()
+                .map(|c| {
+                    c.sha.len()
+                        + c.author.len()
+                        + c.email.len()
+                        + c.committer.len()
+                        + c.committer_email.len()
+                        + c.subject.len()
+                        + c.parents.list().iter().map(|p| p.len() + 24).sum::<usize>()
+                })
+                .sum();
+            let allocs: usize = commits.iter().map(|c| 7 + c.parents.list().len()).sum();
+            let owned = strings + commits.len() * (6 * 24 + 24 + 16);
+            eprintln!(
+                "log {limit}: {} commits, git output {:.2} MB, JSON {:.2} MB, {ms:.0} ms; avoided: copy of the output ({:.2} MB) + owned Vec<Commit> ~{:.2} MB in {allocs} allocations",
+                commits.len(),
+                out.len() as f64 / 1e6,
+                json.len() as f64 / 1e6,
+                out.len() as f64 / 1e6,
+                owned as f64 / 1e6,
+            );
+        }
     }
 }

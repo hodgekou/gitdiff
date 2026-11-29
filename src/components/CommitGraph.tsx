@@ -4,7 +4,10 @@ import "../styles/graph.css";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { Archive, GitCommitHorizontal, Loader2, Pencil } from "lucide-react";
 import type { Commit, StashInfo } from "../api/git";
-import { computeGraph } from "../lib/graph";
+import { computeGraph, type GraphLayout } from "../lib/graph";
+import { refMemo } from "../lib/refMemo";
+import { scrollStep, stepWindow } from "../lib/rowWindow";
+import { subscribeTheme } from "../lib/theme";
 import { laneColor } from "../lib/colors";
 import { compactDate, formatDate, shortSha } from "../lib/format";
 import { useRepos, repos, type Selection } from "../store/repo";
@@ -20,6 +23,8 @@ import { useT } from "../i18n";
 import { m } from "../i18n/locales/graph";
 
 const OVERSCAN = 8;
+/** The rendered row window moves in steps of this many rows (re-render once per step, not per scroll event). */
+const SCROLL_STEP = 8;
 /** Rows scanned when auto-fitting the author / date column (names and dates repeat a lot). */
 const AUTOFIT_SCAN = 5000;
 const EMPTY_COMMITS: Commit[] = [];
@@ -27,6 +32,11 @@ const EMPTY_STASHES: StashInfo[] = [];
 const EMPTY_GROUPS = new Map<string, RefGroup[]>();
 /** scrollTop per repo, so switching tabs keeps the position */
 const scrollMemory = new Map<string, number>();
+/**
+ * Items + lane layout per commits array (the store keeps the array while the log is unchanged): switching
+ * back to a tab reuses them instead of recomputing a 50k-row layout. Freed with the array.
+ */
+const layoutMemo = refMemo<Commit[], { items: GraphItem[]; layout: GraphLayout }>();
 
 function readRowH(): number {
   const v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--row-h"));
@@ -62,7 +72,6 @@ function GraphView({ root }: { root: string }) {
   const repo = useRepos((s) => s.repos[root]);
   const userCols = useSettings((s) => s.columns);
   const hiddenList = useSettings((s) => s.hiddenRefs[root]);
-  const theme = useSettings((s) => s.theme);
   const dpr = useDevicePixelRatio();
 
   const commits = repo?.commits ?? EMPTY_COMMITS;
@@ -75,12 +84,15 @@ function GraphView({ root }: { root: string }) {
   // Structure only depends on commits, stash shas, WIP presence and HEAD (status refreshes
   // often; the 50k-row layout must not be recomputed for every file change).
   const stashSig = stashes.map((s) => `${s.index}:${s.sha}`).join(",");
-  const items = useMemo(
-    () => buildItems(commits, stashes, hasWip, headSha),
+  const { items, layout } = useMemo(
+    () =>
+      layoutMemo(commits, `${stashSig}|${hasWip}|${headSha}`, () => {
+        const items = buildItems(commits, stashes, hasWip, headSha);
+        return { items, layout: computeGraph(items.map((i) => i.node)) };
+      }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [commits, stashSig, hasWip, headSha],
   );
-  const layout = useMemo(() => computeGraph(items.map((i) => i.node)), [items]);
   const indexByKey = useMemo(() => new Map(items.map((it, i) => [it.key, i])), [items]);
   const refsBySha = useMemo(
     () => (state ? groupRefs(state.refs, new Set(hiddenList ?? [])) : EMPTY_GROUPS),
@@ -96,7 +108,8 @@ function GraphView({ root }: { root: string }) {
   const [rowH] = useState(readRowH);
   const scroller = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const [scrollTop, setScrollTop] = useState(() => scrollMemory.get(root) ?? 0);
+  // Only the scroll step is state: scrolling within a step changes nothing that is rendered.
+  const [step, setStep] = useState(() => scrollStep(scrollMemory.get(root) ?? 0, rowH, SCROLL_STEP));
   const [viewH, setViewH] = useState(600);
   const [scrollbarW, setScrollbarW] = useState(0);
   const [viewW, setViewW] = useState(1000);
@@ -117,13 +130,11 @@ function GraphView({ root }: { root: string }) {
     return () => ro.disconnect();
   }, [root, items.length === 0]);
 
-  // Redraw when the OS color scheme flips (theme "system").
-  useEffect(() => {
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const on = () => setThemeTick((t) => t + 1);
-    mq.addEventListener("change", on);
-    return () => mq.removeEventListener("change", on);
-  }, []);
+  // Redraw (and re-read --bg) when the theme changes: data-theme attribute or the OS color scheme. The
+  // attribute is observed rather than the setting, because App applies it in an effect after this render.
+  useEffect(() => subscribeTheme(() => setThemeTick((t) => t + 1)), []);
+  /** --bg for the current theme, read once per theme instead of getComputedStyle on every draw */
+  const bgCache = useRef<{ tick: number; bg: string } | null>(null);
 
   // ------------------------------------------------------------ columns
   // Effective widths for the viewport (lib/columns.ts): the user's widths win; columns only give way
@@ -173,8 +184,7 @@ function GraphView({ root }: { root: string }) {
   const laneW = fitLaneWidth(cols.graph, layout.maxWidth);
   const hiddenLanes = layout.maxWidth - visibleLanes(cols.graph, laneW, layout.maxWidth);
 
-  const start = Math.max(0, Math.floor(scrollTop / rowH) - OVERSCAN);
-  const end = Math.min(items.length, Math.ceil((scrollTop + viewH) / rowH) + OVERSCAN);
+  const { start, end } = stepWindow(step, viewH, rowH, items.length, SCROLL_STEP, OVERSCAN);
 
   const isDimmed = useCallback(
     (i: number) => query !== "" && !!items[i] && !itemMatches(items[i], query),
@@ -189,6 +199,8 @@ function GraphView({ root }: { root: string }) {
   useLayoutEffect(() => {
     const cv = canvas.current;
     if (!cv || end <= start) return;
+    if (bgCache.current?.tick !== themeTick)
+      bgCache.current = { tick: themeTick, bg: getComputedStyle(cv).getPropertyValue("--bg").trim() || "#ffffff" };
     drawGraph({
       canvas: cv,
       width: cols.graph,
@@ -203,10 +215,10 @@ function GraphView({ root }: { root: string }) {
       selected: selectedIndex,
       isDimmed,
       hasRefs,
-      bg: getComputedStyle(cv).getPropertyValue("--bg").trim() || "#ffffff",
+      bg: bgCache.current.bg,
       laneW,
     });
-  }, [start, end, items, layout, selectedIndex, isDimmed, hasRefs, cols.graph, laneW, rowH, dpr, theme, themeTick]);
+  }, [start, end, items, layout, selectedIndex, isDimmed, hasRefs, cols.graph, laneW, rowH, dpr, themeTick]);
 
   // ------------------------------------------------------------ scrolling helpers
   const ensureVisible = useCallback(
@@ -329,7 +341,7 @@ function GraphView({ root }: { root: string }) {
         onScroll={(e) => {
           const t = e.currentTarget.scrollTop;
           scrollMemory.set(root, t);
-          setScrollTop(t);
+          setStep(scrollStep(t, rowH, SCROLL_STEP));
         }}
         onKeyDown={onKeyDown}
         onClick={onClick}

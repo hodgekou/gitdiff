@@ -44,14 +44,21 @@ const HUNK_ROW_H = 30;
 const FULL_CONTEXT = 1_000_000;
 /** context lines added per gap each time the user expands the hidden lines between hunks */
 const EXPAND_STEP = 20;
+/**
+ * Soft size limit of a diff request. Bigger diffs come back `tooLarge` without their text (nothing is
+ * parsed, highlighted or kept in memory) and the user can ask for them anyway, up to the backend's hard cap.
+ */
+export const SOFT_DIFF_BYTES = 2_000_000;
+const SOFT_DIFF_LABEL = "2 MB";
 
 export function targetKey(t: DiffTarget): string {
   return [t.source, t.path, t.oldPath ?? "", t.status, t.sha ?? "", t.parent === undefined ? "u" : String(t.parent)].join("\u0000");
 }
 
-function requestFor(t: DiffTarget, context: number, ignoreWhitespace: boolean): DiffRequest {
+/** `soft`: apply SOFT_DIFF_BYTES (else the backend's hard cap applies). */
+function requestFor(t: DiffTarget, context: number, ignoreWhitespace: boolean, soft: boolean): DiffRequest {
   const untracked = t.source === "unstaged" && t.status === "?";
-  return {
+  const req: DiffRequest = {
     kind: t.source === "commit" ? "commit" : untracked ? "untracked" : t.source,
     path: t.path,
     oldPath: t.oldPath ?? null,
@@ -60,6 +67,8 @@ function requestFor(t: DiffTarget, context: number, ignoreWhitespace: boolean): 
     context,
     ignoreWhitespace,
   };
+  if (soft) req.maxBytes = SOFT_DIFF_BYTES;
+  return req;
 }
 
 const textWidth = (s: string) => visualWidth(s.length > MAX_DISPLAY_CHARS ? s.slice(0, MAX_DISPLAY_CHARS) : s);
@@ -99,11 +108,15 @@ export default function DiffBody({
   // "expand hidden lines": extra context for this file only (the component is keyed by the target)
   const [extra, setExtra] = useState(0);
   const context = mode.range === "hunks" ? Math.min(FULL_CONTEXT, mode.context + extra) : FULL_CONTEXT;
-  const req = useMemo(() => requestFor(target, context, ignoreWs), [tKey, context, ignoreWs]);
+  // "show anyway" for a diff over the soft limit: remembered per target (HistoryView reuses this component)
+  const [fullFor, setFullFor] = useState<string | null>(null);
+  const soft = fullFor !== tKey;
+  const req = useMemo(() => requestFor(target, context, ignoreWs, soft), [tKey, context, ignoreWs, soft]);
   const reqKey = JSON.stringify(req);
 
-  // `seq`: number of the fetch that produced this data (fetches are numbered when they start)
-  const [data, setData] = useState<{ reqKey: string; tKey: string; res: DiffResult | null; error: string | null; seq: number } | null>(null);
+  // `seq`: number of the fetch that produced this data (fetches are numbered when they start);
+  // `soft`: fetched with the soft size limit
+  const [data, setData] = useState<{ reqKey: string; tKey: string; res: DiffResult | null; error: string | null; seq: number; soft: boolean } | null>(null);
   const [loadingKey, setLoadingKey] = useState<string | null>(null);
   const fetchSeq = useRef(0);
   const [reloadTick, setReloadTick] = useState(0);
@@ -130,11 +143,11 @@ export default function DiffBody({
           prev.res.tooLarge === res.tooLarge &&
           !!prev.res.lossy === !!res.lossy
             ? { ...prev, error: null, seq }
-            : { reqKey, tKey, res, error: null, seq },
+            : { reqKey, tKey, res, error: null, seq, soft },
         );
       })
       .catch((e) => {
-        if (alive) setData({ reqKey, tKey, res: null, error: errMsg(e), seq });
+        if (alive) setData({ reqKey, tKey, res: null, error: errMsg(e), seq, soft });
       })
       .finally(() => {
         if (alive) setLoadingKey(null);
@@ -170,7 +183,19 @@ export default function DiffBody({
   }
   if (shown?.error) return <div className="dv-message dv-error">{t("loadDiffFailed", { error: shown.error })}</div>;
   if (shown?.res?.binary) return <div className="dv-message">{t("binaryDiff")}</div>;
-  if (shown?.res?.tooLarge) return <div className="dv-message">{t("tooLarge")}</div>;
+  if (shown?.res?.tooLarge) {
+    if (!shown.soft) return <div className="dv-message">{t("tooLarge")}</div>;
+    const asking = !soft; // "show anyway" was clicked and the full diff is loading
+    return (
+      <div className="dv-message">
+        <div>{t("tooLargeSoft", { size: SOFT_DIFF_LABEL })}</div>
+        <button className="btn btn-sm" disabled={asking} onClick={() => setFullFor(tKey)}>
+          {asking && <LoaderCircle size={14} className="spin" />}
+          {t("showAnyway")}
+        </button>
+      </div>
+    );
+  }
   const subNotice = submodule ? <div className="dv-notice">{submoduleMessage(t, submodule, target.source)}</div> : null;
   if (!file) {
     if (subNotice) return subNotice;

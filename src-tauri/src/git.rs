@@ -7,11 +7,11 @@
 //! containing glob characters or `:(magic)` can never match other files.
 
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use serde::Serialize;
 
@@ -451,6 +451,115 @@ pub fn exec_env(
     spec: Pathspec,
     extra_env: &[(&str, &str)],
 ) -> Result<Output, String> {
+    exec_inner(cwd, args, stdin, spec, extra_env, None).map(|(out, _)| out)
+}
+
+/// Output of `exec_capped`.
+pub struct Capped {
+    pub out: Output,
+    /// stdout had more than the limit: only the first `max` bytes were kept and git was
+    /// stopped without reading the rest (its exit code is then meaningless).
+    pub truncated: bool,
+}
+
+/// Like `exec_env`, but reads at most `max` bytes of stdout. If git writes more, the
+/// pipe is closed and git is killed instead of reading (and buffering) the rest, so a
+/// huge diff / blob / blame costs at most `max` bytes of memory.
+pub fn exec_capped(
+    cwd: &Path,
+    args: &[&str],
+    spec: Pathspec,
+    extra_env: &[(&str, &str)],
+    max: usize,
+) -> Result<Capped, String> {
+    exec_inner(cwd, args, None, spec, extra_env, Some(max))
+        .map(|(out, truncated)| Capped { out, truncated })
+}
+
+// ---------------------------------------------------------------------------------
+// Limiting concurrent git processes.
+
+/// Most local git processes running at once. Every open tab refreshes (status, refs,
+/// log, diff) on file changes and focus; without a limit a burst across many tabs forks
+/// dozens of gits that all compete for the same disk and CPU. Network commands
+/// (fetch / pull / push / clone, which can take minutes) don't count and never wait.
+const MAX_CONCURRENT_GIT: usize = 8;
+
+struct Permits {
+    used: Mutex<usize>,
+    freed: Condvar,
+}
+
+fn permits() -> &'static Permits {
+    static P: OnceLock<Permits> = OnceLock::new();
+    P.get_or_init(|| Permits {
+        used: Mutex::new(0),
+        freed: Condvar::new(),
+    })
+}
+
+/// Held for the lifetime of one git process.
+struct Permit;
+
+impl Permit {
+    fn acquire() -> Permit {
+        let p = permits();
+        let mut used = p.used.lock().unwrap_or_else(|e| e.into_inner());
+        while *used >= MAX_CONCURRENT_GIT {
+            used = p.freed.wait(used).unwrap_or_else(|e| e.into_inner());
+        }
+        *used += 1;
+        Permit
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        let p = permits();
+        let mut used = p.used.lock().unwrap_or_else(|e| e.into_inner());
+        *used -= 1;
+        p.freed.notify_one();
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// git processes started by this thread (tests count the processes a command costs).
+    pub static SPAWNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// stderr kept per command; more is read (so git never blocks on a full pipe) and
+/// dropped.
+const MAX_STDERR: usize = 4 * 1024 * 1024;
+
+/// Read `r` to the end, keeping at most `max` bytes. Returns (kept, more was dropped).
+fn drain_capped(mut r: impl Read, max: usize) -> (Vec<u8>, bool) {
+    let mut kept = Vec::new();
+    let mut buf = [0u8; 16 * 1024];
+    let mut dropped = false;
+    loop {
+        match r.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                let room = max - kept.len();
+                kept.extend_from_slice(&buf[..n.min(room)]);
+                dropped |= n > room;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    (kept, dropped)
+}
+
+fn exec_inner(
+    cwd: &Path,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    spec: Pathspec,
+    extra_env: &[(&str, &str)],
+    max_stdout: Option<usize>,
+) -> Result<(Output, bool), String> {
     let mut cmd = base_command(cwd);
     if spec == Pathspec::Literal {
         cmd.env("GIT_LITERAL_PATHSPECS", "1");
@@ -477,9 +586,12 @@ pub fn exec_env(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    let _permit = (!network).then(Permit::acquire);
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("无法启动 git（请确认已安装 git 并在 PATH 中）：{e}"))?;
+    #[cfg(test)]
+    SPAWNED.with(|n| n.set(n.get() + 1));
     let registration = network.then(|| Registration::new(network_keys(cwd, args), child.id()));
     let writer = if let Some(data) = stdin {
         let mut pipe = child.stdin.take().ok_or("failed to open stdin")?;
@@ -490,19 +602,52 @@ pub fn exec_env(
     } else {
         None
     };
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    // stderr on its own thread, so neither pipe can fill up and block git while we
+    // wait on the other.
+    let err_pipe = child.stderr.take().ok_or("failed to open stderr")?;
+    let err_reader = std::thread::spawn(move || drain_capped(err_pipe, MAX_STDERR));
+    let mut out_pipe = child.stdout.take().ok_or("failed to open stdout")?;
+    let mut stdout = Vec::new();
+    let read = match max_stdout {
+        None => out_pipe.read_to_end(&mut stdout),
+        // One byte more than allowed tells "exactly max" from "too much".
+        Some(max) => (&mut out_pipe)
+            .take(max as u64 + 1)
+            .read_to_end(&mut stdout),
+    };
+    let truncated = max_stdout.is_some_and(|max| stdout.len() > max);
+    if truncated {
+        stdout.truncate(max_stdout.unwrap_or(0));
+        stdout.shrink_to_fit();
+        // Closing the pipe alone ends git with SIGPIPE / EPIPE on its next write; kill
+        // it too in case it is busy computing before that write.
+        drop(out_pipe);
+        let _ = child.kill();
+    } else {
+        drop(out_pipe);
+    }
+    let status = child.wait().map_err(|e| e.to_string());
+    let (mut stderr, err_dropped) = err_reader.join().unwrap_or_default();
     if let Some(w) = writer {
         let _ = w.join();
     }
+    let status = status?;
+    read.map_err(|e| e.to_string())?;
+    if err_dropped {
+        stderr.extend_from_slice("\n[stderr truncated]".as_bytes());
+    }
     // A command that still completed successfully reports its real result.
-    if !out.status.success() && registration.is_some_and(|r| r.cancelled.load(Ordering::SeqCst)) {
+    if !status.success() && registration.is_some_and(|r| r.cancelled.load(Ordering::SeqCst)) {
         return Err(CANCELLED.to_string());
     }
-    Ok(Output {
-        stdout: out.stdout,
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-        code: out.status.code().unwrap_or(-1),
-    })
+    Ok((
+        Output {
+            stdout,
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            code: status.code().unwrap_or(-1),
+        },
+        truncated,
+    ))
 }
 
 // ---------------------------------------------------------------------------------
@@ -800,6 +945,117 @@ mod tests {
         assert!(json.get("gitVersion").is_some() && json.get("windowsBuild").is_some());
         #[cfg(target_os = "macos")]
         assert_eq!(info.os, "macos");
+    }
+
+    fn temp_repo(name: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("gitdiff-git-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let repo = crate::validate::dir(&base.to_string_lossy()).unwrap();
+        run(&repo, &["init", "-q"]).unwrap();
+        repo
+    }
+
+    /// stdout is read up to the limit only: git is stopped there (no waiting for, or
+    /// buffering of, the rest), the exact limit still counts as complete.
+    #[test]
+    fn capped_reader_stops_at_the_limit() {
+        use std::time::{Duration, Instant};
+        let repo = temp_repo("capped");
+        // A 64 MB blob: `cat-file` would write all of it.
+        let big = vec![b'x'; 64 * 1024 * 1024];
+        let sha = run_stdin(&repo, &["hash-object", "-w", "--stdin"], &big).unwrap();
+        let sha = sha.trim();
+        let t = Instant::now();
+        let c = exec_capped(
+            &repo,
+            &["cat-file", "blob", sha],
+            Pathspec::Default,
+            &[],
+            1000,
+        )
+        .unwrap();
+        assert!(c.truncated);
+        assert_eq!(c.out.stdout.len(), 1000);
+        assert!(t.elapsed() < Duration::from_secs(10));
+        let small = run_stdin(&repo, &["hash-object", "-w", "--stdin"], b"12345").unwrap();
+        let small = small.trim();
+        let c = exec_capped(
+            &repo,
+            &["cat-file", "blob", small],
+            Pathspec::Default,
+            &[],
+            5,
+        )
+        .unwrap();
+        assert!(!c.truncated);
+        assert_eq!(c.out.stdout, b"12345");
+        assert_eq!(c.out.code, 0);
+        let c = exec_capped(
+            &repo,
+            &["cat-file", "blob", small],
+            Pathspec::Default,
+            &[],
+            4,
+        )
+        .unwrap();
+        assert!(c.truncated);
+        // Errors still come through.
+        let c = exec_capped(
+            &repo,
+            &["cat-file", "blob", "nope"],
+            Pathspec::Default,
+            &[],
+            4,
+        )
+        .unwrap();
+        assert!(!c.truncated && c.out.code != 0 && !c.out.stderr.is_empty());
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// Lots of stderr and stdout at once never deadlocks (both pipes are drained
+    /// concurrently), with and without a stdout limit; stderr is kept up to a cap.
+    #[cfg(unix)]
+    #[test]
+    fn large_stderr_and_stdout_do_not_deadlock() {
+        let repo = temp_repo("noisy");
+        // 8 MB on each stream, interleaved, from a shell alias git runs.
+        let alias = "alias.noisy=!i=0; while [ $i -lt 128 ]; do head -c 65536 /dev/zero | tr '\\\\0' e >&2; head -c 65536 /dev/zero | tr '\\\\0' o; i=$((i+1)); done";
+        let args = ["-c", alias, "noisy"];
+        let out = exec(&repo, &args, None).unwrap();
+        assert_eq!(out.code, 0, "{}", &out.stderr[..out.stderr.len().min(300)]);
+        assert_eq!(out.stdout.len(), 8 * 1024 * 1024);
+        assert!(out.stderr.len() <= MAX_STDERR + 100);
+        assert!(out.stderr.ends_with("[stderr truncated]"));
+        let c = exec_capped(&repo, &args, Pathspec::Default, &[], 100_000).unwrap();
+        assert!(c.truncated);
+        assert_eq!(c.out.stdout.len(), 100_000);
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// Never more than `MAX_CONCURRENT_GIT` local git processes at once.
+    #[test]
+    fn git_processes_are_limited() {
+        use std::sync::atomic::AtomicUsize;
+        let repo = temp_repo("permits");
+        let peak = Arc::new(AtomicUsize::new(0));
+        let handles: Vec<_> = (0..32)
+            .map(|_| {
+                let (repo, peak) = (repo.clone(), peak.clone());
+                std::thread::spawn(move || {
+                    for _ in 0..3 {
+                        run(&repo, &["rev-parse", "--git-dir"]).unwrap();
+                        let used = *permits().used.lock().unwrap();
+                        peak.fetch_max(used, Ordering::SeqCst);
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert!(peak.load(Ordering::SeqCst) <= MAX_CONCURRENT_GIT);
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     /// A fetch against a server that accepts the connection but never answers is

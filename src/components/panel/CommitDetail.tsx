@@ -5,6 +5,7 @@ import { git, errMsg, type Commit, type CommitDetail as Detail, type FileChange 
 import { useRepos, type DiffTarget } from "../../store/repo";
 import * as ops from "../../store/ops";
 import { avatarUrl } from "../../lib/avatar";
+import { Lru } from "../../lib/lru";
 import { formatDate, shortSha } from "../../lib/format";
 import { showMenu, type MenuItem } from "../ui";
 import FileList, { PathTreeToggle } from "./FileList";
@@ -14,19 +15,24 @@ import { useT } from "../../i18n";
 import { m } from "../../i18n/locales/panel";
 
 // ---------------------------------------------------------------- cache
-const cache = new Map<string, Detail>();
+// LRU bounded by estimated size, not only by count: a commit touching 50k files (vendoring, a big
+// rename) is several MB on its own, so 300 of those could have taken hundreds of MB.
 const MAX_CACHE = 300;
+/** Estimated bytes of commit details kept at most. */
+const MAX_CACHE_BYTES = 4 * 1024 * 1024;
+const fileBytes = (f: FileChange) => 64 + 2 * (f.path.length + (f.oldPath?.length ?? 0));
+function detailBytes(d: Detail): number {
+  let n = 256 + 2 * (d.message.length + d.author.length + d.email.length + d.committer.length + d.committerEmail.length);
+  for (const f of d.files ?? []) n += fileBytes(f);
+  for (const f of d.untracked ?? []) n += fileBytes(f);
+  return n;
+}
+const cache = new Lru<string, Detail>({ maxEntries: MAX_CACHE, maxSize: MAX_CACHE_BYTES, sizeOf: detailBytes });
 const keyOf = (root: string, sha: string) => root + "\0" + sha;
 
+/** Cache a detail (one bigger than the whole budget is not cached: it is only held while shown). */
 function remember(root: string, d: Detail) {
-  const k = keyOf(root, d.sha);
-  cache.delete(k);
-  cache.set(k, d);
-  while (cache.size > MAX_CACHE) {
-    const first = cache.keys().next().value;
-    if (first === undefined) break;
-    cache.delete(first);
-  }
+  cache.set(keyOf(root, d.sha), d);
 }
 
 function useCommitDetail(root: string, sha: string) {
