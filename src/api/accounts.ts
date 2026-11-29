@@ -68,6 +68,18 @@ export interface BindRequest {
   email: string;
 }
 
+/** What applying the default account did to one repository:
+ *  applied — bound to it; bound — already bound (kept); no_github — no GitHub remote;
+ *  other_owner — a remote's owner is another detected account (kept unbound); error. */
+export type ApplyStatus = "applied" | "bound" | "no_github" | "other_owner" | "error";
+
+export interface ApplyResult {
+  repo: string;
+  status: ApplyStatus;
+  /** the other account (bound / other_owner) or the error text */
+  detail: string | null;
+}
+
 /** Error prefix of a commit refused because the commit email doesn't match the bound account. */
 export const ACCOUNT_MISMATCH = "ACCOUNT_MISMATCH:";
 
@@ -78,6 +90,10 @@ export const accounts = {
   binding: (repo: string) => invoke<RepoBinding | null>("accounts_binding", { repo }),
   /** Bind (or re-bind) the repo; idempotent; returns the resulting binding. */
   bind: (repo: string, req: BindRequest) => invoke<RepoBinding>("accounts_bind", { repo, req }),
+  /** Bind each repo to the default account `req` where that needs no question (unbound, has a GitHub
+   *  remote, not owned by another detected account); `overwrite` rebinds every repo with a GitHub remote. */
+  applyDefault: (repos: string[], req: BindRequest, overwrite = false) =>
+    invoke<ApplyResult[]>("accounts_apply_default", { repos, req, overwrite }),
   /** Remove gitdiff.* and the insteadOf rules this app added (user.name/email are kept). */
   unbind: (repo: string) => invoke<void>("accounts_unbind", { repo }),
   /** For an unbound repo: the login whose name matches a github.com remote's owner, if any. */

@@ -9,7 +9,8 @@ import { isLeaseFailure, isNonFastForward } from "../lib/pushErrors";
 import { opCanContinue, opCanSkip, opLabel } from "../lib/operation";
 import { basename } from "../lib/format";
 import { accounts, ACCOUNT_MISMATCH, type BindRequest, type RepoBinding } from "../api/accounts";
-import { fixRequest, identityLine, mismatchDetail } from "../lib/accountsView";
+import { applySummary, countApply, fixRequest, identityLine, mismatchDetail } from "../lib/accountsView";
+import { useAccounts } from "./accounts";
 import { m } from "../i18n/locales/ops";
 import { common } from "../i18n/locales/common";
 
@@ -655,9 +656,74 @@ export async function unbindAccount(root: string): Promise<boolean> {
   });
   if (!ok) return false;
   const done = await run(root, m.t("unbind"), () => accounts.unbind(root), { refresh: "status", barrier: false, success: m.t("unbound") });
-  if (done) repos().patch(root, { binding: null });
+  if (done) {
+    repos().patch(root, { binding: null });
+    // unbound by hand: the default account must not bind it again behind the user's back
+    const s = settings();
+    if (s.defaultAccount && !s.accountDefaultExcluded.includes(root)) s.set({ accountDefaultExcluded: [...s.accountDefaultExcluded, root] });
+  }
   void repos().refreshBinding(root);
   return done;
+}
+
+const defaultApplying = new Set<string>();
+
+/**
+ * Bind an unbound repo to the default account (Settings → GitHub accounts), when there is one and the
+ * repo qualifies (see accounts.applyDefault). Runs on its own when a repo is shown; failures are silent.
+ */
+export async function applyDefaultAccount(root: string): Promise<void> {
+  const s = settings();
+  const def = s.defaultAccount;
+  if (!def || s.accountDefaultExcluded.includes(root) || repos().repos[root]?.binding !== null || defaultApplying.has(root)) return;
+  // an alias that is gone from the ssh config would make the backend detect again (seconds) for every repo
+  if (!useAccounts.getState().report?.probes.some((p) => p.alias === def.alias)) return;
+  defaultApplying.add(root);
+  try {
+    const [res] = await accounts.applyDefault([root], def);
+    if (res?.status !== "applied") return;
+    const b = await repos().refreshBinding(root);
+    if (b) toast.ok(m.t("defaultApplied", { login: b.login, identity: identityLine(b.userName, b.userEmail) }));
+  } catch {
+    // backend unavailable / the default's alias no longer authenticates: the badge still offers binding
+  } finally {
+    defaultApplying.delete(root);
+  }
+}
+
+/** "Apply to all repositories": bind every open and recent repo to the default account (after asking how). */
+export async function applyDefaultToAll(): Promise<void> {
+  const s = settings();
+  const def = s.defaultAccount;
+  if (!def) return;
+  const roots = [...new Set([...s.openTabs, ...Object.keys(repos().repos), ...s.recent])];
+  if (roots.length === 0) {
+    toast.error(m.t("applyAllNone"));
+    return;
+  }
+  const choice = await chooseDialog({
+    title: m.t("applyAllTitle", { login: def.login }),
+    message: m.t("applyAllMsg", { n: roots.length }),
+    choices: [
+      { value: "unbound", label: m.t("applyAllUnbound"), description: m.t("applyAllUnboundDesc") },
+      { value: "all", label: m.t("applyAllEvery"), description: m.t("applyAllEveryDesc", { login: def.login }) },
+    ],
+    okText: m.t("applyAllOk"),
+  });
+  if (!choice) return;
+  let results;
+  try {
+    results = await accounts.applyDefault(roots, def, choice === "all");
+  } catch (e) {
+    toast.error(m.t("applyAllFailed", { error: errMsg(e) }));
+    return;
+  }
+  const applied = new Set(results.filter((r) => r.status === "applied").map((r) => r.repo));
+  const cur = settings();
+  if (cur.accountDefaultExcluded.some((r) => applied.has(r))) cur.set({ accountDefaultExcluded: cur.accountDefaultExcluded.filter((r) => !applied.has(r)) });
+  for (const root of applied) if (repos().repos[root]) void repos().refreshBinding(root);
+  const counts = countApply(results);
+  (counts.error ? toast.error : toast.ok)(applySummary(counts, def.login));
 }
 
 /** Restore the bound account's identity (user.name / user.email, insteadOf rules). */

@@ -21,6 +21,11 @@ export const m = defineMessages({
     opEndBisect: "结束 bisect",
 
     // accountsView.ts — toolbar badge
+    applyApplied: "已将 {n} 个仓库绑定到 @{login}",
+    applyBound: "{n} 个已绑定其他账号，保持不变",
+    applyOtherOwner: "{n} 个属于你的其他账号，未绑定（可在工具栏单独绑定）",
+    applyNoGithub: "{n} 个没有 GitHub 远程，已跳过",
+    applyError: "{n} 个处理失败（目录不存在或不是 git 仓库）",
     badgeUnbound: "未绑定账号",
     badgeUnboundTitle: "此仓库未绑定 GitHub 账号\n点击绑定，提交时会校验作者邮箱",
     badgeOkTitle: "已绑定 {who}（SSH 别名 {alias}）\n提交身份：{identity}",
@@ -69,6 +74,11 @@ export const m = defineMessages({
     opAbort: "Abort",
     opEndBisect: "End bisect",
 
+    applyApplied: "Bound {n} repositories to @{login}",
+    applyBound: "{n} already bound to an account, left as they are",
+    applyOtherOwner: "{n} belong to another of your accounts, left unbound (bind them from the toolbar)",
+    applyNoGithub: "{n} have no GitHub remote, skipped",
+    applyError: "{n} failed (folder missing or not a git repository)",
     badgeUnbound: "No account",
     badgeUnboundTitle: "This repository isn't bound to a GitHub account\nClick to bind one; commits will then check the author email",
     badgeOkTitle: "Bound to {who} (SSH alias {alias})\nCommit identity: {identity}",

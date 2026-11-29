@@ -1,10 +1,14 @@
 // Run: node --experimental-strip-types --test src/lib/accountsView.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { RepoBinding, SshProbe } from "../api/accounts.ts";
+import type { AccountsReport, ApplyResult, RepoBinding, SshProbe } from "../api/accounts.ts";
 import { setLocale } from "../i18n/index.ts";
 import {
+  applySummary,
   badgeState,
+  badgeVisible,
+  countApply,
+  hasMultipleAccounts,
   failedProbes,
   fileBase,
   findAccount,
@@ -140,6 +144,33 @@ test("suggest only for unbound, not dismissed repos", () => {
   assert.ok(!shouldSuggest(undefined, "a", "/r", []));
   assert.ok(!shouldSuggest(binding(), "a", "/r", []));
   assert.ok(!shouldSuggest(null, null, "/r", []));
+});
+
+test("account badge only when there is a choice", () => {
+  const report = (n: number): AccountsReport => ({
+    accounts: Array.from({ length: n }, (_, i) => ({ login: `u${i}`, aliases: [`gh-${i}`], identityFiles: [] })),
+    probes: [],
+    sshConfig: null,
+  });
+  assert.ok(!hasMultipleAccounts(null));
+  assert.ok(!hasMultipleAccounts(report(1)));
+  assert.ok(hasMultipleAccounts(report(2)));
+  // unbound: hidden with no / one account, shown with several or with a default account
+  assert.ok(!badgeVisible(null, null, false));
+  assert.ok(!badgeVisible(null, report(1), false));
+  assert.ok(badgeVisible(null, report(2), false));
+  assert.ok(badgeVisible(null, report(1), true));
+  // bound: always shown; not loaded: never
+  assert.ok(badgeVisible(binding(), report(0), false));
+  assert.ok(!badgeVisible(undefined, report(2), true));
+});
+
+test("apply-to-all summary", () => {
+  const r = (status: string): ApplyResult => ({ repo: "/r", status: status as ApplyResult["status"], detail: null });
+  const c = countApply([r("applied"), r("applied"), r("bound"), r("no_github"), r("other_owner"), r("error"), r("from-the-future")]);
+  assert.deepEqual(c, { applied: 2, bound: 1, no_github: 1, other_owner: 1, error: 2 });
+  assert.equal(applySummary(countApply([r("applied")]), "octocat"), "已将 1 个仓库绑定到 @octocat");
+  assert.equal(applySummary(c, "octocat").split("\n").length, 5);
 });
 
 test("English texts", () => {

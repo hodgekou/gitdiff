@@ -118,6 +118,7 @@ pub fn run() {
             accounts::accounts_list,
             accounts::accounts_binding,
             accounts::accounts_bind,
+            accounts::accounts_apply_default,
             accounts::accounts_unbind,
             accounts::accounts_suggest,
         ])

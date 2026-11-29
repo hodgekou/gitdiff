@@ -1,5 +1,5 @@
 // View helpers for GitHub accounts / per-repo account binding (pure: no React / Tauri, unit-tested).
-import type { BindRequest, GithubAccount, ProbeStatus, RepoBinding, SshProbe } from "../api/accounts";
+import type { AccountsReport, ApplyResult, ApplyStatus, BindRequest, GithubAccount, ProbeStatus, RepoBinding, SshProbe } from "../api/accounts";
 import { m } from "../i18n/locales/lib.ts";
 
 export type Tone = "ok" | "warn" | "danger" | "muted";
@@ -22,6 +22,18 @@ export function badgeState(b: RepoBinding | null | undefined): BadgeState {
   if (b.ok) return { kind: "ok", label: who, title: m.t("badgeOkTitle", { who, alias: b.alias, identity: ident }) };
   const problems = b.problems.length ? b.problems.map((p) => `• ${p}`).join("\n") : `• ${m.t("badgeMismatch")}`;
   return { kind: "bad", label: who, title: m.t("badgeBadTitle", { who, problems, identity: ident }) };
+}
+
+/** Binding only matters when there is a choice: two or more detected accounts. */
+export const hasMultipleAccounts = (report: AccountsReport | null | undefined) => (report?.accounts.length ?? 0) >= 2;
+
+/**
+ * Whether the toolbar shows the account badge. A bound repo always does (so a mismatch stays visible
+ * and it can be unbound); an unbound one only when the user has several accounts or set a default one.
+ */
+export function badgeVisible(b: RepoBinding | null | undefined, report: AccountsReport | null | undefined, hasDefault: boolean): boolean {
+  if (b === undefined) return false;
+  return b !== null || hasDefault || hasMultipleAccounts(report);
 }
 
 /** "Name <email>" with placeholders for missing parts. */
@@ -118,4 +130,24 @@ export function mismatchDetail(message: string, prefix: string): string | null {
 /** Whether to offer binding an unbound repo to the suggested login. */
 export function shouldSuggest(binding: RepoBinding | null | undefined, login: string | null | undefined, root: string, dismissed: readonly string[]): boolean {
   return binding === null && !!login && !dismissed.includes(root);
+}
+
+// ---------------------------------------------------------------- default account
+export type ApplyCounts = Record<ApplyStatus, number>;
+
+/** How many repositories ended in each state (unknown statuses from a newer backend count as errors). */
+export function countApply(results: readonly ApplyResult[]): ApplyCounts {
+  const c: ApplyCounts = { applied: 0, bound: 0, no_github: 0, other_owner: 0, error: 0 };
+  for (const r of results) c[r.status in c ? r.status : "error"]++;
+  return c;
+}
+
+/** One line per non-empty outcome of "apply the default account to all repositories". */
+export function applySummary(c: ApplyCounts, login: string): string {
+  const lines = [m.t("applyApplied", { n: c.applied, login })];
+  if (c.bound) lines.push(m.t("applyBound", { n: c.bound }));
+  if (c.other_owner) lines.push(m.t("applyOtherOwner", { n: c.other_owner }));
+  if (c.no_github) lines.push(m.t("applyNoGithub", { n: c.no_github }));
+  if (c.error) lines.push(m.t("applyError", { n: c.error }));
+  return lines.join("\n");
 }

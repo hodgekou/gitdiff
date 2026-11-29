@@ -4,6 +4,14 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- A default GitHub account. GitHub repositories without a binding of their own are bound to it when opened, and "Apply to all repositories" in Settings binds every open and recent repository in one step. A repository whose remote belongs to another of your accounts is left for you to decide.
+
+### Changed
+
+- The account badge and the binding suggestion in the toolbar appear only when two or more GitHub accounts are detected, or when the repository is already bound.
+
 ## [0.1.0] - 2026-11-29
 
 The first release, for macOS (universal, Apple silicon and Intel) and Windows (x64).
