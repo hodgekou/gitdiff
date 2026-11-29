@@ -1,0 +1,302 @@
+// Global keyboard shortcuts + small shared helpers for the chrome (tab bar, toolbar, sidebar, status bar).
+import { useEffect } from "react";
+import { create } from "zustand";
+import { open } from "@tauri-apps/plugin-dialog";
+import { errMsg } from "../api/git";
+import { useRepos } from "../store/repo";
+import { useSettings } from "../store/settings";
+import * as ops from "../store/ops";
+import { openInEditor } from "../store/editors";
+import { isModalOpen, toast } from "./ui";
+import { isImeKey } from "../lib/keys";
+
+// ---------------------------------------------------------------- platform
+export const isMac =
+  typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+
+/** Custom DOM events other components listen to. */
+export const FOCUS_SEARCH_EVENT = "gitdiff:focus-search";
+export const FOCUS_FILTER_EVENT = "gitdiff:focus-filter";
+
+/** Format a key combo: ["mod","shift","P"] -> "⌘⇧P" on macOS, "Ctrl+Shift+P" elsewhere. */
+export function formatKeys(keys: string[]): string {
+  const mac: Record<string, string> = { mod: "⌘", shift: "⇧", alt: "⌥", ctrl: "⌃" };
+  const win: Record<string, string> = { mod: "Ctrl", shift: "Shift", alt: "Alt", ctrl: "Ctrl" };
+  const map = isMac ? mac : win;
+  const parts = keys.map((k) => map[k] ?? k);
+  return isMac ? parts.join("") : parts.join("+");
+}
+
+export interface ShortcutDef { keys: string[]; desc: string; group: string }
+
+/** Everything listed in the shortcut help dialog (global ones are implemented below). */
+export const SHORTCUTS: ShortcutDef[] = [
+  { group: "标签页", keys: ["mod", "T"], desc: "新标签页（欢迎页）" },
+  { group: "标签页", keys: ["mod", "W"], desc: "关闭当前标签页" },
+  { group: "标签页", keys: ["mod", "1…9"], desc: "切换到第 N 个标签页（9 = 最后一个）" },
+  { group: "标签页", keys: ["ctrl", "Tab"], desc: "下一个标签页（加 Shift 为上一个）" },
+  { group: "标签页", keys: ["mod", "O"], desc: "打开仓库…" },
+  { group: "仓库", keys: ["mod", "R"], desc: "刷新" },
+  ...(isMac ? [] : [{ group: "仓库", keys: ["F5"], desc: "刷新" }]),
+  { group: "仓库", keys: ["mod", "Z"], desc: "撤销" },
+  { group: "仓库", keys: isMac ? ["mod", "shift", "Z"] : ["mod", "Y"], desc: "重做" },
+  { group: "仓库", keys: ["mod", "shift", "P"], desc: "Pull（默认模式）" },
+  { group: "仓库", keys: ["mod", "shift", "K"], desc: "Push" },
+  { group: "仓库", keys: ["mod", "shift", "B"], desc: "新建分支" },
+  { group: "仓库", keys: ["mod", "shift", "S"], desc: "Stash 当前改动" },
+  { group: "仓库", keys: ["mod", "shift", "O"], desc: "在编辑器 / IDE 中打开仓库" },
+  { group: "仓库", keys: ["mod", "Enter"], desc: "提交（在提交信息输入框中）" },
+  { group: "视图", keys: ["mod", "F"], desc: "搜索提交" },
+  { group: "视图", keys: ["mod", "alt", "F"], desc: "过滤侧边栏分支" },
+  { group: "视图", keys: ["ctrl", "`"], desc: "显示/隐藏终端" },
+  ...(isMac ? [{ group: "视图", keys: ["mod", "K"], desc: "清空终端（终端获得焦点时）" }] : []),
+  { group: "视图", keys: ["mod", "="], desc: "放大" },
+  { group: "视图", keys: ["mod", "-"], desc: "缩小" },
+  { group: "视图", keys: ["mod", "0"], desc: "重置缩放" },
+  { group: "视图", keys: ["Esc"], desc: "关闭差异视图 / 清空搜索" },
+  { group: "应用", keys: ["mod", ","], desc: "设置" },
+  { group: "应用", keys: ["mod", "/"], desc: "快捷键帮助" },
+];
+
+// ---------------------------------------------------------------- overlays (settings / shortcut help)
+export type Overlay = "settings" | "shortcuts" | null;
+/** Settings section to scroll to when the dialog opens. */
+export type SettingsSection = "editors" | "accounts";
+export const useOverlay = create<{ overlay: Overlay; section: SettingsSection | null; set: (o: Overlay, section?: SettingsSection | null) => void }>((set) => ({
+  overlay: null,
+  section: null,
+  set: (overlay, section = null) => set({ overlay, section }),
+}));
+export const openSettings = (section: SettingsSection | null = null) => useOverlay.getState().set("settings", section);
+export const openShortcutHelp = () => useOverlay.getState().set("shortcuts");
+
+export const openSettingsAt = (section: SettingsSection) => openSettings(section);
+
+// ---------------------------------------------------------------- helpers
+export const ZOOM_MIN = 0.7;
+export const ZOOM_MAX = 1.6;
+export function setZoom(z: number) {
+  const v = Math.round(Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z)) * 10) / 10;
+  useSettings.getState().set({ zoom: v });
+}
+
+/** Native folder picker. Resolves to the chosen absolute path or null. */
+export async function pickFolder(title?: string): Promise<string | null> {
+  try {
+    const r = await open({ directory: true, multiple: false, title });
+    return typeof r === "string" ? r : null;
+  } catch (e) {
+    toast.error(errMsg(e));
+    return null;
+  }
+}
+
+export async function openRepoDialog() {
+  const p = await pickFolder("打开仓库");
+  if (p) await useRepos.getState().openRepo(p);
+}
+
+// ---------------------------------------------------------------- global keydown
+function isTyping(t: EventTarget | null): boolean {
+  if (!(t instanceof HTMLElement)) return false;
+  return t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable;
+}
+/** The integrated terminal has focus (xterm's hidden textarea, or anything inside the xterm element). */
+function inTerminal(t: EventTarget | null): boolean {
+  if (!(t instanceof HTMLElement)) return false;
+  return t.classList.contains("xterm-helper-textarea") || !!t.closest(".xterm");
+}
+
+function cycleTab(dir: number) {
+  const { tabs, active, setActive } = useRepos.getState();
+  if (tabs.length === 0) return;
+  const i = active ? tabs.indexOf(active) : -1;
+  const next = i < 0 ? (dir > 0 ? 0 : tabs.length - 1) : (i + dir + tabs.length) % tabs.length;
+  setActive(tabs[next]);
+}
+
+// ---------------------------------------------------------------- undo / redo routing
+let lastUndo = { action: "", at: 0 };
+/**
+ * Route undo/redo from the keyboard (Windows/Linux, or macOS without the native menu) or from the
+ * native macOS Edit menu ("menu-action" event):
+ *  - focus in a text field / contenteditable → native text undo,
+ *  - focus in the terminal → ignored (the shell owns the keys),
+ *  - otherwise → git undo/redo of the active repo.
+ * `fromMenu`: the menu swallowed the key, so text undo has to be triggered by hand.
+ */
+export function routeUndo(action: "undo" | "redo", fromMenu: boolean): void {
+  const el = document.activeElement;
+  if (inTerminal(el)) return;
+  if (isTyping(el)) {
+    if (fromMenu) document.execCommand(action);
+    return;
+  }
+  if (isModalOpen()) return; // never run git undo behind a dialog
+  // If both the keydown and the menu item fire for the same keystroke, act once.
+  const now = Date.now();
+  if (lastUndo.action === action && now - lastUndo.at < 250) return;
+  lastUndo = { action, at: now };
+  const { active } = useRepos.getState();
+  if (!active) return;
+  void (action === "undo" ? ops.undo(active) : ops.redo(active));
+}
+
+/** Ctrl-based keys that must work even while xterm has focus (it would otherwise swallow them). */
+function onKeyCapture(e: KeyboardEvent) {
+  if (isImeKey(e) || !e.ctrlKey || e.metaKey || e.altKey) return;
+  if (isModalOpen()) return;
+  if (e.code === "Backquote" && !e.shiftKey) {
+    e.preventDefault();
+    e.stopPropagation();
+    const { active, toggleTerminal } = useRepos.getState();
+    if (active) toggleTerminal(active);
+  } else if (e.key === "Tab") {
+    e.preventDefault();
+    e.stopPropagation();
+    cycleTab(e.shiftKey ? -1 : 1);
+  }
+}
+
+/**
+ * Webview reload keys: F5, Ctrl/⌘+F5, Ctrl/⌘+R, Ctrl/⌘+Shift+R. A reload orphans running git ops,
+ * terminals and undo history, so they never reach the webview. Plain F5 / mod+R refresh the repo instead.
+ */
+function reloadKey(e: KeyboardEvent): "refresh" | "block" | null {
+  const mod = isMac ? e.metaKey : e.ctrlKey;
+  if (e.key === "F5" || e.code === "F5") return !mod && !e.shiftKey && !e.altKey ? "refresh" : "block";
+  if (mod && e.code === "KeyR") return !e.shiftKey && !e.altKey ? "refresh" : "block";
+  return null;
+}
+
+function onKey(e: KeyboardEvent) {
+  if (e.defaultPrevented || isImeKey(e)) return;
+  const reload = reloadKey(e);
+  if (reload) {
+    // (inside the terminal the shell gets Ctrl+R / F5: xterm handles them and marks them defaultPrevented)
+    e.preventDefault();
+    e.stopPropagation();
+    if (reload === "refresh" && !isModalOpen()) {
+      const { active, refreshAll } = useRepos.getState();
+      if (active) void refreshAll(active);
+    }
+    return;
+  }
+  const mod = isMac ? e.metaKey : e.ctrlKey;
+  if (!mod) return;
+  if (isMac && e.ctrlKey) return; // ⌘⌃ combos are not ours
+  // A dialog owns the keyboard: no tab switching / closing / repo actions behind it.
+  if (isModalOpen()) return;
+  const target = e.target as HTMLElement | null;
+  const terminal = inTerminal(target);
+  // On Windows/Linux Ctrl+W/R/F/... are shell keys inside the terminal — let them through.
+  if (!isMac && terminal) return;
+  const typing = isTyping(target);
+  const { active, tabs, setActive } = useRepos.getState();
+  const code = e.code;
+  const k = e.key;
+  const plain = !e.shiftKey && !e.altKey;
+  const stop = () => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  // zoom
+  if (!e.altKey && (k === "=" || k === "+" || code === "NumpadAdd")) {
+    stop();
+    return setZoom(useSettings.getState().zoom + 0.1);
+  }
+  if (!e.altKey && (k === "-" || k === "_" || code === "NumpadSubtract")) {
+    stop();
+    return setZoom(useSettings.getState().zoom - 0.1);
+  }
+  if (plain && (code === "Digit0" || code === "Numpad0")) {
+    stop();
+    return setZoom(1);
+  }
+  // tabs
+  const digit = /^Digit([1-9])$/.exec(code);
+  if (plain && digit) {
+    stop();
+    const n = Number(digit[1]);
+    const idx = n === 9 ? tabs.length - 1 : n - 1;
+    if (tabs[idx]) setActive(tabs[idx]);
+    return;
+  }
+  if (plain && code === "KeyT") {
+    stop();
+    return setActive(null);
+  }
+  if (plain && code === "KeyW") {
+    stop();
+    if (active) void ops.closeTab(active);
+    return;
+  }
+  if (plain && code === "KeyO") {
+    stop();
+    void openRepoDialog();
+    return;
+  }
+  if (plain && code === "Comma") {
+    stop();
+    return openSettings();
+  }
+  if (!e.altKey && code === "Slash") {
+    stop();
+    return openShortcutHelp();
+  }
+  // focus search / filter
+  if (e.altKey && !e.shiftKey && code === "KeyF") {
+    stop();
+    window.dispatchEvent(new CustomEvent(FOCUS_FILTER_EVENT));
+    return;
+  }
+  if (plain && code === "KeyF") {
+    if (!active) return;
+    stop();
+    window.dispatchEvent(new CustomEvent(FOCUS_SEARCH_EVENT));
+    return;
+  }
+
+  // repo operations — need an active repo, and never while typing or in the terminal
+  // (⌘⇧K etc. would otherwise fire on top of what the user is typing).
+  if (!active || typing || terminal) return;
+  if (!e.altKey && code === "KeyZ") {
+    stop();
+    return routeUndo(e.shiftKey ? "redo" : "undo", false);
+  }
+  if (!isMac && plain && code === "KeyY") {
+    stop();
+    return routeUndo("redo", false);
+  }
+  if (e.shiftKey && !e.altKey) {
+    if (code === "KeyP") {
+      stop();
+      void ops.pull(active);
+    } else if (code === "KeyK") {
+      stop();
+      void ops.push(active);
+    } else if (code === "KeyB") {
+      stop();
+      void ops.createBranch(active);
+    } else if (code === "KeyS") {
+      stop();
+      void ops.stash(active);
+    } else if (code === "KeyO") {
+      // not a git op: works while one is running
+      stop();
+      void openInEditor(active);
+    }
+  }
+}
+
+export function useShortcuts() {
+  useEffect(() => {
+    window.addEventListener("keydown", onKeyCapture, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKeyCapture, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
+}

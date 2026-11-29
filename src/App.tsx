@@ -1,0 +1,218 @@
+import { useEffect, useState } from "react";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { UiLayer, Splitter } from "./components/ui";
+import { useRepos, scheduleRefresh, setBootOrder } from "./store/repo";
+import { useSettings } from "./store/settings";
+import { git } from "./api/git";
+import { fetchAll, isBusy } from "./store/ops";
+import { gitInstallHint, loadSystemInfo, useSystem } from "./store/system";
+import { toast } from "./components/ui";
+import { killOrphanTerminals } from "./components/TerminalPanel";
+import { MIN_GIT } from "./lib/version";
+import TabBar from "./components/TabBar";
+import Toolbar from "./components/Toolbar";
+import Sidebar from "./components/Sidebar";
+import CommitGraph from "./components/CommitGraph";
+import RightPanel from "./components/RightPanel";
+import DiffView from "./components/DiffView";
+import TerminalPanel from "./components/TerminalPanel";
+import StatusBar from "./components/StatusBar";
+import Welcome from "./components/Welcome";
+import BindDialogHost from "./components/BindDialog";
+import { loadAccounts } from "./store/accounts";
+import { routeUndo, useShortcuts } from "./components/shortcuts";
+
+function useTheme() {
+  const theme = useSettings((s) => s.theme);
+  const zoom = useSettings((s) => s.zoom);
+  useEffect(() => {
+    const el = document.documentElement;
+    if (theme === "system") el.removeAttribute("data-theme");
+    else el.setAttribute("data-theme", theme);
+  }, [theme]);
+  // Native webview zoom (CSS `zoom` on <html> breaks mouse coordinates: splitters, menus, xterm selection).
+  useEffect(() => {
+    try {
+      getCurrentWebview()
+        .setZoom(zoom)
+        .catch(() => {
+          /* permission missing: stay at 100% */
+        });
+    } catch {
+      /* not running inside Tauri (e.g. plain browser preview) */
+    }
+  }, [zoom]);
+}
+
+/** Boot (restore tabs) exactly once per page load — StrictMode mounts effects twice in dev. */
+let booted = false;
+async function boot() {
+  if (booted) return;
+  booted = true;
+  // Shells of a previous page load (webview reload) are unreachable now: kill them.
+  void killOrphanTerminals();
+  void checkGit();
+  const s = useSettings.getState();
+  const saved = s.openTabs;
+  const cli = await git.initialPath().catch(() => null);
+  const wantActive = cli ? null : s.activeTab;
+  const { openRepoDetailed, setActive } = useRepos.getState();
+  // Restore all tabs in parallel, in their saved order, without flipping the active tab through each.
+  // Until a saved tab resolves it counts as "missing", so a persist meanwhile keeps it; tabs that fail
+  // (path gone / drive not mounted, check failed) stay saved for the next start. Declined = dropped.
+  setBootOrder(saved);
+  useRepos.setState({ missing: [...saved] });
+  const results = await Promise.all(
+    saved.map(async (p) => {
+      const r = await openRepoDetailed(p, { activate: p === wantActive, boot: true });
+      if ("error" in r && r.error === "declined") useRepos.getState().forgetMissing(p);
+      return r;
+    }),
+  );
+  setBootOrder([]);
+  const failed = saved.filter((_, i) => {
+    const r = results[i];
+    return "error" in r && r.error === "resolve";
+  });
+  if (failed.length) toast.info(`${failed.length} 个上次打开的仓库暂时无法打开（会在下次启动时重试）：\n${failed.join("\n")}`);
+  if (cli) await useRepos.getState().openRepo(cli);
+  else {
+    const st = useRepos.getState();
+    if (!st.active && st.tabs.length) setActive(st.tabs.includes(wantActive ?? "") ? wantActive : st.tabs[0]);
+  }
+  // Low priority, after the repos: detect GitHub accounts (ssh probes, a few seconds) so the toolbar's
+  // account menu and the "bind this repo to @x?" suggestion have data.
+  window.setTimeout(() => void loadAccounts(), 1500);
+}
+
+/** Warn when git is missing or too old (once per page load). */
+async function checkGit() {
+  const info = await loadSystemInfo();
+  if (!info) return; // system_info unavailable: claim nothing
+  if (!info.gitVersion) {
+    toast.error(`找不到 git，GitDiff 无法工作。\n${gitInstallHint(info.os)}`, { sticky: true });
+  } else {
+    if (useSystem.getState().git?.kind === "old") {
+      toast.info(`git ${info.gitVersion} 版本过旧，部分功能可能失败（建议 ${MIN_GIT.join(".")} 或更新）。\n${gitInstallHint(info.os)}`, { sticky: true });
+    }
+  }
+}
+
+/** Subscribe to a Tauri event; the returned disposer works even if called before `listen()` resolves. */
+function subscribe<T>(event: string, handler: (payload: T) => void): () => void {
+  let disposed = false;
+  const p: Promise<UnlistenFn> = listen<T>(event, (e) => {
+    if (!disposed) handler(e.payload);
+  });
+  p.catch(() => {});
+  return () => {
+    disposed = true;
+    p.then((unlisten) => unlisten()).catch(() => {});
+  };
+}
+
+function useBoot() {
+  useEffect(() => {
+    void boot();
+    const subs = [
+      subscribe<string>("open-path", (path) => void useRepos.getState().openRepo(path)),
+      subscribe<{ repo: string; refs: boolean; worktree: boolean }>("repo-changed", (p) =>
+        scheduleRefresh(p.repo, p.refs, p.worktree),
+      ),
+      // macOS Edit menu (⌘Z / ⌘⇧Z are taken by the native menu, the page never sees the keydown).
+      subscribe<string>("menu-action", (action) => {
+        if (action === "undo" || action === "redo") routeUndo(action, true);
+      }),
+    ];
+    return () => subs.forEach((dispose) => dispose());
+  }, []);
+
+  // Background auto-fetch for the active repo (skipped while any op runs or is queued; it runs outside
+  // the op queue, so local work goes on meanwhile).
+  const minutes = useSettings((s) => s.autoFetchMinutes);
+  useEffect(() => {
+    if (!minutes) return;
+    const id = window.setInterval(() => {
+      const { active, repos } = useRepos.getState();
+      const r = active ? repos[active] : null;
+      if (!active || !r || r.busy || isBusy(active) || !r.state?.remotes.length) return;
+      void fetchAll(active, true);
+    }, minutes * 60_000);
+    return () => window.clearInterval(id);
+  }, [minutes]);
+}
+
+export default function App() {
+  useTheme();
+  useBoot();
+  useShortcuts();
+  const active = useRepos((s) => s.active);
+  const tabs = useRepos((s) => s.tabs);
+  const center = useRepos((s) => (s.active ? s.repos[s.active]?.center.kind : undefined));
+  const terminalOpen = useRepos((s) => (s.active ? s.repos[s.active]?.terminalOpen : false));
+  const sidebarWidth = useSettings((s) => s.sidebarWidth);
+  const collapsed = useSettings((s) => s.sidebarCollapsed);
+  const rightWidth = useSettings((s) => s.rightWidth);
+  const terminalHeight = useSettings((s) => s.terminalHeight);
+  const set = useSettings((s) => s.set);
+
+  return (
+    <div className="app">
+      <TabBar />
+      {active ? (
+        <>
+          <Toolbar />
+          <div className="app-main">
+            <div className="app-left" style={{ width: collapsed ? 48 : sidebarWidth }}>
+              <Sidebar />
+            </div>
+            {!collapsed && (
+              <Splitter dir="x" onDrag={(d) => set({ sidebarWidth: Math.max(180, Math.min(520, sidebarWidthAtDrag + d)) })} onEnd={() => (sidebarWidthAtDrag = useSettings.getState().sidebarWidth)} />
+            )}
+            <div className="app-center">
+              <div className="app-center-body">{center === "diff" ? <DiffView /> : <CommitGraph />}</div>
+              {/* Keep one terminal per open repo mounted so sessions survive tab switches. */}
+              {tabs.map((root) => (
+                <TerminalHost key={root} root={root} visible={root === active && !!terminalOpen} height={terminalHeight} />
+              ))}
+            </div>
+            <Splitter dir="x" onDrag={(d) => set({ rightWidth: Math.max(280, Math.min(720, rightWidthAtDrag - d)) })} onEnd={() => (rightWidthAtDrag = useSettings.getState().rightWidth)} />
+            <div className="app-right" style={{ width: rightWidth }}>
+              <RightPanel />
+            </div>
+          </div>
+        </>
+      ) : (
+        <Welcome />
+      )}
+      <StatusBar />
+      <BindDialogHost />
+      <UiLayer />
+    </div>
+  );
+}
+
+let sidebarWidthAtDrag = useSettings.getState().sidebarWidth;
+let rightWidthAtDrag = useSettings.getState().rightWidth;
+let terminalHeightAtDrag = useSettings.getState().terminalHeight;
+
+function TerminalHost({ root, visible, height }: { root: string; visible: boolean; height: number }) {
+  const opened = useRepos((s) => s.repos[root]?.terminalOpen);
+  const set = useSettings((s) => s.set);
+  // Mount lazily on first open, then keep alive (hidden) until the tab closes.
+  const [everOpened, setEverOpened] = useState(false);
+  useEffect(() => {
+    if (opened) setEverOpened(true);
+  }, [opened]);
+  if (!everOpened) return null;
+  return (
+    <div style={{ display: visible ? "flex" : "none", flexDirection: "column", flex: "none" }}>
+      <Splitter dir="y" onDrag={(d) => set({ terminalHeight: Math.max(120, Math.min(800, terminalHeightAtDrag - d)) })} onEnd={() => (terminalHeightAtDrag = useSettings.getState().terminalHeight)} />
+      <div style={{ height, display: "flex", flexDirection: "column" }}>
+        <TerminalPanel root={root} visible={visible} />
+      </div>
+    </div>
+  );
+}
+

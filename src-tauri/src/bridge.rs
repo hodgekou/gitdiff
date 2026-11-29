@@ -1,0 +1,94 @@
+//! Dev-only JSON dispatcher over the git commands in `commands`, used by the
+//! `gitdiff-bridge` binary (feature "bridge") so the real frontend can run in a plain
+//! browser against the real backend code for E2E testing. Only the git commands are
+//! exposed (plus the GitHub account commands): no pty, file watcher or opener.
+
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::Value;
+use tauri::async_runtime::block_on;
+
+use crate::accounts as acc;
+use crate::commands as c;
+
+fn arg<T: DeserializeOwned>(args: &Value, key: &str) -> Result<T, String> {
+    serde_json::from_value(args.get(key).cloned().unwrap_or(Value::Null))
+        .map_err(|e| format!("invalid argument `{key}`: {e}"))
+}
+
+fn val<T: Serialize>(r: Result<T, String>) -> Result<Value, String> {
+    r.and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+}
+
+/// Run command `cmd` with the camelCase `args` object the frontend passes to `invoke`.
+pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
+    let a = args;
+    match cmd {
+        "resolve_repo" => val(block_on(c::resolve_repo(arg(a, "path")?))),
+        "init_repo" => val(block_on(c::init_repo(arg(a, "path")?))),
+        "clone_repo" => val(block_on(c::clone_repo(
+            arg(a, "url")?,
+            arg(a, "parent")?,
+            arg(a, "name")?,
+        ))),
+        "repo_state" => val(block_on(c::repo_state(arg(a, "repo")?))),
+        "log" => val(block_on(c::log(
+            arg(a, "repo")?,
+            arg(a, "tips")?,
+            arg(a, "limit")?,
+        ))),
+        "commit_detail" => val(block_on(c::commit_detail(arg(a, "repo")?, arg(a, "sha")?))),
+        "status" => val(block_on(c::status(arg(a, "repo")?))),
+        "diff" => val(block_on(c::diff(arg(a, "repo")?, arg(a, "req")?))),
+        "file_content" => val(block_on(c::file_content(
+            arg(a, "repo")?,
+            arg(a, "rev")?,
+            arg(a, "path")?,
+        ))),
+        "blame" => val(block_on(c::blame(
+            arg(a, "repo")?,
+            arg(a, "rev")?,
+            arg(a, "path")?,
+        ))),
+        "file_history" => val(block_on(c::file_history(
+            arg(a, "repo")?,
+            arg(a, "path")?,
+            arg(a, "limit")?,
+        ))),
+        "head_message" => val(block_on(c::head_message(arg(a, "repo")?))),
+        "stage" => val(block_on(c::stage(arg(a, "repo")?, arg(a, "paths")?))),
+        "unstage" => val(block_on(c::unstage(arg(a, "repo")?, arg(a, "paths")?))),
+        "discard" => val(block_on(c::discard(
+            arg(a, "repo")?,
+            arg(a, "tracked")?,
+            arg(a, "untracked")?,
+        ))),
+        "discard_all" => val(block_on(c::discard_all(arg(a, "repo")?))),
+        "apply_patch" => val(block_on(c::apply_patch(
+            arg(a, "repo")?,
+            arg(a, "patch")?,
+            arg(a, "cached")?,
+            arg(a, "reverse")?,
+        ))),
+        "commit" => val(block_on(c::commit(
+            arg(a, "repo")?,
+            arg(a, "message")?,
+            arg(a, "amend")?,
+        ))),
+        "ignore_path" => val(block_on(c::ignore_path(
+            arg(a, "repo")?,
+            arg(a, "pattern")?,
+        ))),
+        "action" => val(block_on(c::action(arg(a, "repo")?, arg(a, "action")?))),
+        "accounts_list" => val(block_on(acc::accounts_list(arg(a, "refresh")?))),
+        "accounts_binding" => val(block_on(acc::accounts_binding(arg(a, "repo")?))),
+        "accounts_bind" => val(block_on(acc::accounts_bind(
+            arg(a, "repo")?,
+            arg(a, "req")?,
+        ))),
+        "accounts_unbind" => val(block_on(acc::accounts_unbind(arg(a, "repo")?))),
+        "accounts_suggest" => val(block_on(acc::accounts_suggest(arg(a, "repo")?))),
+        "initial_path" => Ok(Value::Null),
+        _ => Err(format!("command not exposed by the bridge: {cmd}")),
+    }
+}

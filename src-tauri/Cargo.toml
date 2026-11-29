@@ -1,0 +1,58 @@
+[package]
+name = "gitdiff"
+version = "0.1.0"
+description = "A lightweight desktop git client"
+license = "MIT"
+repository = "https://github.com/hodgekou/gitdiff"
+edition = "2021"
+default-run = "gitdiff"
+
+[lib]
+name = "gitdiff_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# Dev-only HTTP bridge for browser E2E tests (see src/bin/gitdiff-bridge.rs). Off by default.
+bridge = []
+
+[[bin]]
+name = "gitdiff"
+path = "src/main.rs"
+
+[[bin]]
+name = "gitdiff-bridge"
+path = "src/bin/gitdiff-bridge.rs"
+required-features = ["bridge"]
+
+[build-dependencies]
+# Pinned like `tauri` below: tauri-build/-codegen/-macros move in lockstep with tauri.
+tauri-build = { version = "~2.7.6", features = [] }
+
+[dependencies]
+tauri = { version = "~2.12.7", features = [] }
+tauri-plugin-dialog = "2.8.4"
+tauri-plugin-opener = "2.7.3"
+tauri-plugin-single-instance = "2.5.5"
+# Remembers window size / position / maximized state across launches (Rust-only).
+tauri-plugin-window-state = "2.5.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+portable-pty = "0.9"
+notify-debouncer-mini = "0.8"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
+# No `panic = "abort"`: async commands run on tokio / spawn_blocking, and a panic there
+# only becomes an error result (JoinError) when unwinding. Abort would kill the app.
+
+# Faster dev builds: the big cost of an incremental rebuild is generating and linking
+# debug info for ~500 dependency crates. Keep line tables for our crate (readable
+# backtraces), none for dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

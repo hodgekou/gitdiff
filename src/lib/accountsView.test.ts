@@ -1,0 +1,142 @@
+// Run: node --experimental-strip-types --test src/lib/accountsView.test.ts
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { RepoBinding, SshProbe } from "../api/accounts.ts";
+import {
+  badgeState,
+  failedProbes,
+  fileBase,
+  findAccount,
+  fixRequest,
+  identityLine,
+  identityNames,
+  isNoreplyEmail,
+  isValidLogin,
+  mismatchDetail,
+  probeView,
+  sameLogin,
+  shouldSuggest,
+  suggestedEmail,
+  validateBind,
+} from "./accountsView.ts";
+
+const binding = (p: Partial<RepoBinding> = {}): RepoBinding => ({
+  login: "octocat",
+  alias: "github-octocat",
+  userName: "octocat",
+  userEmail: "1+octocat@users.noreply.github.com",
+  expectedEmail: "1+octocat@users.noreply.github.com",
+  ok: true,
+  problems: [],
+  ...p,
+});
+
+test("badge: not loaded / unbound / ok / bad", () => {
+  assert.equal(badgeState(undefined).kind, "hidden");
+  const u = badgeState(null);
+  assert.equal(u.kind, "unbound");
+  assert.equal(u.label, "未绑定账号");
+  const ok = badgeState(binding());
+  assert.equal(ok.kind, "ok");
+  assert.equal(ok.label, "@octocat");
+  assert.match(ok.title, /github-octocat/);
+  const bad = badgeState(binding({ ok: false, userEmail: "me@corp.example", problems: ["user.email 与绑定邮箱不一致"] }));
+  assert.equal(bad.kind, "bad");
+  assert.equal(bad.label, "@octocat");
+  assert.match(bad.title, /• user\.email 与绑定邮箱不一致/);
+  assert.match(bad.title, /me@corp\.example/);
+  // not ok without problem texts still explains something
+  assert.match(badgeState(binding({ ok: false })).title, /不一致/);
+});
+
+test("identityLine fills placeholders", () => {
+  assert.equal(identityLine("A", "a@b.c"), "A <a@b.c>");
+  assert.equal(identityLine(null, " "), "（未设置姓名） <未设置邮箱>");
+});
+
+test("probe status labels and tones", () => {
+  assert.deepEqual(probeView("ok"), { label: "已连接", tone: "ok" });
+  assert.equal(probeView("denied").tone, "danger");
+  assert.equal(probeView("hostkey").tone, "warn");
+  assert.equal(probeView("unreachable").tone, "warn");
+  assert.equal(probeView("error").tone, "danger");
+  assert.deepEqual(probeView("something-new"), probeView("error"));
+});
+
+test("identity files are reduced to unique basenames", () => {
+  assert.equal(fileBase("/Users/x/.ssh/id_ed25519"), "id_ed25519");
+  assert.equal(fileBase("C:\\Users\\x\\.ssh\\id_rsa_work"), "id_rsa_work");
+  assert.equal(fileBase("~/.ssh/key/"), "key");
+  assert.deepEqual(identityNames(["~/.ssh/a", "/home/u/.ssh/a", "~/.ssh/b"]), ["a", "b"]);
+});
+
+test("failed probes", () => {
+  const p = (status: SshProbe["status"]): SshProbe => ({ alias: status, hostname: "github.com", identityFiles: [], login: null, status, message: null });
+  assert.deepEqual(failedProbes([p("ok"), p("denied"), p("error")]).map((x) => x.alias), ["denied", "error"]);
+});
+
+test("login matching is case-insensitive", () => {
+  assert.ok(sameLogin("OctoCat", "octocat"));
+  assert.ok(!sameLogin("a", null));
+  const accounts = [{ login: "monalisa", aliases: ["github-monalisa"], identityFiles: [] }];
+  assert.equal(findAccount(accounts, "Monalisa")?.login, "monalisa");
+  assert.equal(findAccount(accounts, "other"), null);
+});
+
+test("login syntax", () => {
+  assert.ok(isValidLogin("octocat"));
+  assert.ok(isValidLogin("a-b-c1"));
+  assert.ok(!isValidLogin("-a"));
+  assert.ok(!isValidLogin("a--b"));
+  assert.ok(!isValidLogin("a/../b"));
+  assert.ok(!isValidLogin("x".repeat(40)));
+});
+
+test("email suggestion falls back to empty with a hint", () => {
+  const ok = suggestedEmail("1+a@users.noreply.github.com");
+  assert.equal(ok.email, "1+a@users.noreply.github.com");
+  assert.match(ok.hint, /noreply/);
+  const fail = suggestedEmail(null);
+  assert.equal(fail.email, "");
+  assert.match(fail.hint, /手动填写/);
+  assert.ok(isNoreplyEmail("1+a@users.noreply.github.com"));
+  assert.ok(!isNoreplyEmail("a@corp.example"));
+});
+
+test("bind form validation", () => {
+  const base = { login: "a", alias: "github-a", name: "a", email: "a@b.co" };
+  assert.equal(validateBind(base), null);
+  assert.match(validateBind({ ...base, alias: "" }) ?? "", /别名/);
+  assert.match(validateBind({ ...base, name: " " }) ?? "", /姓名/);
+  assert.match(validateBind({ ...base, name: "a <b>" }) ?? "", /姓名/);
+  assert.match(validateBind({ ...base, email: "" }) ?? "", /邮箱/);
+  assert.match(validateBind({ ...base, email: "nope" }) ?? "", /格式/);
+  assert.match(validateBind({ ...base, email: "a b@c.d" }) ?? "", /格式/);
+});
+
+test("fix request restores the expected identity", () => {
+  assert.deepEqual(fixRequest(binding({ ok: false, userEmail: "me@corp.example" })), {
+    login: "octocat",
+    alias: "github-octocat",
+    name: "octocat",
+    email: "1+octocat@users.noreply.github.com",
+  });
+  assert.equal(fixRequest(binding({ userName: null }))?.name, "octocat");
+  assert.equal(fixRequest(binding({ expectedEmail: null })), null);
+  assert.equal(fixRequest(null), null);
+});
+
+test("ACCOUNT_MISMATCH detection", () => {
+  const P = "ACCOUNT_MISMATCH:";
+  assert.equal(mismatchDetail("ACCOUNT_MISMATCH: user.email a ≠ b", P), "user.email a ≠ b");
+  assert.equal(mismatchDetail("  ACCOUNT_MISMATCH:x", P), "x");
+  assert.equal(mismatchDetail("fatal: nothing to commit", P), null);
+});
+
+test("suggest only for unbound, not dismissed repos", () => {
+  assert.ok(shouldSuggest(null, "a", "/r", []));
+  assert.ok(!shouldSuggest(null, "a", "/r", ["/r"]));
+  assert.ok(!shouldSuggest(undefined, "a", "/r", []));
+  assert.ok(!shouldSuggest(binding(), "a", "/r", []));
+  assert.ok(!shouldSuggest(null, null, "/r", []));
+});

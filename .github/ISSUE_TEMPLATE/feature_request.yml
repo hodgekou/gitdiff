@@ -1,0 +1,21 @@
+name: Feature request
+description: Something GitDiff could do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you are trying to do
+      description: The task you do today on the command line or in another client, or what gets in your way.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: How you imagine it working. A rough idea is fine.
+  - type: textarea
+    id: other
+    attributes:
+      label: Anything else
+      description: How other tools handle it, or constraints worth knowing.

@@ -1,0 +1,48 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - macOS
+        - Windows
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. Include the exact error message if there was one.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      description: The git commands that put a fresh repository into the state where it happens are the most useful. Do not paste private code or remote URLs.
+      render: sh
+  - type: input
+    id: gitdiff
+    attributes:
+      label: GitDiff version
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: git
+    attributes:
+      label: git version
+      description: Output of `git --version`.
+      placeholder: git version 2.45.1
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System version
+      placeholder: macOS 15.1 on Apple silicon / Windows 11 24H2 x64
+    validations:
+      required: true

@@ -1,0 +1,178 @@
+/* Diff view (center pane): header, toolbar, virtualized diff / file / blame rows, history.
+   Uses the global tokens from app.css so it follows light & dark themes. */
+
+.dv { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); }
+
+/* ---------------------------------------------------------------- header */
+.dv-header {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  height: 40px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--border);
+}
+.dv-path { font-size: 14px; min-width: 0; }
+.dv-name { font-weight: 600; }
+.dv-encoding { font-size: 11px; color: var(--fg-faint); margin-right: 4px; }
+
+.dv-toolbar {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  height: 40px; padding: 0 12px; border-bottom: 1px solid var(--border);
+  overflow-x: auto; overflow-y: hidden;
+}
+.dv-toolbar > * { flex: none; }
+.dv-toolbar > .spacer { flex: 1; min-width: 4px; }
+.dv-edit { border-color: var(--accent); color: var(--accent); }
+.dv-badge {
+  padding: 2px 10px; border-radius: var(--radius); font-size: var(--fs-small);
+  background: var(--bg-active); color: var(--accent); line-height: 20px;
+}
+.dv-badge-commit { font-family: var(--font-mono); background: var(--bg-softer); color: var(--fg-muted); }
+.dv .seg > button:disabled { opacity: 0.45; cursor: default; }
+.dv .seg > button:disabled:hover { background: var(--bg); }
+
+.dv-main { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+
+.dv-message {
+  flex: 1; display: flex; flex-direction: column; gap: 10px; align-items: center; justify-content: center;
+  color: var(--fg-muted); padding: 24px; text-align: center; white-space: pre-wrap; word-break: break-word;
+}
+.dv-error { color: var(--danger); user-select: text; -webkit-user-select: text; }
+
+/* ---------------------------------------------------------------- virtual scroller */
+.vs-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; position: relative; }
+.vs-content { position: relative; }
+.vs-viewport { position: sticky; top: 0; overflow: hidden; }
+
+/* ---------------------------------------------------------------- rows */
+.dv-body { font-family: var(--font-mono); font-size: 12px; tab-size: 4; -moz-tab-size: 4; }
+.dv-measure {
+  position: absolute; left: -9999px; top: -9999px; visibility: hidden;
+  font-family: var(--font-mono); font-size: 12px; white-space: pre;
+}
+.dv-pane { height: 100%; overflow-x: auto; overflow-y: hidden; }
+.dv-pane-inner { position: relative; }
+
+.dv-row { display: flex; align-items: stretch; white-space: pre; width: 100%; background: var(--bg); }
+.dv-row > * { line-height: var(--line-h); }
+.dv-add { background: var(--diff-add-bg); }
+.dv-del { background: var(--diff-del-bg); }
+.dv-filler { background: var(--diff-filler); }
+
+.dv-gutter {
+  position: sticky; left: 0; z-index: 1; flex: none; display: flex;
+  background: inherit; border-right: 1px solid var(--border);
+  color: var(--fg-faint);
+}
+.dv-row.dv-ctx .dv-gutter { background: var(--bg); }
+.dv-ln { display: inline-block; text-align: right; padding-right: 8px; flex: none; }
+.dv-mark { display: inline-block; width: 16px; text-align: center; flex: none; }
+.dv-add .dv-mark, .dv-add .dv-ln { color: var(--ok); }
+.dv-del .dv-mark, .dv-del .dv-ln { color: var(--danger); }
+.dv-gutter.dv-selectable { cursor: pointer; }
+.dv-gutter.dv-selectable:hover { filter: brightness(0.95); box-shadow: inset 3px 0 0 var(--border-strong); }
+
+.dv-code { flex: 1; padding: 0 16px 0 8px; color: var(--fg); user-select: text; -webkit-user-select: text; cursor: text; }
+
+.dv-row.dv-selected.dv-add { background: var(--diff-add-strong); }
+.dv-row.dv-selected.dv-del { background: var(--diff-del-strong); }
+.dv-row.dv-selected .dv-gutter { box-shadow: inset 3px 0 0 var(--accent); }
+
+.dv-word-add { background: var(--diff-add-strong); border-radius: 2px; }
+.dv-word-del { background: var(--diff-del-strong); border-radius: 2px; }
+.dv-selected .dv-word-add, .dv-selected .dv-word-del { box-shadow: 0 0 0 1px var(--border-strong); }
+
+.dv-ws { color: var(--fg-faint); opacity: 0.6; }
+.dv-tab { position: relative; }
+.dv-tab::before { content: "→"; position: absolute; left: 0; color: var(--fg-faint); opacity: 0.6; }
+.dv-cut, .dv-noeol { color: var(--fg-faint); }
+.dv-noeol { margin-left: 4px; font-size: 11px; }
+
+/* hunk header rows */
+.dv-hunk-row {
+  align-items: center; background: var(--bg); color: var(--fg-muted);
+  border-bottom: 1px solid var(--border);
+}
+.dv-mode-hunk .dv-hunk-row { margin-top: 0; box-shadow: inset 0 1px 0 var(--border); }
+.dv-hunk-title { position: sticky; left: 0; padding: 0 12px; overflow: hidden; text-overflow: ellipsis; background: inherit; }
+.dv-hunk-actions {
+  position: sticky; right: 0; margin-left: auto; display: flex; gap: 6px; align-items: center;
+  padding: 0 10px; background: inherit; font-family: var(--font-ui);
+}
+.dv-sep { background: var(--diff-hunk-bg); border-bottom: none; font-size: 11px; }
+
+/* split */
+.dv-split { display: flex; height: 100%; }
+.dv-split > .dv-pane { flex: 1 1 0; min-width: 0; }
+.dv-split-divider { flex: none; width: 1px; background: var(--border-strong); }
+
+/* ---------------------------------------------------------------- blame */
+.dv-blame-cell {
+  display: flex; align-items: center; gap: 6px; padding-right: 8px; flex: none;
+  background: var(--bg-soft); border-right: 1px solid var(--border); overflow: hidden;
+  font-family: var(--font-ui); font-size: var(--fs-small); color: var(--fg-muted);
+}
+.dv-age { align-self: stretch; width: 3px; flex: none; background: var(--accent); }
+.dv-blame-info { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+.dv-blame-author { flex: 1; min-width: 0; color: var(--fg); }
+.dv-blame-date { flex: none; color: var(--fg-faint); }
+.dv-blame-sha { flex: none; color: var(--fg-faint); font-size: 11px; }
+.dv-blame-start .dv-gutter, .dv-blame-start .dv-code { box-shadow: inset 0 1px 0 var(--border); }
+.dv-blame .dv-gutter > .dv-ln { padding-left: 6px; }
+.dv-avatar { width: 16px; height: 16px; border-radius: 50%; flex: none; }
+.dv-avatar-lg { width: 26px; height: 26px; border-radius: 50%; flex: none; }
+
+/* ---------------------------------------------------------------- history */
+.dv-history { flex: 1; min-height: 0; display: flex; }
+.dv-history-list {
+  flex: none; overflow-y: auto; border-right: 1px solid var(--border); background: var(--bg-soft); outline: none;
+}
+.dv-history-item { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+.dv-history-item:hover { background: var(--bg-hover); }
+.dv-history-item.active { background: var(--bg-selected); }
+.dv-history-text { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.dv-history-subject { font-weight: 500; }
+.dv-history-meta { display: flex; gap: 8px; font-size: var(--fs-small); color: var(--fg-muted); }
+.dv-history-meta .mono { color: var(--fg-faint); }
+.dv-history-diff { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+.dv-history-head {
+  flex: none; display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 12px;
+  border-bottom: 1px solid var(--border); font-size: var(--fs-small); white-space: nowrap; overflow: hidden;
+}
+.dv-history-head-subject { font-weight: 600; min-width: 0; flex: 0 1 auto; }
+
+/* ---------------------------------------------------------------- merge conflicts */
+.dv {
+  --cf-ours: color-mix(in srgb, var(--accent) 15%, var(--bg));
+  --cf-base: color-mix(in srgb, var(--fg) 7%, var(--bg));
+  --cf-theirs: color-mix(in srgb, var(--ok) 17%, var(--bg));
+  --cf-marker: color-mix(in srgb, var(--warn) 26%, var(--bg));
+}
+.dv-cf-bar {
+  flex: none; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 6px 12px; border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--warn) 9%, var(--bg)); font-size: var(--fs-small);
+}
+.dv-cf-bar > .spacer { flex: 1; }
+.dv-cf-label { font-weight: 600; color: var(--fg); }
+.dv-cf-legend { display: inline-flex; align-items: center; gap: 5px; color: var(--fg-muted); }
+.dv-cf-swatch { width: 11px; height: 11px; border-radius: 2px; border: 1px solid var(--border-strong); }
+.dv-cf-ours { background: var(--cf-ours); }
+.dv-cf-base { background: var(--cf-base); }
+.dv-cf-theirs { background: var(--cf-theirs); }
+.dv-cf-marker { background: var(--cf-marker); }
+.dv-row.dv-cf-marker .dv-code { font-weight: 600; color: var(--fg-muted); }
+.dv-row.dv-cf-ours .dv-gutter { box-shadow: inset 3px 0 0 var(--accent); }
+.dv-row.dv-cf-theirs .dv-gutter { box-shadow: inset 3px 0 0 var(--ok); }
+.dv-row.dv-cf-base .dv-gutter { box-shadow: inset 3px 0 0 var(--fg-faint); }
+.dv-row.dv-cf-marker .dv-gutter { box-shadow: inset 3px 0 0 var(--warn); }
+
+/* ---------------------------------------------------------------- notices (non-UTF-8, submodule) */
+.dv-notice {
+  flex: none; padding: 6px 12px; border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--warn) 10%, var(--bg)); color: var(--fg); font-size: var(--fs-small);
+}
+.dv-notice:only-child { flex: 1; display: flex; align-items: center; justify-content: center; border-bottom: none; background: none; color: var(--fg-muted); }
+
+/* Unicode bidi control characters (Trojan Source) are shown as visible, inert placeholders */
+.dv-bidi {
+  display: inline-block; padding: 0 2px; margin: 0 1px; border-radius: 2px; font-size: 10px;
+  background: color-mix(in srgb, var(--danger) 22%, var(--bg)); color: var(--danger); unicode-bidi: isolate;
+}

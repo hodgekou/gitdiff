@@ -1,0 +1,214 @@
+// Typed wrappers around the Rust commands in src-tauri/src/commands.rs.
+import { invoke, Channel } from "@tauri-apps/api/core";
+
+export interface RepoInfo { root: string; name: string; gitDir: string }
+
+export type RefKind = "local" | "remote" | "tag";
+export interface RefInfo {
+  kind: RefKind;
+  name: string; // "feat/x" | "origin/feat/x" | "v1.0"
+  full: string; // "refs/heads/feat/x"
+  sha: string; // peeled commit sha
+  remote: string | null;
+  upstream: string | null; // "origin/feat/x"
+  ahead: number;
+  behind: number;
+  gone: boolean;
+  isHead: boolean;
+}
+export interface StashInfo { index: number; sha: string; parents: string[]; time: number; message: string }
+export interface HeadInfo { branch: string | null; sha: string | null; detached: boolean }
+/** In-progress operation. "am" = `git am` (rebase-apply/applying); "bisect" can only be aborted (bisect reset). */
+export type Operation = "merge" | "rebase" | "cherry-pick" | "revert" | "am" | "bisect";
+export interface RepoState {
+  head: HeadInfo;
+  refs: RefInfo[];
+  stashes: StashInfo[];
+  remotes: string[];
+  operation: Operation | null;
+  submodules: string[];
+  userName: string | null;
+  userEmail: string | null;
+}
+export interface Commit {
+  sha: string;
+  parents: string[];
+  author: string;
+  email: string;
+  time: number; // unix seconds
+  committer: string;
+  committerEmail: string;
+  commitTime: number;
+  subject: string;
+}
+/** status: A M D R C T U ? (? = untracked) */
+export interface FileChange {
+  path: string;
+  oldPath: string | null;
+  status: string;
+  /** porcelain v2 submodule field ("S.M.", "SC..", …) when the path is a submodule, else null/absent */
+  submodule?: string | null;
+}
+export interface CommitDetail {
+  sha: string;
+  parents: string[];
+  author: string;
+  email: string;
+  time: number;
+  committer: string;
+  committerEmail: string;
+  commitTime: number;
+  message: string;
+  files: FileChange[];
+  untracked: FileChange[]; // stash only
+}
+export interface Conflict { path: string; xy: string }
+export interface WorkStatus { staged: FileChange[]; unstaged: FileChange[]; conflicted: Conflict[] }
+
+export interface DiffRequest {
+  kind: "unstaged" | "staged" | "untracked" | "commit";
+  path: string;
+  oldPath?: string | null;
+  sha?: string;
+  /** commit kind: parent sha; null = root commit; "EMPTY" = diff against empty tree */
+  parent?: string | null;
+  context: number;
+  ignoreWhitespace: boolean;
+}
+/** `lossy`: the diff is not valid UTF-8 (shown with U+FFFD) – hunk/line patches built from it would
+ *  corrupt the file, so only whole-file stage / unstage / discard may be offered. */
+export interface DiffResult { text: string; binary: boolean; tooLarge: boolean; lossy: boolean }
+export interface BlameCommit { author: string; email: string; time: number; summary: string }
+export interface BlameResult { commits: Record<string, BlameCommit>; lines: { sha: string; text: string }[] }
+export interface HistoryEntry {
+  sha: string; parents: string[]; author: string; email: string; time: number; subject: string;
+  path: string; oldPath: string | null; status: string;
+}
+
+/** Expected HEAD position: commit + branch (null = detached). */
+export interface HeadGuard {
+  head: string;
+  branch: string | null;
+}
+
+export interface CommitResult {
+  /** HEAD before the commit (null on the first commit) */
+  before: string | null;
+  after: string;
+  branch: string | null;
+}
+
+/** Error prefix of a background fetch the backend skipped for safety. */
+export const FETCH_SKIPPED = "AUTO_FETCH_SKIPPED:";
+
+/** `system_info` */
+export interface SystemInfo {
+  os: "macos" | "windows" | "linux";
+  /** e.g. "2.45.1"; null when git could not be run */
+  gitVersion: string | null;
+  /** absolute path of the git executable the backend uses */
+  gitPath: string | null;
+  /** Windows build number (for xterm's `windowsPty`), else null */
+  windowsBuild: number | null;
+}
+
+/** Messages on the `pty_spawn` channel. */
+export type PtyEvent = { type: "data"; data: string } | { type: "exit"; code: number | null };
+
+// Return values of `action` (a string): createBranch → full sha of the new branch tip;
+// deleteBranch → full sha the deleted branch pointed at; everything else → git's output.
+export type Action =
+  /** `guard`: only if HEAD is still there (undo / redo) */
+  | { type: "checkout"; target: string; guard?: HeadGuard | null }
+  | { type: "checkoutRemote"; remoteRef: string; localName: string }
+  | { type: "createBranch"; name: string; start: string; checkout: boolean }
+  /** `expect`: only delete if the branch still points at this sha (undo of create / redo of delete) */
+  | { type: "deleteBranch"; name: string; force: boolean; expect?: string | null }
+  | { type: "deleteRemoteBranch"; remote: string; name: string }
+  | { type: "renameBranch"; old: string; new: string }
+  | { type: "setUpstream"; branch: string; upstream: string }
+  /** target / onto: pass the full ref (refs/heads/x) to avoid tag/branch ambiguity. `guard`: HEAD check. */
+  | { type: "merge"; target: string; mode: "default" | "no-ff" | "ff-only" | "squash"; guard?: HeadGuard | null }
+  | { type: "rebase"; onto: string; guard?: HeadGuard | null }
+  | { type: "cherryPick"; sha: string }
+  | { type: "revert"; sha: string; mainline: number | null }
+  /** `keep`: like hard, but refuses to overwrite local changes. `guard`: only if HEAD is still there. */
+  | { type: "reset"; target: string; mode: "soft" | "mixed" | "hard" | "keep"; guard?: HeadGuard | null }
+  | { type: "createTag"; name: string; target: string; message: string | null }
+  | { type: "deleteTag"; name: string }
+  | { type: "pushTag"; remote: string; name: string }
+  | { type: "deleteRemoteTag"; remote: string; name: string }
+  | { type: "stashPush"; message: string | null; includeUntracked: boolean }
+  // index + sha: the backend refuses if stash@{index} is no longer that sha (list changed)
+  | { type: "stashPop"; index: number; sha: string }
+  | { type: "stashApply"; index: number; sha: string }
+  | { type: "stashDrop"; index: number; sha: string }
+  | { type: "stashApplySha"; sha: string }
+  | { type: "stashStore"; sha: string; message: string }
+  /** `background`: automatic fetch; the backend skips repos whose own config runs programs. */
+  | { type: "fetch"; remote: string | null; prune: boolean; background?: boolean }
+  | { type: "pull"; mode: "default" | "ff-only" | "merge" | "rebase" }
+  /** `lease` (with force): the remote branch sha the user reviewed; null = branch must not exist. */
+  | { type: "push"; remote: string; localBranch: string; remoteBranch: string; setUpstream: boolean; force: boolean; lease?: string | null }
+  | { type: "abort"; op: Operation }
+  | { type: "continue"; op: Operation }
+  | { type: "skip"; op: Operation }
+  | { type: "resolveWith"; path: string; side: "ours" | "theirs" };
+
+export const git = {
+  resolveRepo: (path: string) => invoke<RepoInfo>("resolve_repo", { path }),
+  initRepo: (path: string) => invoke<void>("init_repo", { path }),
+  cloneRepo: (url: string, parent: string, name: string) => invoke<string>("clone_repo", { url, parent, name }),
+  repoState: (repo: string) => invoke<RepoState>("repo_state", { repo }),
+  log: (repo: string, tips: string[], limit: number) => invoke<Commit[]>("log", { repo, tips, limit }),
+  commitDetail: (repo: string, sha: string) => invoke<CommitDetail>("commit_detail", { repo, sha }),
+  status: (repo: string) => invoke<WorkStatus>("status", { repo }),
+  diff: (repo: string, req: DiffRequest) => invoke<DiffResult>("diff", { repo, req }),
+  /** rev: null = working tree, ":" = index, otherwise a commit */
+  fileContent: (repo: string, rev: string | null, path: string) => invoke<string>("file_content", { repo, rev, path }),
+  blame: (repo: string, rev: string | null, path: string) => invoke<BlameResult>("blame", { repo, rev, path }),
+  fileHistory: (repo: string, path: string, limit = 500) => invoke<HistoryEntry[]>("file_history", { repo, path, limit }),
+  headMessage: (repo: string) => invoke<string>("head_message", { repo }),
+  stage: (repo: string, paths: string[]) => invoke<void>("stage", { repo, paths }),
+  unstage: (repo: string, paths: string[]) => invoke<void>("unstage", { repo, paths }),
+  discard: (repo: string, tracked: string[], untracked: string[]) => invoke<void>("discard", { repo, tracked, untracked }),
+  /** returns the sha of a stash commit holding the discarded changes (for undo) */
+  discardAll: (repo: string) => invoke<string | null>("discard_all", { repo }),
+  applyPatch: (repo: string, patch: string, cached: boolean, reverse: boolean) =>
+    invoke<void>("apply_patch", { repo, patch, cached, reverse }),
+  commit: (repo: string, message: string, amend: boolean) => invoke<CommitResult>("commit", { repo, message, amend }),
+  ignorePath: (repo: string, pattern: string) => invoke<void>("ignore_path", { repo, pattern }),
+  action: (repo: string, action: Action) => invoke<string>("action", { repo, action }),
+  openFile: (repo: string, path: string) => invoke<void>("open_file", { repo, path }),
+  revealFile: (repo: string, path: string) => invoke<void>("reveal_file", { repo, path }),
+  initialPath: () => invoke<string | null>("initial_path"),
+  watchRepo: (repo: string, gitDir: string) => invoke<void>("watch_repo", { repo, gitDir }),
+  /** Reasons this repo's own config / hooks would run programs (empty = nothing to trust). Must be
+   *  checked before any other git command runs on a newly opened repo. */
+  trustCheck: (repo: string) => invoke<string[]>("trust_check", { repo }),
+  /** Kill running network git processes (fetch / pull / push / clone …) of a repo; returns how many. */
+  cancelNetwork: (repo: string) => invoke<number>("cancel_network", { repo }),
+  systemInfo: () => invoke<SystemInfo>("system_info"),
+  /** Install the `gd` command-line launcher; returns a human-readable result (where it went). */
+  installCli: () => invoke<string>("install_cli"),
+  unwatchRepo: (repo: string) => invoke<void>("unwatch_repo", { repo }),
+};
+
+export const pty = {
+  spawn: (cwd: string, cols: number, rows: number, shell: string | null, onEvent: (e: PtyEvent) => void) => {
+    const ch = new Channel<PtyEvent>();
+    ch.onmessage = onEvent;
+    return invoke<number>("pty_spawn", { cwd, cols, rows, shell, onData: ch });
+  },
+  /** Kill every session (call on page load: a webview reload loses the ids of running shells). */
+  killAll: () => invoke<void>("pty_kill_all"),
+  write: (id: number, data: string) => invoke<void>("pty_write", { id, data }),
+  resize: (id: number, cols: number, rows: number) => invoke<void>("pty_resize", { id, cols, rows }),
+  kill: (id: number) => invoke<void>("pty_kill", { id }),
+};
+
+export function errMsg(e: unknown): string {
+  if (typeof e === "string") return e;
+  if (e instanceof Error) return e.message;
+  try { return JSON.stringify(e); } catch { return String(e); }
+}

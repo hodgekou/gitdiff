@@ -1,0 +1,86 @@
+/* Commit graph table (CommitGraph.tsx). */
+
+.cg { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
+
+/* ---------------------------------------------------------------- header */
+.cg-header {
+  flex: none; display: flex; height: 26px;
+  border-bottom: 1px solid var(--border); background: var(--bg-soft);
+  font-size: 11px; letter-spacing: 0.04em; color: var(--fg-muted); text-transform: uppercase;
+}
+.cg-hcell {
+  position: relative; flex: none; display: flex; align-items: center;
+  padding: 0 8px; overflow: hidden; white-space: nowrap;
+  border-right: 1px solid var(--border);
+}
+.cg-hcell:last-child { border-right: none; }
+.cg-hmsg { flex: 1; min-width: 80px; }
+.cg-resizer { position: absolute; top: 0; bottom: 0; width: 7px; cursor: col-resize; z-index: 2; }
+.cg-resizer-right { right: -3px; }
+.cg-resizer-left { left: -3px; }
+.cg-resizer:hover { background: color-mix(in srgb, var(--accent) 40%, transparent); }
+
+/* ---------------------------------------------------------------- body */
+.cg-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; outline: none; }
+.cg-inner { position: relative; width: 100%; }
+.cg-canvas { position: absolute; pointer-events: none; z-index: 2; }
+
+.cg-row {
+  position: absolute; left: 0; right: 0; display: flex; align-items: stretch;
+  z-index: 1;
+}
+.cg-row:hover { background: var(--bg-hover); }
+.cg-row.selected { background: var(--bg-selected); }
+.cg-body:focus-visible .cg-row.selected { box-shadow: inset 0 0 0 1px var(--accent); }
+.cg-row.dim .cg-cell { opacity: 0.4; }
+
+.cg-cell { flex: none; display: flex; align-items: center; min-width: 0; padding: 0 8px; overflow: hidden; white-space: nowrap; }
+.cg-graph { padding: 0; }
+.cg-msg {
+  flex: 1; min-width: 80px; gap: 6px;
+  border-left: 3px solid transparent; padding-left: 8px;
+}
+.cg-author { color: var(--fg-muted); display: block; line-height: var(--row-h); }
+.cg-date { color: var(--fg-muted); font-size: var(--fs-small); display: block; line-height: var(--row-h); }
+.cg-sha { color: var(--fg-muted); font-size: var(--fs-small); }
+
+/* WIP + stash rows */
+.cg-wip-label {
+  display: inline-flex; align-items: center; height: 20px; min-width: 120px; padding: 0 8px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius);
+  background: var(--bg); color: var(--fg-muted); font-style: italic;
+}
+.cg-wip-count { display: inline-flex; align-items: center; gap: 3px; color: var(--warn); font-size: var(--fs-small); }
+.cg-stash-icon { flex: none; color: var(--fg-muted); }
+.cg-stash-msg { color: var(--fg-muted); font-style: italic; }
+
+/* ---------------------------------------------------------------- ref pills */
+.cg-ref { padding-right: 0; gap: 4px; }
+.cg-pill {
+  flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 4px;
+  height: 20px; padding: 0 6px; border: 1px solid transparent; border-radius: 3px;
+  color: var(--fg); font-size: var(--fs-small); cursor: grab;
+}
+.cg-pill.head { font-weight: 600; }
+.cg-pill.drop { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cg-pill-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cg-pill-icon, .cg-pill-head { flex: none; opacity: 0.85; }
+.cg-pill-more {
+  flex: none; height: 18px; padding: 0 5px; border-radius: 9px;
+  display: inline-flex; align-items: center; font-size: 11px; color: var(--fg-muted);
+}
+.cg-pill-line { flex: 1 0 6px; height: 1px; align-self: center; }
+
+/* ---------------------------------------------------------------- load more + empty */
+.cg-more {
+  position: absolute; left: 0; right: 0; display: flex; align-items: center; justify-content: center; gap: 10px;
+  border-top: 1px dashed var(--border);
+}
+.cg-empty { flex-direction: column; gap: 8px; }
+.cg-empty-title { font-size: 15px; color: var(--fg-muted); }
+
+/* "+N" lanes that don't fit the graph column (CommitGraph Header) */
+.cg-lanes-hidden {
+  margin-left: 6px; padding: 0 5px; border-radius: 8px; line-height: 16px;
+  background: var(--bg-active); color: var(--fg); text-transform: none; letter-spacing: 0; cursor: help;
+}

@@ -1,0 +1,113 @@
+// Run: node --experimental-strip-types --test src/lib/settingsSchema.test.ts
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { DEFAULTS, customEditorProblem, migrateSettings, parseSettings } from "./settingsSchema.ts";
+
+test("missing / garbage storage yields defaults", () => {
+  assert.deepEqual(parseSettings(null), DEFAULTS);
+  assert.deepEqual(parseSettings("{not json"), DEFAULTS);
+  assert.deepEqual(parseSettings("null"), DEFAULTS);
+  assert.deepEqual(parseSettings("[1,2]"), DEFAULTS);
+  assert.deepEqual(migrateSettings(42), DEFAULTS);
+});
+
+test("wrong types fall back per field", () => {
+  const s = migrateSettings({
+    hiddenRefs: null,
+    recent: "x",
+    openTabs: [1, "a", null, "a", ""],
+    theme: "neon",
+    zoom: "big",
+    columns: { ref: "wide", graph: 300 },
+    activeTab: 5,
+    autoFetchMinutes: -3,
+    logLimit: 1e9,
+    trustedRepos: { a: 1 },
+    sidebarCollapsed: "yes",
+  });
+  assert.deepEqual(s.hiddenRefs, {});
+  assert.deepEqual(s.recent, []);
+  assert.deepEqual(s.openTabs, ["a"]);
+  assert.equal(s.theme, "system");
+  assert.equal(s.zoom, 1);
+  assert.deepEqual(s.columns, { ...DEFAULTS.columns, graph: 300 });
+  assert.equal(s.activeTab, null);
+  assert.equal(s.autoFetchMinutes, 0);
+  assert.equal(s.logLimit, 100_000);
+  assert.deepEqual(s.trustedRepos, []);
+  assert.equal(s.sidebarCollapsed, false);
+});
+
+test("valid values are kept, hiddenRefs entries sanitised, unknown keys dropped", () => {
+  const s = migrateSettings({
+    theme: "dark",
+    zoom: 1.24,
+    hiddenRefs: { "/r": ["refs/heads/a", 3, "refs/heads/a"], "/q": "bad", "/e": [] },
+    trustedRepos: ["/r"],
+    pullMode: "rebase",
+    obsolete: true,
+  });
+  assert.equal(s.theme, "dark");
+  assert.equal(s.zoom, 1.2);
+  assert.deepEqual(s.hiddenRefs, { "/r": ["refs/heads/a"] });
+  assert.deepEqual(s.trustedRepos, ["/r"]);
+  assert.equal(s.pullMode, "rebase");
+  assert.equal("obsolete" in s, false);
+});
+
+test("editor settings: defaults, malformed entries dropped", () => {
+  assert.equal(DEFAULTS.defaultEditor, null);
+  assert.deepEqual(DEFAULTS.repoEditors, {});
+  assert.deepEqual(DEFAULTS.customEditors, []);
+  const ok = { id: "custom:a", name: " Vim ", command: "/usr/bin/vim", args: ["{file}", "+{line}"] };
+  const s = migrateSettings({
+    defaultEditor: "goland",
+    repoEditors: { "/r": "pycharm", "/q": 3, "/e": "", "": "vscode", "/c": "custom:a" },
+    customEditors: [
+      ok,
+      { ...ok }, // duplicate id
+      { ...ok, id: "custom:win", command: "C:\\Program Files\\Notepad++\\notepad++.exe" },
+      { ...ok, id: "custom:unc", command: "\\\\server\\tools\\ed.exe" },
+      { ...ok, id: "vscode" }, // not a custom id
+      { ...ok, id: "custom:" }, // empty id
+      { ...ok, id: "custom:rel", command: "vim" }, // relative command
+      { ...ok, id: "custom:noname", name: "  " },
+      { ...ok, id: "custom:args", args: "{path}" },
+      { ...ok, id: "custom:argtypes", args: ["{path}", 1] },
+      { ...ok, id: "custom:nul", args: ["a\u0000b"] },
+      null,
+      "x",
+    ],
+  });
+  assert.equal(s.defaultEditor, "goland");
+  assert.deepEqual(s.repoEditors, { "/r": "pycharm", "/c": "custom:a" });
+  assert.deepEqual(s.customEditors.map((e) => e.id), ["custom:a", "custom:win", "custom:unc"]);
+  assert.equal(s.customEditors[0].name, "Vim");
+  assert.deepEqual(s.customEditors[0].args, ["{file}", "+{line}"]);
+});
+
+test("editor settings: wrong container types fall back", () => {
+  const s = migrateSettings({ defaultEditor: 5, repoEditors: ["vscode"], customEditors: { a: 1 } });
+  assert.equal(s.defaultEditor, null);
+  assert.deepEqual(s.repoEditors, {});
+  assert.deepEqual(s.customEditors, []);
+  assert.equal(migrateSettings({ defaultEditor: "" }).defaultEditor, null);
+  assert.equal(migrateSettings({ defaultEditor: "x".repeat(201) }).defaultEditor, null);
+});
+
+test("customEditorProblem explains what is wrong", () => {
+  const base = { name: "Vim", command: "/usr/bin/vim", args: ["{path}"] };
+  assert.equal(customEditorProblem(base), null);
+  assert.equal(customEditorProblem({ ...base, args: [] }), null);
+  assert.match(customEditorProblem({ ...base, name: " " }) ?? "", /名称/);
+  assert.match(customEditorProblem({ ...base, command: "" }) ?? "", /命令/);
+  assert.match(customEditorProblem({ ...base, command: "bin/vim" }) ?? "", /绝对路径/);
+  assert.equal(customEditorProblem({ ...base, command: "D:/tools/ed.exe" }), null);
+  assert.ok(customEditorProblem({ ...base, args: Array(65).fill("x") }));
+});
+
+test("accountSuggestDismissed: string list, sanitised", () => {
+  assert.deepEqual(migrateSettings({}).accountSuggestDismissed, []);
+  assert.deepEqual(migrateSettings({ accountSuggestDismissed: "x" }).accountSuggestDismissed, []);
+  assert.deepEqual(migrateSettings({ accountSuggestDismissed: ["/a", 1, "", "/a", "/b"] }).accountSuggestDismissed, ["/a", "/b"]);
+});

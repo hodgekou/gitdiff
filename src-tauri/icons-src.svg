@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#22d3ee"/>
+      <stop offset="0.55" stop-color="#3b82f6"/>
+      <stop offset="1" stop-color="#7c3aed"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.30"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#shine)"/>
+  <!-- orthogonal lanes only: vertical + horizontal with a rounded corner, no diagonals -->
+  <g fill="none" stroke="#ffffff" stroke-width="56" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M380 270 V754"/>
+    <path d="M380 440 H584 a60 60 0 0 1 60 60 V754"/>
+  </g>
+  <g fill="#ffffff">
+    <circle cx="380" cy="270" r="62"/>
+    <circle cx="380" cy="754" r="62"/>
+    <circle cx="644" cy="754" r="62"/>
+  </g>
+  <circle cx="644" cy="754" r="26" fill="#6366f1"/>
+</svg>

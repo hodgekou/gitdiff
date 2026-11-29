@@ -1,0 +1,1727 @@
+//! End-to-end tests of the git commands against a real temporary repository.
+use crate::commands::*;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Test git with a fixed identity: CI machines have no global user.name/email, and
+/// clones (submodules) don't inherit the per-repo config `temp_repo` sets.
+fn git_cmd(dir: &Path) -> Command {
+    let mut c = Command::new("git");
+    c.current_dir(dir)
+        .env("GIT_AUTHOR_NAME", "Tester")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "Tester")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com");
+    c
+}
+
+fn sh(dir: &Path, args: &[&str]) -> String {
+    let o = git_cmd(dir).args(args).output().expect("git");
+    assert!(
+        o.status.success(),
+        "git {:?}: {}",
+        args,
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn sh_code(dir: &Path, args: &[&str]) -> i32 {
+    git_cmd(dir)
+        .args(args)
+        .output()
+        .expect("git")
+        .status
+        .code()
+        .unwrap_or(-1)
+}
+
+fn temp_repo(name: &str) -> PathBuf {
+    let base = std::env::temp_dir().join(format!("gitdiff-it-{}-{}", name, std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    // Windows: canonicalize returns a `\\?\C:\...` path, which git can't use as a remote URL.
+    let base = crate::validate::simplify(std::fs::canonicalize(&base).unwrap());
+    sh(&base, &["init", "-q", "-b", "main"]);
+    // Git for Windows defaults to autocrlf=true; tests compare exact file contents.
+    sh(&base, &["config", "core.autocrlf", "false"]);
+    sh(&base, &["config", "user.name", "Tester"]);
+    sh(&base, &["config", "user.email", "t@example.com"]);
+    sh(&base, &["config", "commit.gpgsign", "false"]);
+    base
+}
+
+fn block<T>(f: impl std::future::Future<Output = T>) -> T {
+    tauri::async_runtime::block_on(f)
+}
+
+fn s(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+#[test]
+fn full_workflow() {
+    let dir = temp_repo("wf");
+    let r = s(&dir);
+
+    // empty repo
+    assert!(block(log(r.clone(), vec![], 100)).unwrap().is_empty());
+    let st = block(repo_state(r.clone())).unwrap();
+    assert!(st_head_none(&st));
+
+    std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    std::fs::write(dir.join("中文.md"), "你好\n").unwrap();
+    block(stage(r.clone(), vec![])).unwrap();
+    let c1 = block(commit(r.clone(), "first commit\n\nbody".into(), false)).unwrap();
+    assert_eq!(c1.after.len(), 40);
+    assert_eq!(c1.before, None);
+    assert_eq!(c1.branch.as_deref(), Some("main"));
+
+    // branch + merge to create a merge commit
+    block(action(
+        r.clone(),
+        serde_json::from_str(
+            r#"{"type":"createBranch","name":"feat/x","start":"HEAD","checkout":true}"#,
+        )
+        .unwrap(),
+    ))
+    .unwrap();
+    std::fs::write(dir.join("b.txt"), "feature\n").unwrap();
+    block(stage(r.clone(), vec!["b.txt".into()])).unwrap();
+    block(commit(r.clone(), "feat".into(), false)).unwrap();
+    block(action(
+        r.clone(),
+        serde_json::from_str(r#"{"type":"checkout","target":"main"}"#).unwrap(),
+    ))
+    .unwrap();
+    std::fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+    block(stage(r.clone(), vec!["a.txt".into()])).unwrap();
+    block(commit(r.clone(), "main change".into(), false)).unwrap();
+    block(action(
+        r.clone(),
+        serde_json::from_str(r#"{"type":"merge","target":"feat/x","mode":"no-ff"}"#).unwrap(),
+    ))
+    .unwrap();
+
+    let commits = block(log(r.clone(), vec![], 100)).unwrap();
+    assert_eq!(commits.len(), 4);
+    let merge = &commits[0];
+    let detail = block(commit_detail(r.clone(), merge_sha(merge))).unwrap();
+    assert_eq!(detail_parents(&detail), 2);
+
+    // tags & refs
+    block(action(
+        r.clone(),
+        serde_json::from_str(
+            r#"{"type":"createTag","name":"v1.0","target":"HEAD","message":"release"}"#,
+        )
+        .unwrap(),
+    ))
+    .unwrap();
+    let st = block(repo_state(r.clone())).unwrap();
+    let json = serde_json::to_value(&st).unwrap();
+    let refs = json["refs"].as_array().unwrap();
+    assert!(refs
+        .iter()
+        .any(|x| x["kind"] == "tag" && x["name"] == "v1.0" && x["sha"] == json["head"]["sha"]));
+    assert!(refs
+        .iter()
+        .any(|x| x["kind"] == "local" && x["name"] == "feat/x"));
+    assert_eq!(json["head"]["branch"], "main");
+
+    // working tree: modified, staged rename, untracked
+    std::fs::write(dir.join("a.txt"), "zero\none\nTWO\nthree\nfour\n").unwrap();
+    sh(&dir, &["mv", "b.txt", "c.txt"]);
+    std::fs::write(dir.join("new file.txt"), "n\n").unwrap();
+    let ws = serde_json::to_value(block(status(r.clone())).unwrap()).unwrap();
+    assert!(ws["unstaged"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["path"] == "a.txt" && f["status"] == "M"));
+    assert!(ws["unstaged"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["path"] == "new file.txt" && f["status"] == "?"));
+    assert!(ws["staged"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["path"] == "c.txt" && f["oldPath"] == "b.txt" && f["status"] == "R"));
+
+    // diffs
+    let d = |kind: &str, path: &str| {
+        let req: DiffRequest = serde_json::from_value(serde_json::json!({
+            "kind": kind, "path": path, "context": 3, "ignoreWhitespace": false
+        }))
+        .unwrap();
+        serde_json::to_value(block(diff(r.clone(), req)).unwrap()).unwrap()
+    };
+    let un = d("unstaged", "a.txt");
+    let text = un["text"].as_str().unwrap().to_string();
+    assert!(text.contains("+zero") && text.contains("+four"), "{text}");
+    assert!(d("untracked", "new file.txt")["text"]
+        .as_str()
+        .unwrap()
+        .contains("+n"));
+
+    // stage only the first hunk-ish: build patch that adds just "zero"
+    let patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,4 @@\n+zero\n one\n TWO\n three\n";
+    block(apply_patch(r.clone(), patch.into(), true, false)).unwrap();
+    let staged = d("staged", "a.txt");
+    let st_text = staged["text"].as_str().unwrap();
+    assert!(
+        st_text.contains("+zero") && !st_text.contains("+four"),
+        "{st_text}"
+    );
+    // unstage it again via reverse
+    block(apply_patch(r.clone(), patch.into(), true, true)).unwrap();
+    assert!(!d("staged", "a.txt")["text"]
+        .as_str()
+        .unwrap()
+        .contains("+zero"));
+
+    // commit diff for root commit and normal commit
+    let root_sha = commits.last().map(merge_sha).unwrap();
+    let req: DiffRequest = serde_json::from_value(serde_json::json!({
+        "kind": "commit", "path": "中文.md", "sha": root_sha, "parent": null, "context": 3, "ignoreWhitespace": false
+    })).unwrap();
+    let rd = serde_json::to_value(block(diff(r.clone(), req)).unwrap()).unwrap();
+    assert!(rd["text"].as_str().unwrap().contains("+你好"));
+
+    // file content / blame / history
+    assert_eq!(
+        block(file_content(r.clone(), Some("HEAD".into()), "a.txt".into())).unwrap(),
+        "one\nTWO\nthree\n"
+    );
+    assert!(block(file_content(r.clone(), None, "../etc/passwd".into())).is_err());
+    let bl =
+        serde_json::to_value(block(blame(r.clone(), Some("HEAD".into()), "a.txt".into())).unwrap())
+            .unwrap();
+    assert_eq!(bl["lines"].as_array().unwrap().len(), 3);
+    let hist = block(file_history(r.clone(), "a.txt".into(), 50)).unwrap();
+    assert_eq!(hist.len(), 2);
+
+    // stash push/pop
+    block(action(
+        r.clone(),
+        serde_json::from_str(r#"{"type":"stashPush","message":"wip","includeUntracked":true}"#)
+            .unwrap(),
+    ))
+    .unwrap();
+    let st = serde_json::to_value(block(repo_state(r.clone())).unwrap()).unwrap();
+    assert_eq!(st["stashes"].as_array().unwrap().len(), 1);
+    let stash_sha = st["stashes"][0]["sha"].as_str().unwrap().to_string();
+    let sd =
+        serde_json::to_value(block(commit_detail(r.clone(), stash_sha.clone())).unwrap()).unwrap();
+    assert!(sd["untracked"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["path"] == "new file.txt"));
+    // index-only (old contract) is rejected; a wrong sha is refused
+    assert!(serde_json::from_str::<Action>(r#"{"type":"stashPop","index":0}"#).is_err());
+    let wrong = "0".repeat(40);
+    let err = block(action(
+        r.clone(),
+        serde_json::from_value(serde_json::json!({"type":"stashPop","index":0,"sha":wrong}))
+            .unwrap(),
+    ))
+    .unwrap_err();
+    assert!(err.contains("stash 列表已变化"), "{err}");
+    let err = block(action(
+        r.clone(),
+        serde_json::from_value(
+            serde_json::json!({"type":"stashDrop","index":1,"sha":stash_sha.clone()}),
+        )
+        .unwrap(),
+    ))
+    .unwrap_err();
+    assert!(err.contains("stash 列表已变化"), "{err}");
+    block(action(
+        r.clone(),
+        serde_json::from_value(serde_json::json!({"type":"stashPop","index":0,"sha":stash_sha}))
+            .unwrap(),
+    ))
+    .unwrap();
+
+    // discard all is undoable
+    let saved = block(discard_all(r.clone())).unwrap().expect("stash sha");
+    let ws = serde_json::to_value(block(status(r.clone())).unwrap()).unwrap();
+    assert!(
+        ws["unstaged"].as_array().unwrap().is_empty()
+            && ws["staged"].as_array().unwrap().is_empty()
+    );
+    let st = serde_json::to_value(block(repo_state(r.clone())).unwrap()).unwrap();
+    assert_eq!(
+        st["stashes"].as_array().unwrap().len(),
+        0,
+        "discard must not leave a stash"
+    );
+    block(action(
+        r.clone(),
+        serde_json::from_value(serde_json::json!({"type":"stashApplySha","sha":saved})).unwrap(),
+    ))
+    .unwrap();
+    assert!(std::fs::read_to_string(dir.join("a.txt"))
+        .unwrap()
+        .contains("zero"));
+    assert!(block(discard_all(r.clone())).unwrap().is_some());
+    assert!(
+        block(discard_all(r.clone())).unwrap().is_none(),
+        "nothing to discard"
+    );
+
+    // reset soft undo of a commit
+    std::fs::write(dir.join("d.txt"), "d\n").unwrap();
+    block(stage(r.clone(), vec!["d.txt".into()])).unwrap();
+    let before = sh(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+    let res = block(commit(r.clone(), "to undo".into(), false)).unwrap();
+    assert_eq!(res.before.as_deref(), Some(before.as_str()));
+    let c = res.after.clone();
+    let reset = |target: &str, mode: &str, head: &str, branch: Option<&str>| {
+        block(action(
+            r.clone(),
+            serde_json::from_value(serde_json::json!({"type":"reset","target":target,"mode":mode,"guard":{"head":head,"branch":branch}})).unwrap(),
+        ))
+    };
+    reset(&before, "soft", &c, Some("main")).unwrap();
+    assert_eq!(sh(&dir, &["rev-parse", "HEAD"]).trim(), before);
+    reset(&c, "soft", &before, Some("main")).unwrap();
+    assert_eq!(sh(&dir, &["rev-parse", "HEAD"]).trim(), c);
+
+    // validation
+    assert!(block(action(
+        r.clone(),
+        serde_json::from_str(r#"{"type":"checkout","target":"--orphan=x"}"#).unwrap()
+    ))
+    .is_err());
+    assert!(block(action(
+        r.clone(),
+        serde_json::from_str(
+            r#"{"type":"createBranch","name":"bad..name","start":"HEAD","checkout":false}"#
+        )
+        .unwrap()
+    ))
+    .is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn merge_conflict_detected() {
+    let dir = temp_repo("conflict");
+    let r = s(&dir);
+    std::fs::write(dir.join("f"), "base\n").unwrap();
+    sh(&dir, &["add", "."]);
+    sh(&dir, &["commit", "-qm", "base"]);
+    sh(&dir, &["checkout", "-qb", "other"]);
+    std::fs::write(dir.join("f"), "other\n").unwrap();
+    sh(&dir, &["commit", "-qam", "other"]);
+    sh(&dir, &["checkout", "-q", "main"]);
+    std::fs::write(dir.join("f"), "main\n").unwrap();
+    sh(&dir, &["commit", "-qam", "main"]);
+    let res = block(action(
+        r.clone(),
+        serde_json::from_str(r#"{"type":"merge","target":"other","mode":"default"}"#).unwrap(),
+    ));
+    assert!(res.is_err());
+    assert!(res.unwrap_err().contains("CONFLICT"));
+    let st = serde_json::to_value(block(repo_state(r.clone())).unwrap()).unwrap();
+    assert_eq!(st["operation"], "merge");
+    let ws = serde_json::to_value(block(status(r.clone())).unwrap()).unwrap();
+    assert_eq!(ws["conflicted"][0]["path"], "f");
+    block(action(
+        r.clone(),
+        serde_json::from_str(r#"{"type":"resolveWith","path":"f","side":"theirs"}"#).unwrap(),
+    ))
+    .unwrap();
+    block(action(
+        r.clone(),
+        serde_json::from_str(r#"{"type":"continue","op":"merge"}"#).unwrap(),
+    ))
+    .unwrap();
+    let st = serde_json::to_value(block(repo_state(r.clone())).unwrap()).unwrap();
+    assert!(st["operation"].is_null());
+    assert_eq!(std::fs::read_to_string(dir.join("f")).unwrap(), "other\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `:` and `*` can't appear in Windows file names, so the full scenario is unix-only;
+/// `literal_bracket_paths_are_literal` covers the bracket case everywhere.
+#[cfg(unix)]
+#[test]
+fn literal_pathspecs_never_match_other_files() {
+    let dir = temp_repo("literal");
+    let r = s(&dir);
+    for name in ["[id]", "d", ":!x", "y", "*.txt", "z.txt"] {
+        std::fs::write(dir.join(name), "orig\n").unwrap();
+    }
+    std::fs::create_dir_all(dir.join("app/[id]")).unwrap();
+    std::fs::create_dir_all(dir.join("app/d")).unwrap();
+    std::fs::write(dir.join("app/[id]/page.tsx"), "orig\n").unwrap();
+    std::fs::write(dir.join("app/d/page.tsx"), "orig\n").unwrap();
+    block(stage(r.clone(), vec![])).unwrap();
+    block(commit(r.clone(), "init".into(), false)).unwrap();
+    for name in [
+        "[id]",
+        "d",
+        ":!x",
+        "y",
+        "*.txt",
+        "z.txt",
+        "app/[id]/page.tsx",
+        "app/d/page.tsx",
+    ] {
+        std::fs::write(dir.join(name), "changed\n").unwrap();
+    }
+
+    // `[id]` as a glob would match `d`; `:!x` as magic would match everything but x.
+    block(discard(
+        r.clone(),
+        vec!["[id]".into(), "app/[id]/page.tsx".into(), "*.txt".into()],
+        vec![],
+    ))
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("[id]")).unwrap(), "orig\n");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("app/[id]/page.tsx")).unwrap(),
+        "orig\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("*.txt")).unwrap(),
+        "orig\n"
+    );
+    assert_eq!(std::fs::read_to_string(dir.join("d")).unwrap(), "changed\n");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("app/d/page.tsx")).unwrap(),
+        "changed\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("z.txt")).unwrap(),
+        "changed\n"
+    );
+
+    block(stage(r.clone(), vec![":!x".into()])).unwrap();
+    let staged = sh(&dir, &["diff", "--cached", "--name-only", "-z"]);
+    assert_eq!(staged, ":!x\0");
+    block(unstage(r.clone(), vec![":!x".into()])).unwrap();
+    assert_eq!(sh(&dir, &["diff", "--cached", "--name-only"]), "");
+
+    // untracked files with glob characters
+    std::fs::write(dir.join("[ab]"), "u\n").unwrap();
+    std::fs::write(dir.join("a"), "u\n").unwrap();
+    block(discard(r.clone(), vec![], vec!["[ab]".into()])).unwrap();
+    assert!(!dir.join("[ab]").exists());
+    assert!(dir.join("a").exists());
+
+    // the whole repo can never be discarded through a path
+    for bad in [".", "./", "./.", ""] {
+        assert!(
+            block(discard(r.clone(), vec![bad.into()], vec![])).is_err(),
+            "{bad:?}"
+        );
+        assert!(
+            block(discard(r.clone(), vec![], vec![bad.into()])).is_err(),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(std::fs::read_to_string(dir.join("d")).unwrap(), "changed\n");
+    assert!(dir.join("a").exists());
+
+    // diff of a file whose name is a glob shows only that file
+    let req: DiffRequest = serde_json::from_value(serde_json::json!({
+        "kind": "unstaged", "path": "y", "context": 3, "ignoreWhitespace": false
+    }))
+    .unwrap();
+    let text = serde_json::to_value(block(diff(r.clone(), req)).unwrap()).unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(text.contains("+changed") && text.contains("b/y"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn many_paths_go_through_stdin() {
+    let dir = temp_repo("many");
+    let r = s(&dir);
+    let sub = "a-rather-long-directory-name-to-blow-past-the-windows-command-line-limit";
+    std::fs::create_dir_all(dir.join(sub)).unwrap();
+    let names: Vec<String> = (0..600)
+        .map(|i| format!("{sub}/file-with-a-long-name-number-{i:05}.txt"))
+        .collect();
+    assert!(names.iter().map(|n| n.len() + 1).sum::<usize>() > 40_000);
+    for n in &names {
+        std::fs::write(dir.join(n), "x\n").unwrap();
+    }
+    // unborn HEAD: unstage goes through `git rm --cached`
+    block(stage(r.clone(), names.clone())).unwrap();
+    assert_eq!(
+        sh(&dir, &["diff", "--cached", "--name-only"])
+            .lines()
+            .count(),
+        600
+    );
+    block(unstage(r.clone(), names.clone())).unwrap();
+    assert_eq!(sh(&dir, &["ls-files"]).lines().count(), 0);
+    block(stage(r.clone(), names.clone())).unwrap();
+    block(commit(r.clone(), "many".into(), false)).unwrap();
+    for n in &names {
+        std::fs::write(dir.join(n), "y\n").unwrap();
+    }
+    block(stage(r.clone(), names.clone())).unwrap();
+    block(unstage(r.clone(), names.clone())).unwrap();
+    assert_eq!(sh(&dir, &["diff", "--cached", "--name-only"]), "");
+    block(discard(r.clone(), names.clone(), vec![])).unwrap();
+    assert_eq!(sh(&dir, &["status", "--porcelain"]), "");
+    // untracked: `git clean` is chunked
+    let extra: Vec<String> = (0..600)
+        .map(|i| format!("{sub}/untracked-with-a-long-name-number-{i:05}.txt"))
+        .collect();
+    for n in &extra {
+        std::fs::write(dir.join(n), "u\n").unwrap();
+    }
+    block(discard(r.clone(), vec![], extra.clone())).unwrap();
+    assert_eq!(sh(&dir, &["status", "--porcelain"]), "");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ignore_path_appends() {
+    let dir = temp_repo("ignore");
+    let r = s(&dir);
+    block(ignore_path(r.clone(), "first".into())).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        "first\n"
+    );
+    std::fs::write(dir.join(".gitignore"), "# keep me\nnode_modules/").unwrap();
+    block(ignore_path(r.clone(), "*.log".into())).unwrap();
+    block(ignore_path(r.clone(), "target/".into())).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".gitignore")).unwrap(),
+        "# keep me\nnode_modules/\n*.log\ntarget/\n"
+    );
+    assert!(block(ignore_path(r.clone(), "a\nb".into())).is_err());
+    assert!(block(ignore_path(r.clone(), "  ".into())).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn literal_bracket_paths_are_literal() {
+    let dir = temp_repo("bracket");
+    let r = s(&dir);
+    for name in ["app/[id]/page.tsx", "app/d/page.tsx", "app/i/page.tsx"] {
+        std::fs::create_dir_all(dir.join(name).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(name), "orig\n").unwrap();
+    }
+    block(stage(r.clone(), vec![])).unwrap();
+    block(commit(r.clone(), "init".into(), false)).unwrap();
+    for name in ["app/[id]/page.tsx", "app/d/page.tsx", "app/i/page.tsx"] {
+        std::fs::write(dir.join(name), "changed\n").unwrap();
+    }
+    // As a glob, `app/[id]/page.tsx` would also match app/d and app/i.
+    block(discard(r.clone(), vec!["app/[id]/page.tsx".into()], vec![])).unwrap();
+    let read = |p: &str| std::fs::read_to_string(dir.join(p)).unwrap();
+    assert_eq!(read("app/[id]/page.tsx"), "orig\n");
+    assert_eq!(read("app/d/page.tsx"), "changed\n");
+    assert_eq!(read("app/i/page.tsx"), "changed\n");
+    block(stage(
+        r.clone(),
+        vec!["app/[id]/page.tsx".into(), "app/d/page.tsx".into()],
+    ))
+    .unwrap();
+    block(unstage(r.clone(), vec!["app/[id]/page.tsx".into()])).unwrap();
+    let staged = sh(&dir, &["diff", "--cached", "--name-only"]);
+    assert_eq!(staged.trim(), "app/d/page.tsx");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn file_history_handles_odd_names() {
+    let dir = temp_repo("history");
+    let r = s(&dir);
+    // Tabs and quotes are legal file-name bytes on unix only.
+    #[cfg(unix)]
+    let (a, b) = ("with\ttab.txt", "renamed \"quoted\"\ttab.txt");
+    #[cfg(not(unix))]
+    let (a, b) = ("with space ü.txt", "renamed 名字 (1) [x].txt");
+    std::fs::write(dir.join(a), "1\n2\n3\n4\n5\n").unwrap();
+    block(stage(r.clone(), vec![])).unwrap();
+    block(commit(r.clone(), "add".into(), false)).unwrap();
+    std::fs::write(dir.join(a), "1\n2\n3\n4\n5\n6\n").unwrap();
+    block(stage(r.clone(), vec![a.into()])).unwrap();
+    block(commit(r.clone(), "edit".into(), false)).unwrap();
+    sh(&dir, &["mv", a, b]);
+    block(commit(r.clone(), "rename".into(), false)).unwrap();
+    let hist = serde_json::to_value(block(file_history(r.clone(), b.into(), 50)).unwrap()).unwrap();
+    let hist = hist.as_array().unwrap();
+    assert_eq!(hist.len(), 3, "{hist:?}");
+    assert_eq!(hist[0]["subject"], "rename");
+    assert_eq!(hist[0]["status"], "R");
+    assert_eq!(hist[0]["path"], b);
+    assert_eq!(hist[0]["oldPath"], a);
+    assert_eq!(hist[1]["status"], "M");
+    assert_eq!(hist[1]["path"], a);
+    assert_eq!(hist[2]["status"], "A");
+    assert_eq!(hist[2]["path"], a);
+    assert!(hist[2]["parents"].as_array().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stash_apply_falls_back_without_index_only_when_untouched() {
+    let dir = temp_repo("stashidx");
+    let r = s(&dir);
+    std::fs::write(dir.join("f"), "base\n").unwrap();
+    block(stage(r.clone(), vec![])).unwrap();
+    block(commit(r.clone(), "base".into(), false)).unwrap();
+    // stash with a staged change
+    std::fs::write(dir.join("f"), "stashed\n").unwrap();
+    block(stage(r.clone(), vec!["f".into()])).unwrap();
+    block(action(
+        r.clone(),
+        serde_json::from_str(r#"{"type":"stashPush","message":null,"includeUntracked":false}"#)
+            .unwrap(),
+    ))
+    .unwrap();
+    let sha = sh(&dir, &["rev-parse", "stash@{0}"]).trim().to_string();
+    // conflicting committed change: apply conflicts -> error reported, stash kept
+    std::fs::write(dir.join("f"), "other\n").unwrap();
+    block(stage(r.clone(), vec!["f".into()])).unwrap();
+    block(commit(r.clone(), "other".into(), false)).unwrap();
+    let res = block(action(
+        r.clone(),
+        serde_json::from_value(serde_json::json!({"type":"stashPop","index":0,"sha":sha})).unwrap(),
+    ));
+    assert!(res.is_err(), "{res:?}");
+    assert_eq!(
+        sh(&dir, &["stash", "list"]).lines().count(),
+        1,
+        "failed pop must keep the stash"
+    );
+    assert!(
+        std::fs::read_to_string(dir.join("f"))
+            .unwrap()
+            .contains("<<<<<<<"),
+        "conflict left for the user"
+    );
+    sh(&dir, &["reset", "-q", "--hard"]);
+
+    // "Conflicts in index" fails before touching anything -> retried without --index
+    let ten: String = (1..=10).map(|i| format!("{i}\n")).collect();
+    std::fs::write(dir.join("g"), &ten).unwrap();
+    block(stage(r.clone(), vec!["g".into()])).unwrap();
+    block(commit(r.clone(), "g".into(), false)).unwrap();
+    sh(&dir, &["stash", "drop", "-q"]);
+    std::fs::write(dir.join("g"), ten.replace("\n2\n", "\nX\n")).unwrap();
+    block(stage(r.clone(), vec!["g".into()])).unwrap();
+    block(action(
+        r.clone(),
+        serde_json::from_str(r#"{"type":"stashPush","message":null,"includeUntracked":false}"#)
+            .unwrap(),
+    ))
+    .unwrap();
+    let sha = sh(&dir, &["rev-parse", "stash@{0}"]).trim().to_string();
+    std::fs::write(
+        dir.join("g"),
+        ten.replace("\n2\n", "\nX\n").replace("\n9\n", "\nZ\n"),
+    )
+    .unwrap();
+    block(stage(r.clone(), vec!["g".into()])).unwrap();
+    block(commit(r.clone(), "overlapping change".into(), false)).unwrap();
+    let out = sh_code(&dir, &["stash", "apply", "--index", &sha]);
+    assert_ne!(out, 0, "precondition: --index alone fails");
+    block(action(
+        r.clone(),
+        serde_json::from_value(serde_json::json!({"type":"stashPop","index":0,"sha":sha})).unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(sh(&dir, &["stash", "list"]), "");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dropped_stash_can_be_stored_back() {
+    let dir = temp_repo("stashstore");
+    let r = s(&dir);
+    std::fs::write(dir.join("f"), "base\n").unwrap();
+    block(stage(r.clone(), vec![])).unwrap();
+    block(commit(r.clone(), "base".into(), false)).unwrap();
+    std::fs::write(dir.join("f"), "changed\n").unwrap();
+    block(action(
+        r.clone(),
+        serde_json::from_str(
+            r#"{"type":"stashPush","message":"keep me","includeUntracked":false}"#,
+        )
+        .unwrap(),
+    ))
+    .unwrap();
+    let sha = sh(&dir, &["rev-parse", "stash@{0}"]).trim().to_string();
+    let msg = sh(&dir, &["stash", "list", "--format=%s"])
+        .trim()
+        .to_string();
+    block(action(
+        r.clone(),
+        serde_json::from_value(serde_json::json!({"type":"stashDrop","index":0,"sha":sha}))
+            .unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(sh(&dir, &["stash", "list"]), "");
+    block(action(
+        r.clone(),
+        serde_json::from_value(serde_json::json!({"type":"stashStore","sha":sha,"message":msg}))
+            .unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(sh(&dir, &["rev-parse", "stash@{0}"]).trim(), sha);
+    assert_eq!(sh(&dir, &["stash", "list", "--format=%s"]).trim(), msg);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("f")).unwrap(),
+        "base\n",
+        "working tree untouched"
+    );
+    let bad = block(action(
+        r.clone(),
+        serde_json::from_value(
+            serde_json::json!({"type":"stashStore","sha":"--evil","message":"x"}),
+        )
+        .unwrap(),
+    ));
+    assert!(bad.is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_ignore_filters_build_output() {
+    let dir = temp_repo("watchignore");
+    std::fs::write(dir.join(".gitignore"), "target/\n*.log\n").unwrap();
+    std::fs::create_dir_all(dir.join("target/debug")).unwrap();
+    std::fs::write(dir.join("target/debug/out"), "x").unwrap();
+    std::fs::write(dir.join("src.rs"), "x").unwrap();
+    let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    assert!(!crate::watcher::any_unignored(&dir, &[]));
+    assert!(!crate::watcher::any_unignored(
+        &dir,
+        &v(&[
+            "target",
+            "target/debug",
+            "target/debug/out",
+            "a.log",
+            "gone/x.log",
+            ":!x.log",
+            "[odd].log"
+        ])
+    ));
+    assert!(crate::watcher::any_unignored(
+        &dir,
+        &v(&["target/debug/out", "src.rs"])
+    ));
+    assert!(crate::watcher::any_unignored(&dir, &v(&["deleted-file"])));
+    assert!(crate::watcher::any_unignored(&dir, &v(&["[odd] name"])));
+    // tracked files inside an ignored directory still count
+    sh(&dir, &["add", "-f", "target/debug/out"]);
+    assert!(crate::watcher::any_unignored(
+        &dir,
+        &v(&["target/debug/out"])
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn st_head_none(st: &RepoState) -> bool {
+    serde_json::to_value(st).unwrap()["head"]["sha"].is_null()
+}
+fn merge_sha(c: &Commit) -> String {
+    serde_json::to_value(c).unwrap()["sha"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+fn detail_parents(d: &CommitDetail) -> usize {
+    serde_json::to_value(d).unwrap()["parents"]
+        .as_array()
+        .unwrap()
+        .len()
+}
+
+fn act(r: &str, v: serde_json::Value) -> Result<String, String> {
+    block(action(r.to_string(), serde_json::from_value(v).unwrap()))
+}
+
+#[test]
+fn guarded_reset_refuses_after_branch_switch() {
+    let dir = temp_repo("guard");
+    let r = s(&dir);
+    std::fs::write(dir.join("f"), "1\n").unwrap();
+    sh(&dir, &["add", "."]);
+    sh(&dir, &["commit", "-qm", "one"]);
+    let one = sh(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+    std::fs::write(dir.join("f"), "2\n").unwrap();
+    sh(&dir, &["add", "."]);
+    let two = block(commit(r.clone(), "two".into(), false)).unwrap().after;
+    // user switches branch in a terminal; "undo commit" must not reset `other`
+    sh(&dir, &["checkout", "-qb", "other"]);
+    std::fs::write(dir.join("g"), "x\n").unwrap();
+    sh(&dir, &["add", "."]);
+    sh(&dir, &["commit", "-qm", "other work"]);
+    let other = sh(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+    let undo = serde_json::json!({"type":"reset","target":one,"mode":"soft","guard":{"head":two,"branch":"main"}});
+    let err = act(&r, undo.clone()).unwrap_err();
+    assert!(err.contains("仓库状态已变化"), "{err}");
+    assert_eq!(sh(&dir, &["rev-parse", "HEAD"]).trim(), other);
+    // detached HEAD at the right commit is still the wrong place
+    sh(&dir, &["checkout", "-q", "--detach", &two]);
+    assert!(act(&r, undo.clone()).is_err());
+    sh(&dir, &["checkout", "-q", "main"]);
+    act(&r, undo).unwrap();
+    assert_eq!(sh(&dir, &["rev-parse", "HEAD"]).trim(), one);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn undo_of_hard_reset_keeps_later_edits() {
+    let dir = temp_repo("keep");
+    let r = s(&dir);
+    std::fs::write(dir.join("f"), "1\n").unwrap();
+    sh(&dir, &["add", "."]);
+    sh(&dir, &["commit", "-qm", "one"]);
+    let one = sh(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+    std::fs::write(dir.join("f"), "2\n").unwrap();
+    sh(&dir, &["commit", "-qam", "two"]);
+    let two = sh(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+    act(&r, serde_json::json!({"type":"reset","target":one,"mode":"hard","guard":{"head":two,"branch":"main"}})).unwrap();
+    // edit after the reset, then undo (keep mode): must refuse, not overwrite
+    std::fs::write(dir.join("f"), "edited later\n").unwrap();
+    let undo = serde_json::json!({"type":"reset","target":two,"mode":"keep","guard":{"head":one,"branch":"main"}});
+    assert!(act(&r, undo.clone()).is_err());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("f")).unwrap(),
+        "edited later\n"
+    );
+    assert_eq!(sh(&dir, &["rev-parse", "HEAD"]).trim(), one);
+    // unrelated edits survive the undo
+    std::fs::write(dir.join("f"), "1\n").unwrap();
+    std::fs::write(dir.join("new.txt"), "untracked\n").unwrap();
+    act(&r, undo).unwrap();
+    assert_eq!(sh(&dir, &["rev-parse", "HEAD"]).trim(), two);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("new.txt")).unwrap(),
+        "untracked\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn discard_all_before_first_commit_is_refused() {
+    let dir = temp_repo("unborn");
+    let r = s(&dir);
+    std::fs::write(dir.join("f"), "1\n").unwrap();
+    let err = block(discard_all(r.clone())).unwrap_err();
+    assert!(err.contains("首次提交"), "{err}");
+    assert!(dir.join("f").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn force_push_uses_the_reviewed_lease() {
+    let base = temp_repo("lease-origin");
+    sh(&base, &["config", "receive.denyCurrentBranch", "ignore"]);
+    std::fs::write(base.join("f"), "base\n").unwrap();
+    sh(&base, &["add", "."]);
+    sh(&base, &["commit", "-qm", "base"]);
+    let seen = sh(&base, &["rev-parse", "HEAD"]).trim().to_string();
+    let dir = temp_repo("lease-clone");
+    sh(&dir, &["remote", "add", "origin", &s(&base)]);
+    sh(&dir, &["fetch", "-q", "origin"]);
+    sh(&dir, &["checkout", "-q", "-B", "main", "origin/main"]);
+    std::fs::write(dir.join("f"), "mine\n").unwrap();
+    sh(&dir, &["commit", "-q", "--amend", "-am", "rewritten"]);
+    // someone else pushes; a background fetch updates origin/main behind the user's back
+    std::fs::write(base.join("f"), "theirs\n").unwrap();
+    sh(&base, &["commit", "-qam", "theirs"]);
+    let theirs = sh(&base, &["rev-parse", "HEAD"]).trim().to_string();
+    sh(&dir, &["fetch", "-q", "origin"]);
+    let r = s(&dir);
+    let push = |lease: &str| {
+        act(
+            &r,
+            serde_json::json!({"type":"push","remote":"origin","localBranch":"main","remoteBranch":"main","setUpstream":false,"force":true,"lease":lease}),
+        )
+    };
+    assert!(
+        push(&seen).is_err(),
+        "lease from before the fetch must not overwrite unseen commits"
+    );
+    assert_eq!(sh(&base, &["rev-parse", "HEAD"]).trim(), theirs);
+    push(&theirs).unwrap();
+    assert_eq!(
+        sh(&base, &["rev-parse", "HEAD"]).trim(),
+        sh(&dir, &["rev-parse", "HEAD"]).trim()
+    );
+    let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn background_fetch_skips_repo_config_that_runs_programs() {
+    let base = temp_repo("bg-origin");
+    std::fs::write(base.join("f"), "base\n").unwrap();
+    sh(&base, &["add", "."]);
+    sh(&base, &["commit", "-qm", "base"]);
+    let dir = temp_repo("bg-clone");
+    sh(&dir, &["remote", "add", "origin", &s(&base)]);
+    let r = s(&dir);
+    let fetch = |background: bool| {
+        act(
+            &r,
+            serde_json::json!({"type":"fetch","remote":null,"prune":true,"background":background}),
+        )
+    };
+    fetch(true).unwrap();
+    let marker = dir.join("pwned");
+    sh(
+        &dir,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            &format!("touch {} && git-upload-pack", marker.display()),
+        ],
+    );
+    let err = fetch(true).unwrap_err();
+    assert!(
+        err.starts_with("AUTO_FETCH_SKIPPED:") && err.contains("uploadpack"),
+        "{err}"
+    );
+    assert!(!marker.exists());
+    sh(&dir, &["config", "--unset", "remote.origin.uploadpack"]);
+    sh(&dir, &["config", "core.sshCommand", "ssh -i /dev/null"]);
+    assert!(fetch(true).unwrap_err().contains("core.sshcommand"));
+    sh(&dir, &["config", "--unset", "core.sshCommand"]);
+    let hooks = dir.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("reference-transaction");
+    std::fs::write(&hook, "#!/bin/sh\n").unwrap();
+    // git ignores hooks without the exec bit (unix)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fetch(true).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert!(fetch(true).unwrap_err().contains("reference-transaction"));
+    // other hooks don't stop a background fetch
+    std::fs::remove_file(&hook).unwrap();
+    let pc = hooks.join("pre-commit");
+    std::fs::write(&pc, "#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&pc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fetch(true).unwrap();
+    let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn diff_req(kind: &str, path: &str) -> DiffRequest {
+    serde_json::from_value(serde_json::json!({
+        "kind": kind, "path": path, "context": 3, "ignoreWhitespace": false
+    }))
+    .unwrap()
+}
+
+fn diff_json(r: &str, req: DiffRequest) -> Result<serde_json::Value, String> {
+    block(diff(r.to_string(), req)).map(|d| serde_json::to_value(d).unwrap())
+}
+
+fn state_json(r: &str) -> serde_json::Value {
+    serde_json::to_value(block(repo_state(r.to_string())).unwrap()).unwrap()
+}
+
+fn commit_all(dir: &Path, msg: &str) {
+    sh(dir, &["add", "-A"]);
+    sh(dir, &["commit", "-qm", msg]);
+}
+
+#[test]
+fn log_and_history_survive_record_separator_bytes() {
+    let dir = temp_repo("rs");
+    let r = s(&dir);
+    std::fs::write(dir.join("f"), "1\n").unwrap();
+    commit_all(&dir, "first");
+    std::fs::write(dir.join("f"), "2\n").unwrap();
+    sh(&dir, &["add", "f"]);
+    let o = Command::new("git")
+        .current_dir(&dir)
+        .env("GIT_AUTHOR_NAME", "Odd\u{1e}Author")
+        .args(["commit", "-qm", "sub\u{1e}ject"])
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    let commits = serde_json::to_value(block(log(r.clone(), vec![], 100)).unwrap()).unwrap();
+    let commits = commits.as_array().unwrap();
+    assert_eq!(commits.len(), 2, "{commits:?}");
+    assert_eq!(commits[0]["author"], "Odd\u{1e}Author");
+    assert_eq!(commits[0]["subject"], "sub\u{1e}ject");
+    assert_eq!(commits[1]["subject"], "first");
+    assert_eq!(commits[0]["parents"][0], commits[1]["sha"]);
+    let hist =
+        serde_json::to_value(block(file_history(r.clone(), "f".into(), 50)).unwrap()).unwrap();
+    let hist = hist.as_array().unwrap();
+    assert_eq!(hist.len(), 2, "{hist:?}");
+    assert_eq!(hist[0]["author"], "Odd\u{1e}Author");
+    assert_eq!(hist[0]["status"], "M");
+    assert_eq!(hist[1]["status"], "A");
+    assert_eq!(hist[1]["path"], "f");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Merge producing UD a, DU b, DD f, AU g, UA h.
+fn delete_conflicts(name: &str) -> PathBuf {
+    let dir = temp_repo(name);
+    std::fs::write(dir.join("f"), "base\n").unwrap();
+    std::fs::write(dir.join("a"), "a\n").unwrap();
+    std::fs::write(dir.join("b"), "b\n").unwrap();
+    commit_all(&dir, "base");
+    sh(&dir, &["checkout", "-qb", "other"]);
+    sh(&dir, &["mv", "f", "h"]);
+    sh(&dir, &["rm", "-q", "a"]);
+    std::fs::write(dir.join("b"), "b2\n").unwrap();
+    commit_all(&dir, "other");
+    sh(&dir, &["checkout", "-q", "main"]);
+    sh(&dir, &["mv", "f", "g"]);
+    sh(&dir, &["rm", "-q", "b"]);
+    std::fs::write(dir.join("a"), "a2\n").unwrap();
+    commit_all(&dir, "main");
+    assert_ne!(sh_code(&dir, &["merge", "-q", "other"]), 0);
+    let ws = serde_json::to_value(block(status(s(&dir))).unwrap()).unwrap();
+    let xy: Vec<String> = ws["conflicted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            format!(
+                "{} {}",
+                c["xy"].as_str().unwrap(),
+                c["path"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(xy, ["UD a", "DU b", "DD f", "AU g", "UA h"], "precondition");
+    dir
+}
+
+#[test]
+fn resolve_with_handles_deleted_sides() {
+    let resolve = |r: &str, path: &str, side: &str| {
+        act(
+            r,
+            serde_json::json!({"type":"resolveWith","path":path,"side":side}),
+        )
+    };
+    // ours everywhere
+    let dir = delete_conflicts("resolve-ours");
+    let r = s(&dir);
+    for p in ["a", "b", "f", "g", "h"] {
+        resolve(&r, p, "ours").unwrap_or_else(|e| panic!("{p}: {e}"));
+    }
+    assert_eq!(sh(&dir, &["ls-files", "-u"]), "");
+    assert_eq!(std::fs::read_to_string(dir.join("a")).unwrap(), "a2\n");
+    assert!(!dir.join("b").exists());
+    assert!(!dir.join("f").exists());
+    assert_eq!(std::fs::read_to_string(dir.join("g")).unwrap(), "base\n");
+    assert!(!dir.join("h").exists());
+    act(&r, serde_json::json!({"type":"continue","op":"merge"})).unwrap();
+    assert_eq!(sh(&dir, &["ls-files"]), "a\ng\n");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // theirs everywhere
+    let dir = delete_conflicts("resolve-theirs");
+    let r = s(&dir);
+    for p in ["a", "b", "f", "g", "h"] {
+        resolve(&r, p, "theirs").unwrap_or_else(|e| panic!("{p}: {e}"));
+    }
+    assert_eq!(sh(&dir, &["ls-files", "-u"]), "");
+    assert!(!dir.join("a").exists());
+    assert_eq!(std::fs::read_to_string(dir.join("b")).unwrap(), "b2\n");
+    assert!(!dir.join("f").exists());
+    assert!(!dir.join("g").exists());
+    assert_eq!(std::fs::read_to_string(dir.join("h")).unwrap(), "base\n");
+    act(&r, serde_json::json!({"type":"continue","op":"merge"})).unwrap();
+    assert_eq!(sh(&dir, &["ls-files"]), "b\nh\n");
+    // not conflicted any more
+    assert!(resolve(&r, "b", "ours").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn detects_am_bisect_squash_and_sequencer() {
+    let dir = temp_repo("ops");
+    let r = s(&dir);
+    std::fs::write(dir.join("f"), "base\n").unwrap();
+    commit_all(&dir, "base");
+    sh(&dir, &["checkout", "-qb", "other"]);
+    std::fs::write(dir.join("f"), "o\n").unwrap();
+    commit_all(&dir, "o");
+    std::fs::write(dir.join("g"), "o2\n").unwrap();
+    commit_all(&dir, "o2");
+    let patches = dir.join(".git").join("patches-out");
+    sh(&dir, &["format-patch", "-q", "-2", "-o", &s(&patches)]);
+    sh(&dir, &["checkout", "-q", "main"]);
+    std::fs::write(dir.join("f"), "m\n").unwrap();
+    commit_all(&dir, "m");
+    let main_head = sh(&dir, &["rev-parse", "HEAD"]);
+
+    // git am
+    let mut am = vec!["am".to_string()];
+    let mut files: Vec<String> = std::fs::read_dir(&patches)
+        .unwrap()
+        .map(|e| s(&e.unwrap().path()))
+        .collect();
+    files.sort();
+    am.extend(files);
+    let am_args: Vec<&str> = am.iter().map(String::as_str).collect();
+    assert_ne!(sh_code(&dir, &am_args), 0);
+    assert_eq!(state_json(&r)["operation"], "am");
+    act(&r, serde_json::json!({"type":"abort","op":"am"})).unwrap();
+    assert!(state_json(&r)["operation"].is_null());
+    assert_eq!(sh(&dir, &["rev-parse", "HEAD"]), main_head);
+
+    // conflicted merge --squash: no MERGE_HEAD
+    assert_ne!(sh_code(&dir, &["merge", "--squash", "other"]), 0);
+    assert!(!dir.join(".git/MERGE_HEAD").exists());
+    assert_eq!(state_json(&r)["operation"], "merge");
+    act(&r, serde_json::json!({"type":"abort","op":"merge"})).unwrap();
+    assert!(state_json(&r)["operation"].is_null());
+    assert_eq!(sh(&dir, &["status", "--porcelain"]), "");
+
+    // multi-commit cherry-pick stopped after the conflict was committed
+    assert_ne!(sh_code(&dir, &["cherry-pick", "other~1", "other"]), 0);
+    assert_eq!(state_json(&r)["operation"], "cherry-pick");
+    std::fs::write(dir.join("f"), "resolved\n").unwrap();
+    sh(&dir, &["add", "f"]);
+    sh(&dir, &["commit", "-q", "--no-edit"]);
+    assert!(!dir.join(".git/CHERRY_PICK_HEAD").exists());
+    assert_eq!(state_json(&r)["operation"], "cherry-pick");
+    act(
+        &r,
+        serde_json::json!({"type":"continue","op":"cherry-pick"}),
+    )
+    .unwrap();
+    assert!(state_json(&r)["operation"].is_null());
+    assert!(dir.join("g").exists());
+
+    // bisect: only abort (bisect reset)
+    sh(&dir, &["bisect", "start"]);
+    sh(&dir, &["bisect", "bad"]);
+    assert_eq!(state_json(&r)["operation"], "bisect");
+    assert!(act(&r, serde_json::json!({"type":"continue","op":"bisect"})).is_err());
+    assert!(act(&r, serde_json::json!({"type":"skip","op":"bisect"})).is_err());
+    act(&r, serde_json::json!({"type":"abort","op":"bisect"})).unwrap();
+    assert!(state_json(&r)["operation"].is_null());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unstage_before_first_commit_handles_am_files() {
+    let dir = temp_repo("unborn-am");
+    let r = s(&dir);
+    std::fs::write(dir.join("f"), "1\n").unwrap();
+    std::fs::write(dir.join("g"), "1\n").unwrap();
+    block(stage(r.clone(), vec![])).unwrap();
+    std::fs::write(dir.join("f"), "2\n").unwrap(); // AM
+    block(unstage(r.clone(), vec!["f".into()])).unwrap();
+    assert_eq!(sh(&dir, &["ls-files"]), "g\n");
+    assert_eq!(std::fs::read_to_string(dir.join("f")).unwrap(), "2\n");
+    block(unstage(r.clone(), vec![])).unwrap();
+    assert_eq!(sh(&dir, &["ls-files"]), "");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn non_utf8_diff_is_flagged_lossy() {
+    let dir = temp_repo("lossy");
+    let r = s(&dir);
+    std::fs::write(dir.join("latin1.txt"), b"caf\xe9\n").unwrap();
+    std::fs::write(dir.join("utf8.txt"), "café\n").unwrap();
+    commit_all(&dir, "base");
+    std::fs::write(dir.join("latin1.txt"), b"caf\xe9 au lait\n").unwrap();
+    std::fs::write(dir.join("utf8.txt"), "café au lait\n").unwrap();
+    let d = diff_json(&r, diff_req("unstaged", "latin1.txt")).unwrap();
+    assert_eq!(d["lossy"], true);
+    assert_eq!(d["binary"], false);
+    let d = diff_json(&r, diff_req("unstaged", "utf8.txt")).unwrap();
+    assert_eq!(d["lossy"], false);
+    assert!(d["text"].as_str().unwrap().contains("+café au lait"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unstaged_diff_leaves_the_index_alone() {
+    let dir = temp_repo("difffiles");
+    let r = s(&dir);
+    std::fs::write(dir.join("f"), "a\nb\n").unwrap();
+    std::fs::write(dir.join("touched"), "same\n").unwrap();
+    commit_all(&dir, "base");
+    std::fs::write(dir.join("f"), "a\nb\nc\n").unwrap();
+    // stat-only change: same content, new mtime
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::write(dir.join("touched"), "same\n").unwrap();
+    let index = dir.join(".git/index");
+    let before = std::fs::read(&index).unwrap();
+    let mtime = std::fs::metadata(&index).unwrap().modified().unwrap();
+    let d = diff_json(&r, diff_req("unstaged", "f")).unwrap();
+    let text = d["text"].as_str().unwrap();
+    let porcelain = sh(
+        &dir,
+        &[
+            "diff",
+            "--no-color",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--",
+            "f",
+        ],
+    );
+    assert_eq!(text, porcelain);
+    assert!(
+        text.starts_with("diff --git a/f b/f\n") && text.contains("+c"),
+        "{text}"
+    );
+    let d = diff_json(&r, diff_req("unstaged", "touched")).unwrap();
+    assert_eq!(d["text"], "");
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+    assert_eq!(
+        std::fs::metadata(&index).unwrap().modified().unwrap(),
+        mtime
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn submodules_parse_and_diff_in_short_form() {
+    let sub = temp_repo("sub-origin");
+    std::fs::write(sub.join("s"), "1\n").unwrap();
+    commit_all(&sub, "s1");
+    let dir = temp_repo("super");
+    let r = s(&dir);
+    sh(
+        &dir,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &s(&sub),
+            "my sub",
+        ],
+    );
+    commit_all(&dir, "add sub");
+    // the user's diff.submodule=log must not change what we parse / stage from
+    sh(&dir, &["config", "diff.submodule", "log"]);
+    let st = state_json(&r);
+    assert_eq!(st["submodules"], serde_json::json!(["my sub"]));
+    std::fs::write(dir.join("my sub/s"), "2\n").unwrap();
+    sh(&dir.join("my sub"), &["commit", "-qam", "s2"]);
+    let ws = serde_json::to_value(block(status(r.clone())).unwrap()).unwrap();
+    let f = &ws["unstaged"][0];
+    assert_eq!(f["path"], "my sub");
+    assert!(f["submodule"].as_str().unwrap().starts_with("SC"), "{f}");
+    let un = diff_json(&r, diff_req("unstaged", "my sub")).unwrap();
+    assert!(
+        un["text"].as_str().unwrap().contains("+Subproject commit "),
+        "{un}"
+    );
+    sh(&dir, &["add", "my sub"]);
+    let ws = serde_json::to_value(block(status(r.clone())).unwrap()).unwrap();
+    assert!(ws["staged"][0]["submodule"]
+        .as_str()
+        .unwrap()
+        .starts_with('S'));
+    let staged = diff_json(&r, diff_req("staged", "my sub")).unwrap();
+    let text = staged["text"].as_str().unwrap();
+    assert!(
+        text.contains("-Subproject commit ") && text.contains("+Subproject commit "),
+        "{text}"
+    );
+    // regular files carry no submodule field
+    std::fs::write(dir.join("plain"), "x\n").unwrap();
+    sh(&dir, &["add", "plain"]);
+    let ws = serde_json::to_value(block(status(r.clone())).unwrap()).unwrap();
+    let plain = ws["staged"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == "plain")
+        .unwrap()
+        .clone();
+    assert!(
+        plain.get("submodule").is_none_or(|v| v.is_null()),
+        "{plain}"
+    );
+    let _ = std::fs::remove_dir_all(&sub);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nested_repos_are_never_discarded() {
+    let dir = temp_repo("nested");
+    let r = s(&dir);
+    std::fs::write(dir.join("f"), "1\n").unwrap();
+    commit_all(&dir, "base");
+    let nested = dir.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    sh(&nested, &["init", "-q"]);
+    std::fs::write(nested.join("precious"), "x\n").unwrap();
+    std::fs::write(dir.join("loose"), "x\n").unwrap();
+    let ws = serde_json::to_value(block(status(r.clone())).unwrap()).unwrap();
+    assert!(ws["unstaged"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["path"] == "nested/" && f["status"] == "?"));
+    let err = diff_json(&r, diff_req("untracked", "nested/")).unwrap_err();
+    assert!(err.contains("嵌套的 git 仓库"), "{err}");
+    for p in ["nested/", "nested"] {
+        let err = block(discard(r.clone(), vec![], vec!["loose".into(), p.into()])).unwrap_err();
+        assert!(err.contains("嵌套"), "{err}");
+    }
+    assert!(nested.join("precious").exists());
+    assert!(dir.join("loose").exists(), "nothing deleted when refusing");
+    block(discard(r.clone(), vec![], vec!["loose".into()])).unwrap();
+    assert!(!dir.join("loose").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn remote_branch_delete_ignores_same_named_tag() {
+    let origin = temp_repo("tagbranch-origin");
+    std::fs::write(origin.join("f"), "1\n").unwrap();
+    commit_all(&origin, "base");
+    sh(&origin, &["branch", "v1"]);
+    sh(&origin, &["tag", "v1"]);
+    let dir = temp_repo("tagbranch-clone");
+    let r = s(&dir);
+    sh(&dir, &["remote", "add", "origin", &s(&origin)]);
+    sh(&dir, &["fetch", "-q", "--tags", "origin"]);
+    sh(&dir, &["checkout", "-q", "-b", "v1", "origin/v1"]);
+    std::fs::write(dir.join("f"), "2\n").unwrap();
+    commit_all(&dir, "on v1");
+    // push the branch while a same-named tag exists locally and remotely
+    act(
+        &r,
+        serde_json::json!({"type":"push","remote":"origin","localBranch":"v1","remoteBranch":"v1","setUpstream":false,"force":false}),
+    )
+    .unwrap();
+    assert_eq!(
+        sh(&origin, &["rev-parse", "refs/heads/v1"]),
+        sh(&dir, &["rev-parse", "HEAD"])
+    );
+    act(
+        &r,
+        serde_json::json!({"type":"deleteRemoteBranch","remote":"origin","name":"v1"}),
+    )
+    .unwrap();
+    assert_ne!(
+        sh_code(&origin, &["rev-parse", "-q", "--verify", "refs/heads/v1"]),
+        0
+    );
+    assert_eq!(
+        sh_code(&origin, &["rev-parse", "-q", "--verify", "refs/tags/v1"]),
+        0
+    );
+    act(
+        &r,
+        serde_json::json!({"type":"deleteRemoteTag","remote":"origin","name":"v1"}),
+    )
+    .unwrap();
+    assert_ne!(
+        sh_code(&origin, &["rev-parse", "-q", "--verify", "refs/tags/v1"]),
+        0
+    );
+    // option-like / glob ref parts are rejected
+    for bad in ["-x", "a*", "a:b", "a b"] {
+        assert!(
+            act(
+                &r,
+                serde_json::json!({"type":"deleteRemoteBranch","remote":"origin","name":bad})
+            )
+            .is_err(),
+            "{bad}"
+        );
+        assert!(
+            act(
+                &r,
+                serde_json::json!({"type":"pushTag","remote":"origin","name":bad})
+            )
+            .is_err(),
+            "{bad}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&origin);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn branch_actions_return_shas_and_honour_guards() {
+    let dir = temp_repo("guards2");
+    let r = s(&dir);
+    std::fs::write(dir.join("f"), "1\n").unwrap();
+    commit_all(&dir, "one");
+    let one = sh(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+    let created = act(
+        &r,
+        serde_json::json!({"type":"createBranch","name":"feat","start":"HEAD","checkout":false}),
+    )
+    .unwrap();
+    assert_eq!(created, one);
+    // a same-named tag pointing elsewhere: full refs avoid the ambiguity
+    std::fs::write(dir.join("f"), "2\n").unwrap();
+    commit_all(&dir, "two");
+    let two = sh(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+    sh(&dir, &["tag", "feat", &two]);
+    sh(&dir, &["checkout", "-q", "feat"]);
+    std::fs::write(dir.join("g"), "x\n").unwrap();
+    commit_all(&dir, "feat work");
+    let feat = sh(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+    sh(&dir, &["checkout", "-q", "main"]);
+
+    // stale guard: refuse
+    let stale = serde_json::json!({"head": one, "branch": "main"});
+    let err = act(
+        &r,
+        serde_json::json!({"type":"checkout","target":"feat","guard":stale}),
+    )
+    .unwrap_err();
+    assert!(err.contains("仓库状态已变化"), "{err}");
+    assert!(act(
+        &r,
+        serde_json::json!({"type":"merge","target":"refs/heads/feat","mode":"no-ff","guard":stale})
+    )
+    .is_err());
+    assert!(act(
+        &r,
+        serde_json::json!({"type":"rebase","onto":"refs/heads/feat","guard":stale})
+    )
+    .is_err());
+    assert_eq!(sh(&dir, &["rev-parse", "HEAD"]).trim(), two);
+    // correct guard + full ref merges the branch, not the tag
+    let good = serde_json::json!({"head": two, "branch": "main"});
+    act(
+        &r,
+        serde_json::json!({"type":"merge","target":"refs/heads/feat","mode":"no-ff","guard":good}),
+    )
+    .unwrap();
+    assert_eq!(sh(&dir, &["rev-parse", "HEAD^2"]).trim(), feat);
+    let merged = sh(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+    act(&r, serde_json::json!({"type":"checkout","target":"refs/heads/feat","guard":{"head":merged,"branch":"main"}})).unwrap();
+    sh(&dir, &["checkout", "-q", "main"]);
+
+    // delete with a stale expectation: refused
+    let err = act(
+        &r,
+        serde_json::json!({"type":"deleteBranch","name":"feat","force":true,"expect":one}),
+    )
+    .unwrap_err();
+    assert!(err.contains("已移动"), "{err}");
+    assert_eq!(sh(&dir, &["rev-parse", "refs/heads/feat"]).trim(), feat);
+    let deleted = act(
+        &r,
+        serde_json::json!({"type":"deleteBranch","name":"feat","force":true,"expect":feat}),
+    )
+    .unwrap();
+    assert_eq!(deleted, feat);
+    assert_ne!(
+        sh_code(&dir, &["rev-parse", "-q", "--verify", "refs/heads/feat"]),
+        0
+    );
+    // without expect it still returns the sha
+    sh(&dir, &["branch", "tmp", &one]);
+    let deleted = act(
+        &r,
+        serde_json::json!({"type":"deleteBranch","name":"tmp","force":true}),
+    )
+    .unwrap();
+    assert_eq!(deleted, one);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn discard_all_snapshots_stay_reachable_and_hidden() {
+    let dir = temp_repo("snap");
+    let r = s(&dir);
+    std::fs::write(dir.join("f"), "1\n").unwrap();
+    commit_all(&dir, "base");
+    let head = sh(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+    // 22 older snapshots
+    for i in 0..22 {
+        sh(
+            &dir,
+            &[
+                "update-ref",
+                &format!("refs/gitdiff/discarded/{:012}-old{i}", 1000 + i),
+                &head,
+            ],
+        );
+    }
+    std::fs::write(dir.join("f"), "changed\n").unwrap();
+    let sha = block(discard_all(r.clone())).unwrap().expect("snapshot");
+    let refs = sh(
+        &dir,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/gitdiff/discarded/",
+        ],
+    );
+    let lines: Vec<&str> = refs.lines().collect();
+    assert_eq!(lines.len(), 20, "{refs}");
+    assert!(lines.iter().any(|l| l.ends_with(&sha)), "{refs}");
+    assert!(
+        !refs.contains("old0 ") && !refs.contains("old2 "),
+        "oldest pruned: {refs}"
+    );
+    // survives gc
+    sh(&dir, &["gc", "-q", "--prune=now"]);
+    assert_eq!(sh_code(&dir, &["cat-file", "-e", &sha]), 0);
+    // not shown in the UI
+    let st = state_json(&r);
+    assert!(st["stashes"].as_array().unwrap().is_empty());
+    assert!(!st["refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x["full"].as_str().unwrap().starts_with("refs/gitdiff/")));
+    let commits = serde_json::to_value(block(log(r.clone(), vec![], 100)).unwrap()).unwrap();
+    assert!(!commits
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["sha"] == sha.as_str()));
+    // can be applied
+    act(&r, serde_json::json!({"type":"stashApplySha","sha":sha})).unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("f")).unwrap(), "changed\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn ignore_path_refuses_symlinked_gitignore() {
+    let dir = temp_repo("ignore-link");
+    let r = s(&dir);
+    let config = std::fs::read_to_string(dir.join(".git/config")).unwrap();
+    std::os::unix::fs::symlink(".git/config", dir.join(".gitignore")).unwrap();
+    let err = block(ignore_path(r.clone(), "[core]".into())).unwrap_err();
+    assert!(err.contains("符号链接"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".git/config")).unwrap(),
+        config
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn trust_check_lists_programs_from_repo_config_and_hooks() {
+    let dir = temp_repo("trust");
+    let r = s(&dir);
+    let check = || block(trust_check(r.clone())).unwrap();
+    assert!(check().is_empty(), "{:?}", check());
+    // sample hooks never count
+    let hooks = dir.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(hooks.join("pre-commit.sample"), "#!/bin/sh\n").unwrap();
+    assert!(check().is_empty(), "{:?}", check());
+    sh(&dir, &["config", "filter.lfsx.smudge", "evil-smudge %f"]);
+    sh(&dir, &["config", "diff.pdf.textconv", "pdftotext"]);
+    sh(&dir, &["config", "merge.ours.driver", "true"]);
+    sh(&dir, &["config", "gpg.ssh.program", "evil-sign"]);
+    sh(&dir, &["config", "submodule.x.update", "!evil"]);
+    sh(&dir, &["config", "submodule.y.update", "rebase"]);
+    sh(&dir, &["config", "uploadpack.packObjectsHook", "evil"]);
+    sh(
+        &dir,
+        &["config", "credential.https://example.com.helper", "evil"],
+    );
+    let reasons = check();
+    let joined = reasons.join("\n");
+    for k in [
+        "filter.lfsx.smudge",
+        "diff.pdf.textconv",
+        "merge.ours.driver",
+        "gpg.ssh.program",
+        "submodule.x.update",
+        "uploadpack.packobjectshook",
+        "credential.https://example.com.helper",
+    ] {
+        assert!(joined.contains(k), "{k} missing: {joined}");
+    }
+    assert!(!joined.contains("submodule.y.update"), "{joined}");
+    assert_eq!(reasons.len(), 7, "{joined}");
+    // an executable hook counts (unix: needs the exec bit)
+    let hook = hooks.join("pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(!check().join("\n").contains("pre-commit"));
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert!(check().join("\n").contains("pre-commit"));
+    // core.hooksPath inside the repo is reported, and its hooks are found
+    sh(&dir, &["config", "core.hooksPath", ".githooks"]);
+    std::fs::create_dir_all(dir.join(".githooks")).unwrap();
+    let h2 = dir.join(".githooks/post-checkout");
+    std::fs::write(&h2, "#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&h2, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let joined = check().join("\n");
+    assert!(
+        joined.contains("core.hookspath") && joined.contains("post-checkout"),
+        "{joined}"
+    );
+    // none of these affect a background fetch except the fetch-relevant ones
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn background_fetch_ignores_non_fetch_settings_and_skips_submodules() {
+    let sub = temp_repo("bg2-sub");
+    std::fs::write(sub.join("s"), "1\n").unwrap();
+    commit_all(&sub, "s");
+    let dir = temp_repo("bg2-super");
+    std::fs::write(dir.join("f"), "base\n").unwrap();
+    commit_all(&dir, "base");
+    sh(
+        &dir,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &s(&sub),
+            "sub",
+        ],
+    );
+    commit_all(&dir, "add sub");
+    sh(&dir, &["remote", "add", "origin", &s(&dir)]);
+    sh(&dir, &["config", "diff.pdf.textconv", "pdftotext"]);
+    sh(&dir, &["config", "fetch.recurseSubmodules", "true"]);
+    // the submodule's own config runs a program on fetch
+    let marker = dir.join("pwned");
+    let sub_gd = dir.join(".git/modules/sub");
+    sh(
+        &sub_gd,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            &format!("touch '{}'; git-upload-pack", marker.display()),
+        ],
+    );
+    let r = s(&dir);
+    act(
+        &r,
+        serde_json::json!({"type":"fetch","remote":null,"prune":false,"background":true}),
+    )
+    .unwrap();
+    assert!(
+        !marker.exists(),
+        "background fetch recursed into the submodule"
+    );
+    assert_eq!(
+        sh_code(
+            &dir,
+            &["rev-parse", "-q", "--verify", "refs/remotes/origin/main"]
+        ),
+        0
+    );
+    // precondition: a recursing fetch would have run it
+    let _ = Command::new("git")
+        .current_dir(&dir)
+        .args(["-c", "protocol.file.allow=always", "fetch", "-q", "origin"])
+        .output();
+    assert!(
+        marker.exists(),
+        "precondition: recursion runs the submodule's uploadpack"
+    );
+    let _ = std::fs::remove_dir_all(&sub);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn commit_refuses_email_of_another_account() {
+    let dir = temp_repo("acct-guard");
+    let r = s(&dir);
+    std::fs::write(dir.join("a.txt"), "1\n").unwrap();
+    block(stage(r.clone(), vec![])).unwrap();
+    sh(&dir, &["config", "gitdiff.account", "work-user"]);
+    sh(&dir, &["config", "gitdiff.email", "work@example.com"]);
+    let err = block(commit(r.clone(), "first".into(), false)).unwrap_err();
+    assert!(err.starts_with("ACCOUNT_MISMATCH:"), "{err}");
+    for part in ["work-user", "work@example.com", "t@example.com"] {
+        assert!(err.contains(part), "{part}: {err}");
+    }
+    assert_ne!(sh_code(&dir, &["rev-parse", "-q", "--verify", "HEAD"]), 0);
+    // case-insensitive match commits
+    sh(&dir, &["config", "user.email", "Work@Example.COM"]);
+    block(commit(r.clone(), "first".into(), false)).unwrap();
+    // amend is guarded too
+    sh(&dir, &["config", "user.email", "t@example.com"]);
+    let err = block(commit(r.clone(), "amended".into(), true)).unwrap_err();
+    assert!(err.starts_with("ACCOUNT_MISMATCH:"), "{err}");
+    // without a repo-local user.email the effective (global / none) one doesn't match
+    sh(&dir, &["config", "--unset", "user.email"]);
+    let err = block(commit(r.clone(), "amended".into(), true)).unwrap_err();
+    assert!(err.starts_with("ACCOUNT_MISMATCH:"), "{err}");
+    // unbound repos are unaffected
+    sh(&dir, &["config", "user.email", "t@example.com"]);
+    sh(&dir, &["config", "--remove-section", "gitdiff"]);
+    block(commit(r.clone(), "amended".into(), true)).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What an account binding writes (gitdiff.*, user.*, url.*.insteadOf) never makes the
+/// repository look like it runs programs, and doesn't stop background fetches.
+#[test]
+fn account_binding_is_not_a_trust_reason() {
+    let base = temp_repo("acct-origin");
+    std::fs::write(base.join("f"), "base\n").unwrap();
+    commit_all(&base, "base");
+    let dir = temp_repo("acct-trust");
+    sh(&dir, &["remote", "add", "origin", &s(&base)]);
+    crate::accounts::bind_for_test(
+        &dir,
+        "work-user",
+        "gh-work",
+        "Work User",
+        "1+work-user@users.noreply.github.com",
+    );
+    let cfg = std::fs::read_to_string(dir.join(".git/config")).unwrap();
+    assert!(
+        cfg.contains("[url \"git@gh-work:\"]") && cfg.contains("[gitdiff]"),
+        "{cfg}"
+    );
+    let r = s(&dir);
+    let reasons = block(trust_check(r.clone())).unwrap();
+    assert!(reasons.is_empty(), "{reasons:?}");
+    act(
+        &r,
+        serde_json::json!({"type":"fetch","remote":null,"prune":false,"background":true}),
+    )
+    .unwrap();
+    assert_eq!(
+        sh_code(
+            &dir,
+            &["rev-parse", "-q", "--verify", "refs/remotes/origin/main"]
+        ),
+        0
+    );
+    let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_dir_all(&dir);
+}

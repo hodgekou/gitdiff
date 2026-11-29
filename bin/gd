@@ -1,0 +1,163 @@
+#!/bin/sh
+# gd — open a folder (default: current directory) in GitDiff.
+#
+#   gd            open the current directory
+#   gd <path>     open <path> (a file opens its containing folder)
+#
+# If GitDiff is already running, the path is forwarded to the running window
+# (single-instance) and opened in a new tab.
+#
+# This script ships inside the app (macOS: GitDiff.app/Contents/Resources/bin/gd,
+# Windows: <install dir>\bin\gd) and is usually reached through a symlink created by
+# GitDiff's "install command line tool" or scripts/install-cli.sh. It resolves its own
+# location to find the app it belongs to, like VS Code's `code` script.
+#
+# Overrides:
+#   GITDIFF_APP   macOS: path to GitDiff.app
+#   GITDIFF_BIN   Linux / Git Bash: path to the gitdiff executable
+
+set -eu
+
+prog=gd
+bundle_id=dev.gitdiff.desktop
+
+usage() {
+  cat <<EOF
+用法: $prog [路径]
+
+在 GitDiff 中打开 <路径>（默认为当前目录）。
+GitDiff 已在运行时，会在已有窗口中新开一个标签页。
+EOF
+}
+
+die() {
+  printf '%s: %s\n' "$prog" "$1" >&2
+  exit 1
+}
+
+case "${1-}" in
+  -h | --help)
+    usage
+    exit 0
+    ;;
+esac
+
+if [ "$#" -gt 1 ]; then
+  usage >&2
+  exit 2
+fi
+
+target=${1:-.}
+
+if [ -d "$target" ]; then
+  :
+elif [ -e "$target" ]; then
+  # A file: open the folder that contains it.
+  target=$(dirname -- "$target")
+else
+  die "路径不存在：$target"
+fi
+
+dir=$(CDPATH='' cd -- "$target" && pwd -P) || die "无法进入目录：$target"
+
+# Directory this script really lives in, following symlinks (`readlink -f` is not
+# available on older macOS, so resolve one link at a time).
+script_dir() {
+  self=$0
+  case $self in
+    */*) ;;
+    *) self=$(command -v -- "$self" 2>/dev/null || printf '%s' "$self") ;;
+  esac
+  n=0
+  while [ -L "$self" ] && [ "$n" -lt 40 ]; do
+    link=$(readlink -- "$self")
+    case $link in
+      /*) self=$link ;;
+      *) self=$(dirname -- "$self")/$link ;;
+    esac
+    n=$((n + 1))
+  done
+  CDPATH='' cd -- "$(dirname -- "$self")" 2>/dev/null && pwd -P
+}
+
+here=$(script_dir || true)
+
+launch_bin() {
+  # $1 = executable, $2 = directory. Detach so the shell returns immediately.
+  nohup "$1" "$2" >/dev/null 2>&1 &
+}
+
+case "$(uname -s)" in
+  Darwin)
+    app=
+    if [ -n "${GITDIFF_APP-}" ]; then
+      [ -d "$GITDIFF_APP" ] || die "GITDIFF_APP 不是有效的 .app 目录：$GITDIFF_APP"
+      app=$GITDIFF_APP
+    else
+      # Inside a bundle: <App>.app/Contents/Resources/bin/gd
+      case $here in
+        */Contents/Resources/bin)
+          candidate=${here%/Contents/Resources/bin}
+          case $candidate in
+            *.app) [ -d "$candidate/Contents/MacOS" ] && app=$candidate ;;
+          esac
+          ;;
+      esac
+      if [ -z "$app" ]; then
+        for candidate in "/Applications/GitDiff.app" "$HOME/Applications/GitDiff.app"; do
+          if [ -d "$candidate" ]; then
+            app=$candidate
+            break
+          fi
+        done
+      fi
+    fi
+    # -n starts a new process; the single-instance plugin forwards the path to the
+    # running window (if any) and the new process exits right away.
+    if [ -n "$app" ]; then
+      exec open -n -a "$app" --args "$dir"
+    fi
+    # Last resort: let Launch Services find the app by bundle identifier.
+    open -n -b "$bundle_id" --args "$dir" 2>/dev/null ||
+      die "未找到 GitDiff.app。请先把 GitDiff 安装到 /Applications 或 ~/Applications（或设置 GITDIFF_APP）。"
+    ;;
+
+  MINGW* | MSYS* | CYGWIN*)
+    # Git Bash / MSYS2 / Cygwin on Windows.
+    exe=
+    if [ -n "${GITDIFF_BIN-}" ]; then
+      exe=$GITDIFF_BIN
+    elif [ -n "$here" ] && [ -f "$here/../gitdiff.exe" ]; then
+      # Bundled launcher: <install dir>\bin\gd next to <install dir>\gitdiff.exe.
+      exe=$here/../gitdiff.exe
+    else
+      for base in "${LOCALAPPDATA-}" "${LOCALAPPDATA-}/Programs" "${ProgramFiles-}"; do
+        [ -n "$base" ] || continue
+        candidate=$base/GitDiff/gitdiff.exe
+        if command -v cygpath >/dev/null 2>&1; then
+          candidate=$(cygpath -u -- "$candidate")
+        fi
+        if [ -f "$candidate" ]; then
+          exe=$candidate
+          break
+        fi
+      done
+    fi
+    [ -n "$exe" ] || die "未找到 gitdiff.exe（可设置 GITDIFF_BIN 指定路径）。"
+    winDir=$dir
+    if command -v cygpath >/dev/null 2>&1; then
+      winDir=$(cygpath -w -- "$dir")
+    fi
+    launch_bin "$exe" "$winDir"
+    ;;
+
+  *)
+    # Linux and other Unix-likes.
+    exe=${GITDIFF_BIN-}
+    if [ -z "$exe" ]; then
+      exe=$(command -v gitdiff 2>/dev/null || true)
+    fi
+    [ -n "$exe" ] || die "未在 PATH 中找到 gitdiff（可设置 GITDIFF_BIN 指定路径）。"
+    launch_bin "$exe" "$dir"
+    ;;
+esac

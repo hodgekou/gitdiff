@@ -1,0 +1,298 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# Actions are pinned to full commit SHAs (tag in the trailing comment).
+# To bump: `git ls-remote --tags https://github.com/<owner>/<repo>` and use the
+# peeled `^{}` commit for annotated tags.
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          # `npm test` uses --experimental-strip-types (Node >= 22.6).
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri -> target
+
+      - name: cargo fmt
+        if: runner.os == 'macOS'
+        working-directory: src-tauri
+        run: cargo fmt --all --check
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+      # tauri's build script checks that frontendDist exists (needed by clippy/test too).
+      - run: npm run build
+
+      - name: cargo clippy
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: cargo clippy (bridge)
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets --features bridge -- -D warnings
+
+      - name: cargo test
+        working-directory: src-tauri
+        run: cargo test --locked
+
+  # Non-tag runs (push to main, PRs, manual dispatch on a branch): build the
+  # installers and upload them as workflow artifacts. Read-only token.
+  build:
+    name: build (${{ matrix.name }})
+    needs: check
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-universal
+            os: macos-latest
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+            args: --target universal-apple-darwin
+            bundle-dir: src-tauri/target/universal-apple-darwin/release/bundle
+          - name: windows-x64
+            os: windows-latest
+            rust-targets: ""
+            args: ""
+            bundle-dir: src-tauri/target/release/bundle
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.rust-targets }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri -> target
+          key: ${{ matrix.name }}
+
+      - run: npm ci
+
+      # No tagName / releaseId: tauri-action only builds, it does not touch releases.
+      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+        with:
+          args: ${{ matrix.args }}
+
+      # Ad-hoc signature (bundle.macOS.signingIdentity "-") must be valid, or Apple
+      # Silicon reports the app as "damaged"; and the gd launcher must be bundled.
+      - name: verify macOS bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APP: ${{ matrix.bundle-dir }}/macos/GitDiff.app
+        run: |
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          test -x "$APP/Contents/Resources/bin/gd"
+
+      # Only single-file installers are uploaded (upload-artifact drops the exec bit of
+      # loose files; the gd launcher ships inside the .dmg / installer instead).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gitdiff-${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            ${{ matrix.bundle-dir }}/dmg/*.dmg
+            ${{ matrix.bundle-dir }}/nsis/*.exe
+            ${{ matrix.bundle-dir }}/msi/*.msi
+
+  # `v*` tag pushes only. A single job creates the draft release first and hands its
+  # id to the matrix: with only `tagName`, each tauri-action run looks the draft up and
+  # creates it when missing, so two parallel jobs could create two drafts.
+  create-release:
+    name: create draft release
+    needs: check
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the draft release
+    outputs:
+      release-id: ${{ steps.release.outputs.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # tauri.conf.json reads its version from package.json ("version": "../package.json").
+      - name: check tag matches package.json version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG does not match package.json version $version (expected v$version)"
+            exit 1
+          fi
+
+      # Reuses an existing draft for this tag (re-runs) instead of creating another.
+      - name: create (or reuse) draft release
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          BODY: |
+            安装包见下方 Assets。
+
+            macOS：如未使用 Developer ID 签名 / 公证，首次打开会被 Gatekeeper 拦截，请在「系统设置 → 隐私与安全性」中点「仍要打开」，或执行 `xattr -dr com.apple.quarantine /Applications/GitDiff.app`。
+            Windows：安装包未做代码签名，SmartScreen 提示时选「更多信息 → 仍要运行」。
+        run: |
+          id=$(gh api --paginate "repos/$GH_REPO/releases" |
+            jq -r --arg tag "$TAG" '.[] | select(.draft and .tag_name == $tag) | .id' | head -n 1)
+          if [ -z "$id" ]; then
+            id=$(gh api -X POST "repos/$GH_REPO/releases" \
+              -f tag_name="$TAG" \
+              -f target_commitish="$GITHUB_SHA" \
+              -f name="GitDiff $TAG" \
+              -f body="$BODY" \
+              -F draft=true \
+              -F prerelease=false \
+              --jq .id)
+          fi
+          echo "draft release id: $id"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  # Build and upload the installers to the draft release. Only this job and
+  # create-release have a writable token.
+  release:
+    name: release (${{ matrix.name }})
+    needs: create-release
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    permissions:
+      contents: write # upload release assets
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-universal
+            os: macos-latest
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+            args: --target universal-apple-darwin
+            bundle-dir: src-tauri/target/universal-apple-darwin/release/bundle
+          - name: windows-x64
+            os: windows-latest
+            rust-targets: ""
+            args: ""
+            bundle-dir: src-tauri/target/release/bundle
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.rust-targets }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri -> target
+          key: ${{ matrix.name }}
+
+      - run: npm ci
+
+      # Optional Developer ID signing + notarization. Add these repository secrets to
+      # enable it (see README); without them the app is ad-hoc signed.
+      # Only non-empty secrets are exported: the Tauri CLI checks whether the variables
+      # are *set*, so an empty APPLE_SIGNING_IDENTITY would replace the ad-hoc "-"
+      # identity and an empty APPLE_CERTIFICATE would fail the keychain import.
+      - name: apple signing secrets (optional)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            value=${!name}
+            if [ -n "$value" ]; then
+              delim="EOF_$(openssl rand -hex 16)"
+              { printf '%s<<%s\n' "$name" "$delim"; printf '%s\n' "$value"; printf '%s\n' "$delim"; } >> "$GITHUB_ENV"
+              echo "using $name"
+            fi
+          done
+
+      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          args: ${{ matrix.args }}
+          releaseId: ${{ needs.create-release.outputs.release-id }}
+          # No auto-updater: don't upload (and race on) latest.json.
+          uploadUpdaterJson: false
+
+      # Ad-hoc signature (bundle.macOS.signingIdentity "-") must be valid, or Apple
+      # Silicon reports the app as "damaged"; and the gd launcher must be bundled.
+      - name: verify macOS bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APP: ${{ matrix.bundle-dir }}/macos/GitDiff.app
+        run: |
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          test -x "$APP/Contents/Resources/bin/gd"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gitdiff-${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            ${{ matrix.bundle-dir }}/dmg/*.dmg
+            ${{ matrix.bundle-dir }}/nsis/*.exe
+            ${{ matrix.bundle-dir }}/msi/*.msi

@@ -1,0 +1,62 @@
+// Thin bottom bar: repo path + branch on the left; zoom, theme and shortcut help on the right.
+import { GitBranch, Keyboard, Monitor, Moon, Sun, ZoomIn } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
+import { useRepos } from "../store/repo";
+import { useSettings, type Theme } from "../store/settings";
+import { shortSha } from "../lib/format";
+import { formatKeys, openShortcutHelp, setZoom } from "./shortcuts";
+import "../styles/toolbar.css";
+
+const NEXT_THEME: Record<Theme, Theme> = { system: "light", light: "dark", dark: "system" };
+const THEME_LABEL: Record<Theme, string> = { system: "跟随系统", light: "浅色", dark: "深色" };
+
+export default function StatusBar() {
+  // only what the bar shows (a whole-repo subscription re-rendered it on every selection / status change)
+  const repo = useRepos(
+    useShallow((s) => {
+      const r = s.active ? s.repos[s.active] : undefined;
+      if (!r) return null;
+      const h = r.state?.head;
+      return { root: r.info.root, branch: h?.branch ?? null, sha: h?.sha ?? null, detached: !!h?.detached, hasHead: !!h };
+    }),
+  );
+  const zoom = useSettings((s) => s.zoom);
+  const theme = useSettings((s) => s.theme);
+  const set = useSettings((s) => s.set);
+  const branch = repo?.hasHead ? (repo.detached || !repo.branch ? (repo.sha ? `${shortSha(repo.sha)} (detached)` : "") : repo.branch) : "";
+  const ThemeIcon = theme === "light" ? Sun : theme === "dark" ? Moon : Monitor;
+
+  return (
+    <div className="statusbar">
+      {repo ? (
+        <>
+          <span className="stb-path ellipsis selectable" title={repo.root}>{repo.root}</span>
+          {branch && (
+            <span className="stb-branch">
+              <GitBranch size={12} />
+              <span className="ellipsis">{branch}</span>
+            </span>
+          )}
+        </>
+      ) : (
+        <span className="faint">GitDiff</span>
+      )}
+      <span className="spacer" />
+      <button
+        className="stb-btn"
+        title={`点击重置为 100%（${formatKeys(["mod", "="])} / ${formatKeys(["mod", "-"])} 调整）`}
+        onClick={() => setZoom(1)}
+      >
+        <ZoomIn size={13} />
+        {Math.round(zoom * 100)}%
+      </button>
+      <button className="stb-btn" title={`主题：${THEME_LABEL[theme]}（点击切换）`} onClick={() => set({ theme: NEXT_THEME[theme] })}>
+        <ThemeIcon size={13} />
+        {THEME_LABEL[theme]}
+      </button>
+      <button className="stb-btn" title={`键盘快捷键 (${formatKeys(["mod", "/"])})`} onClick={openShortcutHelp}>
+        <Keyboard size={14} />
+      </button>
+    </div>
+  );
+}

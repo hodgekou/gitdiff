@@ -1,0 +1,131 @@
+/* Right panel: commit details, WIP (staging) panel, file lists, commit box. */
+
+.rp { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); }
+.rp-scroll { flex: 1; min-height: 0; overflow: auto; }
+
+/* ---------------------------------------------------------------- headers */
+.rp-header {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  height: 40px; padding: 0 10px; border-bottom: 1px solid var(--border);
+}
+.rp-header-title { flex: 1; min-width: 0; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-sha { font-family: var(--font-mono); cursor: pointer; border-radius: var(--radius); padding: 1px 4px; }
+.rp-sha:hover { background: var(--bg-hover); color: var(--accent); }
+.rp-branch-chip {
+  display: inline-block; max-width: 180px; vertical-align: bottom;
+  padding: 0 6px; border-radius: var(--radius);
+  background: var(--bg-active); color: var(--accent); font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.rp-banner {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  padding: 6px 10px; background: var(--accent); color: var(--accent-fg);
+}
+.rp-banner .btn { height: 22px; background: transparent; color: inherit; border-color: color-mix(in srgb, var(--accent-fg) 70%, transparent); }
+.rp-banner .btn:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-fg) 15%, transparent); }
+.rp-notice {
+  flex: none; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  margin: 8px 10px 0; padding: 8px 10px; border-radius: 6px;
+  border: 1px solid var(--warn); background: color-mix(in srgb, var(--warn) 12%, var(--bg));
+}
+.rp-notice-text { flex: 1; min-width: 120px; }
+
+/* ---------------------------------------------------------------- commit detail */
+.cd-message {
+  margin: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg); max-height: 40%; min-height: 64px; overflow: auto; flex: none;
+}
+.cd-subject { font-size: 16px; line-height: 1.35; font-weight: 500; white-space: pre-wrap; word-break: break-word; }
+.cd-body { margin: 10px 0 0; font-family: inherit; font-size: var(--fs); line-height: 1.5; white-space: pre-wrap; word-break: break-word; color: var(--fg); }
+.cd-people { flex: none; display: flex; gap: 8px; padding: 0 10px; }
+.cd-people-list { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.cd-person { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.cd-avatar { width: 34px; height: 34px; border-radius: 4px; flex: none; image-rendering: pixelated; }
+.cd-person-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cd-person-meta { font-size: var(--fs-small); color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cd-parents { flex: none; text-align: right; font-size: var(--fs-small); color: var(--fg-muted); line-height: 20px; }
+.cd-parent { font-family: var(--font-mono); color: var(--accent); cursor: pointer; padding: 0 2px; border-radius: 3px; }
+.cd-parent:hover { background: var(--bg-hover); text-decoration: underline; }
+.cd-stash-actions { flex: none; display: flex; gap: 6px; padding: 10px 10px 0; }
+.cd-summary { flex: none; display: flex; align-items: center; gap: 6px; padding: 12px 10px 4px; color: var(--fg-muted); flex-wrap: wrap; }
+.cd-summary svg { color: var(--warn); }
+.cd-summary b { color: var(--fg); font-weight: 600; }
+.cd-section-title { padding: 10px 10px 4px; font-size: var(--fs-small); font-weight: 600; color: var(--fg-muted); text-transform: uppercase; letter-spacing: 0.03em; }
+.cd-files { flex: 1; min-height: 80px; display: flex; flex-direction: column; }
+
+/* ---------------------------------------------------------------- toolbar row */
+.rp-toolbar { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+
+/* ---------------------------------------------------------------- file list */
+.fl { padding: 2px 0 6px; }
+.fl-empty { padding: 10px 14px; color: var(--fg-faint); font-size: var(--fs-small); }
+.fl-row {
+  position: relative; display: flex; align-items: center; gap: 6px;
+  height: var(--row-h); padding-right: 8px; white-space: nowrap; cursor: pointer;
+}
+.fl-row:hover { background: var(--bg-hover); }
+.fl-row.selected { background: var(--bg-active); }
+.fl-row.active { background: var(--bg-selected); }
+.fl-row .st { margin-left: 2px; }
+.fl-label { flex: 1; min-width: 0; display: flex; overflow: hidden; }
+/* Directory gives way first; the file name only truncates once the directory is gone. */
+.fl-dir { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg-muted); }
+.fl-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.fl-old { color: var(--fg-faint); font-size: var(--fs-small); margin-left: 6px; overflow: hidden; text-overflow: ellipsis; flex: 0 1000 auto; min-width: 0; }
+.fl-folder { color: var(--fg-muted); font-weight: 500; }
+.fl-folder .fl-name { font-weight: 500; }
+.fl-chevron { flex: none; display: inline-flex; color: var(--fg-faint); }
+.fl-folder-icon { flex: none; color: var(--fg-faint); }
+.fl-count { flex: none; color: var(--fg-faint); font-size: var(--fs-small); }
+.fl-actions { display: none; flex: none; gap: 4px; align-items: center; }
+.fl-row:hover .fl-actions, .fl-row.selected .fl-actions { display: inline-flex; }
+.fl-action {
+  height: 20px; padding: 0 7px; font-size: var(--fs-small); border-radius: var(--radius);
+  border: 1px solid var(--ok); background: var(--ok-soft); color: var(--ok); white-space: nowrap;
+}
+.fl-action:hover { filter: brightness(0.96); }
+.fl-action.danger { border-color: var(--danger); background: var(--danger-soft); color: var(--danger); }
+.fl-action.neutral { border-color: var(--border-strong); background: var(--bg); color: var(--fg); }
+
+/* ---------------------------------------------------------------- wip sections */
+.wip-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.wip-section { display: flex; flex-direction: column; min-height: 0; border-bottom: 1px solid var(--border); }
+.wip-section.grow { flex: 1 1 0; min-height: 90px; }
+.wip-section.collapsed { flex: none; min-height: 0; }
+.wip-section.conflicts { flex: 0 1 auto; max-height: 35%; }
+.wip-section-head {
+  flex: none; display: flex; align-items: center; gap: 6px;
+  height: 34px; padding: 0 10px 0 6px; cursor: pointer;
+}
+.wip-section-head:hover { background: var(--bg-soft); }
+.wip-section-title { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wip-section-title .faint { font-weight: 400; }
+.wip-section-list { flex: 1; min-height: 0; overflow: auto; }
+.wip-conflict-title { color: var(--danger); }
+
+/* ---------------------------------------------------------------- commit box */
+.cb { flex: none; border-top: 1px solid var(--border); padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 8px; background: var(--bg); }
+.cb-head { display: flex; align-items: center; gap: 8px; }
+.cb-title { flex: 1; font-weight: 600; }
+.cb-amend { display: inline-flex; align-items: center; gap: 5px; color: var(--fg-muted); cursor: pointer; }
+.cb-fields { border: 1px solid var(--border-strong); border-radius: 6px; background: var(--bg); overflow: hidden; }
+.cb-fields:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent); }
+.cb-summary-row { display: flex; align-items: center; border-bottom: 1px solid var(--border); }
+.cb-summary { flex: 1; min-width: 0; border: none; outline: none; background: transparent; padding: 8px 10px; font-size: 14px; }
+.cb-counter { flex: none; padding: 0 10px; font-size: var(--fs-small); color: var(--fg-faint); font-family: var(--font-mono); }
+.cb-counter.over { color: var(--danger); font-weight: 600; }
+.cb-desc { display: block; width: 100%; border: none; outline: none; background: transparent; padding: 8px 10px; min-height: 64px; max-height: 220px; resize: vertical; line-height: 1.45; }
+.cb-submit { width: 100%; height: 34px; justify-content: center; font-weight: 600; }
+.cb-submit.idle { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
+.cb-warn {
+  display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px;
+  border: 1px solid var(--danger); background: var(--danger-soft); color: var(--danger); font-size: var(--fs-small);
+}
+.cb-warn > svg { flex: none; }
+.cb-warn-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.cb-warn-detail { color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cb-warn .btn { flex: none; }
+.cb-hint { font-size: var(--fs-small); color: var(--fg-faint); text-align: center; }
+
+.rp-loading { padding: 24px; color: var(--fg-faint); text-align: center; }
+.rp-error { margin: 10px; padding: 10px; border-radius: 6px; background: var(--danger-soft); color: var(--danger); white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text; }

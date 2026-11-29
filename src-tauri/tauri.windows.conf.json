@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "../bin/gd": "bin/gd",
+      "../bin/gd.cmd": "bin/gd.cmd"
+    }
+  }
+}
