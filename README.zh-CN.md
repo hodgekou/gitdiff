@@ -6,7 +6,55 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platforms: macOS | Windows](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey.svg)
 
-GitDiff 是一个轻量的桌面 Git 客户端，支持 **macOS** 和 **Windows**。提交历史以只有横线和竖线的提交图展示，清楚易读；改动可以用 hunk、inline、split 三种方式查看，并按 hunk 或按行暂存。侧边栏列出本地和远程分支、stash 和标签，每个仓库都带一个内置终端。
+> **一个轻量的 Git 客户端，提交图一眼就能看懂。**
+
+GitDiff 是一个快速的桌面 Git 客户端，支持 **macOS** 和 **Windows**。提交历史以只有横线和竖线的提交图展示；改动可以并排或单栏查看，并按整个文件、按块或只按选中的行暂存。侧边栏列出本地和远程分支、标签和贮藏，每个仓库都带一个内置终端，界面支持简体中文和英文。
+
+[在 macOS 上安装](#macos) · [在 Windows 上安装](#windows)
+
+![深色主题下的 GitDiff：侧边栏列出分支、远程、贮藏和标签，中间是包含多条分支与合并的正交提交图，右侧是一个合并提交的详情](docs/screenshots/graph-dark.png)
+
+## 亮点
+
+### 只用横线和竖线的提交图
+
+连线只走水平和竖直方向，拐弯处是圆角，即使很多分支并行、出现章鱼合并或交叉合并，也能顺着线一路看清。分支和标签标签条会标明分支在本地、在远程还是两边都有，侧边栏显示每个分支领先或落后上游多少个提交，贮藏就显示在创建它的位置。
+
+### 好读的 diff
+
+在**并排**和**单栏**之间切换，在**仅改动**和**全文**之间切换，带语法高亮和词级高亮。可以暂存、取消暂存或丢弃整个文件、单个块，或者只处理选中的行。追溯（blame）和文件历史一键可达。
+
+| 并排、仅改动，选中了几行 | 单栏、全文 |
+| --- | --- |
+| ![Go 文件的并排 diff，带「暂存此块」按钮，选中了 5 行待暂存](docs/screenshots/diff-split.png) | ![带 Go 语法高亮的单栏全文 diff](docs/screenshots/diff-unified.png) |
+
+### 在编辑器 / IDE 中打开
+
+GitDiff 会检测电脑上安装的编辑器（VS Code、Cursor、Zed、Sublime Text，GoLand、IntelliJ IDEA、WebStorm 等 JetBrains IDE，以及 Xcode……），按项目类型推荐合适的一个，按仓库记住你的选择，并能直接跳到你正在看的那一行。
+
+![工具栏的编辑器菜单，列出 Visual Studio Code、Cursor、Zed、GoLand、WebStorm 和 Sublime Text](docs/screenshots/open-in-editor.png)
+
+### 按仓库绑定 GitHub 账号
+
+同一台电脑上用多个 GitHub 账号？GitDiff 会从 `~/.ssh/config` 的 Host 别名里检测出对应的账号，把仓库绑定到其中一个，设置好提交姓名和邮箱，并拦下身份不对的提交。工具栏上的徽章随时显示当前仓库用的是哪个账号。
+
+| 绑定仓库 | 设置中的账号列表 |
+| --- | --- |
+| ![把仓库绑定到 GitHub 账号的对话框，包含 SSH 别名、提交姓名和 noreply 邮箱](docs/screenshots/accounts.png) | ![设置对话框的 GitHub 账号页，列出检测到的两个账号](docs/screenshots/settings.png) |
+
+### 内置终端和 `gd` 命令
+
+每个仓库都有一个在仓库目录打开的终端面板。在任意终端里运行 `gd`，就能用 GitDiff 打开当前目录。
+
+![提交图下方的终端面板，显示一次通过的 go test 和 gd 命令](docs/screenshots/terminal.png)
+
+### 浅色、深色，简体中文、English
+
+可以跟随系统主题，也可以手动选择；在设置里切换语言，立即生效，无需重启。
+
+| 浅色主题 | 英文界面 |
+| --- | --- |
+| ![浅色主题下的提交图](docs/screenshots/graph-light.png) | ![界面语言为英文的主窗口](docs/screenshots/english.png) |
 
 ## 安装
 
@@ -15,6 +63,18 @@ GitDiff 使用电脑上已安装的 `git`，请先安装 [git](https://git-scm.c
 ### macOS
 
 需要 macOS 11 或更高版本（Apple 芯片或 Intel）。
+
+**一条命令（推荐）**
+
+把下面的命令粘贴到「终端」里回车：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hodgekou/gitdiff/main/scripts/install.sh | bash
+```
+
+安装脚本会下载最新版本、校验 SHA-256，把 GitDiff 装进「应用程序」并清除隔离标记，因此 macOS 打开时不会再拦截（应用是 ad-hoc 签名，没有经过 Apple 公证）。脚本也会一并安装 `gd` 命令。以后要更新，再运行一次同样的命令即可。
+
+**直接下载**
 
 1. 从[最新版本](https://github.com/hodgekou/gitdiff/releases/latest)下载 `GitDiff_<版本号>_universal.dmg`。
 2. 打开后把 **GitDiff** 拖进「应用程序」。
@@ -30,10 +90,39 @@ GitDiff 使用电脑上已安装的 `git`，请先安装 [git](https://git-scm.c
 
 支持 Windows 10 和 11（x64）。
 
+**一条命令（推荐）**
+
+在 PowerShell 中运行：
+
+```powershell
+irm https://raw.githubusercontent.com/hodgekou/gitdiff/main/scripts/install.ps1 | iex
+```
+
+在 Git Bash 中也可以使用和 macOS 相同的命令。安装脚本会下载最新版本、校验 SHA-256，为当前用户安装 GitDiff（不需要管理员权限），并把 `gd` 加到 `PATH`。
+
+**直接下载**
+
 1. 从[最新版本](https://github.com/hodgekou/gitdiff/releases/latest)下载 `GitDiff_<版本号>_x64-setup.exe`。
 2. 运行安装程序，不需要管理员权限。如果出现 SmartScreen 提示，点「更多信息 → 仍要运行」。
 
-### `gd` 命令（可选）
+### 安装选项
+
+运行一条命令安装前，可以设置这些环境变量：
+
+| 变量 | 作用 |
+| --- | --- |
+| `GITDIFF_VERSION=v0.1.0` | 安装指定版本，而不是最新版本。 |
+| `GITDIFF_NO_CLI=1` | 仅 macOS：不安装 `gd` 命令。 |
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hodgekou/gitdiff/main/scripts/install.sh | GITDIFF_VERSION=v0.1.0 bash
+```
+
+```powershell
+$env:GITDIFF_VERSION = 'v0.1.0'; irm https://raw.githubusercontent.com/hodgekou/gitdiff/main/scripts/install.ps1 | iex
+```
+
+### `gd` 命令
 
 在终端里用 GitDiff 打开任意目录：
 
@@ -42,7 +131,7 @@ gd                 # 打开当前目录
 gd ~/code/my-repo  # 打开其他目录
 ```
 
-macOS 在设置里点「安装 gd 命令行」；Windows 安装程序会自动把 `gd` 加到 `PATH`。
+一条命令安装时会自动装好。否则，macOS 在「设置 → 命令行工具」里点「安装 gd 命令行」；Windows 安装程序会自动把 `gd` 加到 `PATH`。
 
 ## 许可证
 

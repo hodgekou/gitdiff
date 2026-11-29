@@ -17,7 +17,7 @@ npm run tauri dev          # run the app: the frontend hot-reloads, Rust changes
 npm run tauri dev -- -- ~/code/some-repo   # open a repository at launch
 
 npm run typecheck          # TypeScript
-npm test                   # frontend unit tests (src/lib/*.test.ts)
+npm test                   # frontend unit tests (src/lib/*.test.ts, src/i18n/*.test.ts)
 cd src-tauri
 cargo fmt --all --check    # formatting
 cargo clippy --all-targets -- -D warnings
@@ -45,6 +45,7 @@ Local and CI builds are signed ad hoc (`bundle.macOS.signingIdentity: "-"`). An 
 | `src/store/` | zustand stores: `repo` (tabs, commits, status, selection, refresh), `ops` (every git operation, the operation queue, undo and redo), `settings` (persisted preferences). |
 | `src/components/` | The UI: commit graph (`CommitGraph`, `graph/`), diff view (`DiffView`, `diff/`), sidebar, right panel (`panel/`), terminal, dialogs and menus (`ui.tsx`), shortcuts. |
 | `src/lib/` | Pure logic with unit tests: diff parsing and patch building for hunk and line staging, graph lane layout, syntax highlighting, settings migration. |
+| `src/i18n/` | The locale store and one message table per module in `locales/`, each with Simplified Chinese and English. |
 | `src-tauri/src/git.rs` | Runs the system `git`: argv arrays only, sanitised environment, network timeouts and cancellation. |
 | `src-tauri/src/commands.rs` | The Tauri commands: repository state, log, diff, stage, commit and all ref-changing actions. |
 | `src-tauri/src/validate.rs` | Validation of every value that reaches a git command line. |
@@ -55,6 +56,7 @@ Local and CI builds are signed ad hoc (`bundle.macOS.signingIdentity: "-"`). An 
 | `src-tauri/src/bin/gitdiff-bridge.rs` | Development-only HTTP bridge (cargo feature `bridge`) for driving the backend from a browser. Never shipped. |
 | `bin/` | The `gd` launcher scripts, bundled into the app. |
 | `src-tauri/windows/hooks.nsh` | NSIS hooks that add and remove the launcher directory on the user `PATH`. |
+| `scripts/` | The one-line installers (`install.sh`, `install.ps1`), `install-cli.sh` for the `gd` link, and `release-notes.sh`, which the release workflow uses. |
 
 ## Before you open a pull request
 
@@ -68,22 +70,46 @@ Local and CI builds are signed ad hoc (`bundle.macOS.signingIdentity: "-"`). An 
 `.github/workflows/build.yml` runs on pushes to `main`, on `v*` tags, on pull requests and on manual dispatch.
 
 - **check** (macOS and Windows): typecheck, frontend tests, `cargo fmt --check` (macOS only), both clippy runs with warnings as errors, and `cargo test`.
+- **check (scripts)**: ShellCheck on `scripts/*.sh` and `bin/gd`, and a parse check of `scripts/install.ps1`.
 - **build** (everything except tags): builds the macOS universal and Windows x64 installers, verifies the macOS signature and the bundled `gd`, and uploads the installers as workflow artifacts. Read-only permissions.
-- **create-release** and **release** (only `v*` tags): checks that the tag matches the version in `package.json`, creates or reuses a **draft** GitHub Release, and uploads both platforms' installers to it. These are the only jobs with write permission.
+- **create-release**, **release** and **checksums** (only `v*` tags): check that the tag matches the version in `package.json` and has a section in `CHANGELOG.md`, create or reuse a **draft** GitHub Release with that section and the install instructions as its notes, upload both platforms' installers to it, and finally add `SHA256SUMS.txt` for all of its assets. These are the only jobs with write permission.
+
+`main` only takes changes through pull requests, merged by squashing, and only once the required checks pass: **check (macos-latest)**, **check (windows-latest)**, **build (macos-universal)** and **build (windows-x64)**. The branch has to be up to date with `main` first.
 
 All actions are pinned to full commit SHAs, with the version in a comment. Dependabot proposes updates.
 
 ## Releasing
 
-The version lives only in `package.json`; `tauri.conf.json` reads it with `"version": "../package.json"`. Record the changes in [CHANGELOG.md](CHANGELOG.md), bump the version, merge, then tag:
+The version lives only in `package.json`; `tauri.conf.json` reads it with `"version": "../package.json"`.
+
+1. In a pull request, set the new version in `package.json` (and `package-lock.json`, with `npm version 0.2.0 --no-git-tag-version`) and move the entries under `[Unreleased]` in [CHANGELOG.md](CHANGELOG.md) to a new section `## [0.2.0] - <date>`, with its link at the bottom. Merge it once the checks pass.
+2. Tag the merge commit on `main` and push the tag:
+
+   ```sh
+   git switch main && git pull
+   git tag v0.2.0 && git push origin v0.2.0
+   ```
+
+3. The workflow checks that the tag, `package.json` and `CHANGELOG.md` agree, creates a **draft** release whose notes are the changelog section plus the install instructions (`scripts/release-notes.sh 0.2.0` prints them), uploads the installers from both platforms and then `SHA256SUMS.txt`.
+4. Check the draft: the assets are `GitDiff_<version>_universal.dmg`, `GitDiff_<version>_universal.app.tar.gz`, `GitDiff_<version>_x64-setup.exe`, `GitDiff_<version>_x64_en-US.msi` and `SHA256SUMS.txt`. Then publish it.
+
+The install scripts only see published releases (`/releases/latest`, or `/releases/tags/<tag>` with `GITDIFF_VERSION`), pick the installer by its name pattern (`*_universal.dmg`, `*_x64-setup.exe`) and refuse to install without a matching line in `SHA256SUMS.txt`. Keep those names when changing the bundle configuration; the **checksums** job fails when the `.dmg` or the setup program is missing.
+
+If a platform fails, re-run the failed jobs: the draft is reused, tauri-action replaces assets with the same name, and **checksums** runs again once both platforms have uploaded.
+
+The bundle identifier is `dev.gitdiff.desktop`. The webview's local storage (tabs, settings) and the single-instance channel are keyed by it, and `scripts/install.sh` checks it before replacing an installed app, so do not change it after a release.
+
+### Testing the install scripts
+
+The scripts have two test hooks that are not part of their public interface: `GITDIFF_TEST_RELEASE_JSON` reads the release from a file instead of the GitHub API, and `GITDIFF_TEST_DOWNLOAD_BASE` downloads the assets from another base URL (`file://` allowed). To try `install.sh` on a Mac without touching `/Applications` or your `PATH`, build a small `GitDiff.app` (an executable, an `Info.plist` with `CFBundleIdentifier` `dev.gitdiff.desktop`, `Contents/Resources/bin/gd`, signed with `codesign -s -`), pack it into `GitDiff_0.0.1_universal.dmg`, write `SHA256SUMS.txt` with `shasum -a 256`, and run:
 
 ```sh
-git tag v0.2.0 && git push origin v0.2.0
+env -i HOME="$tmp/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+  GITDIFF_TEST_RELEASE_JSON="$tmp/release.json" GITDIFF_TEST_DOWNLOAD_BASE="file://$tmp/assets" \
+  GITDIFF_INSTALL_DIR="$tmp/apps" GITDIFF_BIN_DIR="$tmp/bin" bash scripts/install.sh
 ```
 
-Check the draft release and publish it by hand.
-
-The bundle identifier is `dev.gitdiff.desktop`. The webview's local storage (tabs, settings) and the single-instance channel are keyed by it, so do not change it after a release.
+`release.json` needs a `tag_name` and `assets` whose `browser_download_url` start with `https://github.com/hodgekou/gitdiff/releases/download/`.
 
 ### Apple signing and notarization (optional)
 
@@ -100,7 +126,7 @@ With these repository secrets set, the release job signs the macOS app with a De
 
 GitDiff takes a folder as its first argument. If it is already running, `tauri-plugin-single-instance` forwards the path to the open window, which opens it in a new tab. The launcher scripts are bundled with the app: `GitDiff.app/Contents/Resources/bin/gd` on macOS, `bin\gd.cmd` (and `bin\gd` for Git Bash) in the install folder on Windows.
 
-**macOS and Linux.** Settings → **安装 gd 命令行** symlinks the bundled `gd` into `/usr/local/bin` when it is writable, otherwise into `~/.local/bin`, and says if that folder is not on your `PATH`. It only replaces an existing `gd` that is a symlink to a GitDiff launcher or a broken symlink. Move GitDiff.app into Applications first. From a checkout you can also use the script:
+**macOS and Linux.** `scripts/install.sh` links it as part of the install. In the app, Settings → **Install gd command** (安装 gd 命令行) symlinks the bundled `gd` into `/usr/local/bin` when it is writable, otherwise into `~/.local/bin`, and says if that folder is not on your `PATH`. It only replaces an existing `gd` that is a symlink to a GitDiff launcher or a broken symlink. Move GitDiff.app into Applications first. From a checkout you can also use the script:
 
 ```sh
 scripts/install-cli.sh            # link the gd inside the installed GitDiff.app
@@ -123,4 +149,4 @@ scripts/install-cli.sh --uninstall
 - **Comments say why**, not what.
 - **Commit messages** follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `chore:` …).
 - **New dependencies**: prefer none. Raise an issue first, and only use well-known packages from the official npm and crates.io registries.
-- **Interface text** is Simplified Chinese.
+- **Interface text** comes in Simplified Chinese and English. Add every new string to the module's table in `src/i18n/locales/` in both languages; the English table must have exactly the keys of the Chinese one, which the type checker enforces.

@@ -20,5 +20,6 @@ In scope:
 - Values that reach a git command line as options or are interpreted by a shell.
 - Script injection through commit messages, branch names, file names or file contents shown in the interface.
 - Operations that lose work without saying so, such as an undo, discard or force push that overwrites changes it was not meant to touch.
+- The install scripts (`scripts/install.sh`, `scripts/install.ps1`) installing anything other than the release asset whose SHA-256 matches the release's `SHA256SUMS.txt`, or replacing files that are not GitDiff's.
 
 Out of scope: what a repository you chose to trust does through its own hooks, filters or configuration, vulnerabilities in git itself, and anything that needs an attacker who can already run code as your user.
