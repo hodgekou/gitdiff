@@ -9,6 +9,8 @@ import { isImeKey } from "../../lib/keys";
 import { identityLine } from "../../lib/accountsView";
 import { useShallow } from "zustand/react/shallow";
 import { ShieldAlert } from "lucide-react";
+import { useT } from "../../i18n";
+import { m } from "../../i18n/locales/panel";
 
 const SUMMARY_LIMIT = 72;
 
@@ -40,6 +42,7 @@ const messageOf = (d: Draft) => {
 };
 
 export default function CommitBox({ root, stagedCount }: { root: string; stagedCount: number }) {
+  const t = useT(m);
   const [draft, setDraftState] = useState<Draft>(() => drafts.get(root) ?? EMPTY);
   const busy = useRepos((s) => s.repos[root]?.busy ?? null);
   const headSha = useRepos((s) => s.repos[root]?.state?.head.sha ?? null);
@@ -106,7 +109,7 @@ export default function CommitBox({ root, stagedCount }: { root: string; stagedC
   const submit = async () => {
     if (!canCommit) {
       if (!draft.summary.trim() && (draft.amend || stagedCount > 0)) {
-        toast.info("请先填写提交信息（Summary）");
+        toast.info(m.t("summaryRequired"));
         summaryRef.current?.focus();
       }
       return;
@@ -140,20 +143,20 @@ export default function CommitBox({ root, stagedCount }: { root: string; stagedC
   };
 
   const remaining = SUMMARY_LIMIT - draft.summary.length;
-  const files = (n: number) => `${n} file${n === 1 ? "" : "s"}`;
+  const n = stagedCount;
   let label: string;
-  if (draft.amend) label = stagedCount > 0 ? `Amend previous commit (+${files(stagedCount)})` : "Amend previous commit";
-  else if (stagedCount > 0) label = `Commit changes to ${files(stagedCount)}`;
-  else label = "Stage files/changes to commit";
+  if (draft.amend) label = n > 0 ? t(n === 1 ? "amendPreviousWithFilesOne" : "amendPreviousWithFilesMany", { n }) : t("amendPrevious");
+  else if (n > 0) label = t(n === 1 ? "commitFilesOne" : "commitFilesMany", { n });
+  else label = t("stageToCommit");
   const idle = !draft.amend && stagedCount === 0;
 
   return (
     <div className="cb">
       <div className="cb-head">
-        <span className="cb-title">Commit Message</span>
-        <label className="cb-amend" title={hasHead ? "修改上一次提交" : "还没有提交可以修改"}>
+        <span className="cb-title">{t("commitMessageTitle")}</span>
+        <label className="cb-amend" title={hasHead ? t("amendTitle") : t("amendNoCommit")}>
           <input type="checkbox" checked={draft.amend} disabled={!hasHead} onChange={(e) => void toggleAmend(e.target.checked)} />
-          Amend
+          {t("amend")}
         </label>
       </div>
       <div className="cb-fields">
@@ -161,19 +164,19 @@ export default function CommitBox({ root, stagedCount }: { root: string; stagedC
           <input
             ref={summaryRef}
             className="cb-summary"
-            placeholder="Summary"
+            placeholder={t("summaryPlaceholder")}
             value={draft.summary}
             spellCheck={false}
             onChange={(e) => setDraft({ summary: e.target.value.replace(/[\r\n]+/g, " ") })}
             onKeyDown={onKeyDown}
           />
-          <span className={`cb-counter${remaining < 0 ? " over" : ""}`} title={`建议 Summary 不超过 ${SUMMARY_LIMIT} 个字符`}>
+          <span className={`cb-counter${remaining < 0 ? " over" : ""}`} title={t("summaryLimitTitle", { n: SUMMARY_LIMIT })}>
             {remaining}
           </span>
         </div>
         <textarea
           className="cb-desc"
-          placeholder="Description"
+          placeholder={t("descriptionPlaceholder")}
           value={draft.description}
           spellCheck={false}
           onChange={(e) => setDraft({ description: e.target.value })}
@@ -187,7 +190,7 @@ export default function CommitBox({ root, stagedCount }: { root: string; stagedC
         onClick={() => void submit()}
         title={`${isMac ? "⌘" : "Ctrl"}+Enter`}
       >
-        {committing ? "提交中…" : label}
+        {committing ? t("committing") : label}
       </button>
     </div>
   );
@@ -195,6 +198,7 @@ export default function CommitBox({ root, stagedCount }: { root: string; stagedC
 
 /** Shown above the commit button while the repo's commit identity doesn't match its bound account. */
 function IdentityWarning({ root }: { root: string }) {
+  const t = useT(m);
   const w = useRepos(
     useShallow((s) => {
       const b = s.repos[root]?.binding;
@@ -203,18 +207,21 @@ function IdentityWarning({ root }: { root: string }) {
     }),
   );
   if (!w) return null;
+  const [before, after = ""] = t("identityMismatch").split("{login}");
   return (
     <div className="cb-warn" role="alert" title={w.problems || undefined}>
-      <ShieldAlert size={14} aria-hidden />
+      <ShieldAlert size={16} aria-hidden />
       <span className="cb-warn-text">
-        提交身份与绑定账号 <b>@{w.login}</b> 不一致，提交会被阻止
+        {before}
+        <b>@{w.login}</b>
+        {after}
         <span className="cb-warn-detail">
-          当前 {w.current}
-          {w.expected && `，应为 ${w.expected}`}
+          {t("identityCurrent", { current: w.current })}
+          {w.expected && t("identityExpected", { expected: w.expected })}
         </span>
       </span>
       <button className="btn btn-sm btn-danger-soft" disabled={w.busy} onClick={() => void ops.fixIdentity(root)}>
-        修正身份
+        {t("fixIdentity")}
       </button>
     </div>
   );

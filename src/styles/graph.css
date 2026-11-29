@@ -4,21 +4,34 @@
 
 /* ---------------------------------------------------------------- header */
 .cg-header {
-  flex: none; display: flex; height: 26px;
-  border-bottom: 1px solid var(--border); background: var(--bg-soft);
-  font-size: 11px; letter-spacing: 0.04em; color: var(--fg-muted); text-transform: uppercase;
+  flex: none; display: flex; height: 32px;
+  border-bottom: 1px solid var(--border); background: var(--bg);
+  font-size: 12px; font-weight: 600; letter-spacing: 0.06em; color: var(--fg-faint); text-transform: uppercase;
 }
 .cg-hcell {
-  position: relative; flex: none; display: flex; align-items: center;
-  padding: 0 8px; overflow: hidden; white-space: nowrap;
-  border-right: 1px solid var(--border);
+  /* overflow stays visible so the resize handles can straddle the cell edge (the label clips itself) */
+  position: relative; flex: none; display: flex; align-items: center; min-width: 0;
+  padding: 0 8px; white-space: nowrap;
 }
-.cg-hcell:last-child { border-right: none; }
+.cg-hlabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cg-hcontent { display: flex; align-items: center; min-width: 0; overflow: hidden; }
 .cg-hmsg { flex: 1; min-width: 80px; }
-.cg-resizer { position: absolute; top: 0; bottom: 0; width: 7px; cursor: col-resize; z-index: 2; }
-.cg-resizer-right { right: -3px; }
-.cg-resizer-left { left: -3px; }
-.cg-resizer:hover { background: color-mix(in srgb, var(--accent) 40%, transparent); }
+
+/* Column resize handle: an 8px hit area centered on the column edge, above the neighbouring cell,
+   with a short divider that is always visible and turns into a full-height accent bar on hover. */
+.cg-resizer {
+  position: absolute; top: 0; bottom: 0; width: 8px; z-index: 3;
+  cursor: col-resize; touch-action: none;
+}
+.cg-resizer-right { right: -4px; }
+.cg-resizer-left { left: -4px; }
+.cg-resizer::after {
+  content: ""; position: absolute; left: 50%; top: 9px; bottom: 9px; width: 1px; margin-left: -0.5px;
+  background: var(--border); transition: background 0.12s, top 0.12s, bottom 0.12s;
+}
+.cg-resizer:hover::after, .cg-resizer.dragging::after {
+  top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--accent);
+}
 
 /* ---------------------------------------------------------------- body */
 .cg-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; outline: none; }
@@ -30,7 +43,7 @@
   z-index: 1;
 }
 .cg-row:hover { background: var(--bg-hover); }
-.cg-row.selected { background: var(--bg-selected); }
+.cg-row.selected { background: var(--bg-active); box-shadow: inset 2px 0 0 var(--accent); }
 .cg-body:focus-visible .cg-row.selected { box-shadow: inset 0 0 0 1px var(--accent); }
 .cg-row.dim .cg-cell { opacity: 0.4; }
 
@@ -46,9 +59,9 @@
 
 /* WIP + stash rows */
 .cg-wip-label {
-  display: inline-flex; align-items: center; height: 20px; min-width: 120px; padding: 0 8px;
-  border: 1px solid var(--border-strong); border-radius: var(--radius);
-  background: var(--bg); color: var(--fg-muted); font-style: italic;
+  display: inline-flex; align-items: center; height: 22px; min-width: 120px; padding: 0 10px;
+  border: 1px dashed var(--border-strong); border-radius: 11px;
+  background: transparent; color: var(--fg-muted); font-style: italic;
 }
 .cg-wip-count { display: inline-flex; align-items: center; gap: 3px; color: var(--warn); font-size: var(--fs-small); }
 .cg-stash-icon { flex: none; color: var(--fg-muted); }
@@ -58,8 +71,8 @@
 .cg-ref { padding-right: 0; gap: 4px; }
 .cg-pill {
   flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 4px;
-  height: 20px; padding: 0 6px; border: 1px solid transparent; border-radius: 3px;
-  color: var(--fg); font-size: var(--fs-small); cursor: grab;
+  height: 22px; padding: 0 8px; border: 1px solid transparent; border-radius: 11px;
+  color: var(--fg); font-family: var(--font-mono); font-size: 12px; font-weight: 500; cursor: grab;
 }
 .cg-pill.head { font-weight: 600; }
 .cg-pill.drop { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -67,7 +80,7 @@
 .cg-pill-icon, .cg-pill-head { flex: none; opacity: 0.85; }
 .cg-pill-more {
   flex: none; height: 18px; padding: 0 5px; border-radius: 9px;
-  display: inline-flex; align-items: center; font-size: 11px; color: var(--fg-muted);
+  display: inline-flex; align-items: center; font-size: 12px; color: var(--fg-muted);
 }
 .cg-pill-line { flex: 1 0 6px; height: 1px; align-self: center; }
 
@@ -77,10 +90,10 @@
   border-top: 1px dashed var(--border);
 }
 .cg-empty { flex-direction: column; gap: 8px; }
-.cg-empty-title { font-size: 15px; color: var(--fg-muted); }
+.cg-empty-title { font-size: 16px; color: var(--fg-muted); }
 
 /* "+N" lanes that don't fit the graph column (CommitGraph Header) */
 .cg-lanes-hidden {
-  margin-left: 6px; padding: 0 5px; border-radius: 8px; line-height: 16px;
+  flex: none; margin-left: 6px; padding: 0 5px; border-radius: 8px; line-height: 16px;
   background: var(--bg-active); color: var(--fg); text-transform: none; letter-spacing: 0; cursor: help;
 }

@@ -6,6 +6,8 @@ import { ChevronDown, ChevronRight, Folder, List, ListTree } from "lucide-react"
 import { buildTree, compactTree, type TreeNode } from "../../lib/tree";
 import { splitPath } from "../../lib/format";
 import { useSettings } from "../../store/settings";
+import { useT } from "../../i18n";
+import { m } from "../../i18n/locales/panel";
 
 export interface FileRow {
   path: string;
@@ -115,21 +117,23 @@ export function useVisibleRows(el: RefObject<HTMLDivElement | null>, count: numb
 }
 
 export function PathTreeToggle() {
+  const t = useT(m);
   const mode = useSettings((s) => s.fileListMode);
   const set = useSettings((s) => s.set);
   return (
     <div className="seg">
-      <button className={mode === "path" ? "active" : ""} onClick={() => set({ fileListMode: "path" })} title="按完整路径列出">
-        <List size={14} /> Path
+      <button className={mode === "path" ? "active" : ""} onClick={() => set({ fileListMode: "path" })} title={t("listByPath")}>
+        <List size={16} /> {t("modePath")}
       </button>
-      <button className={mode === "tree" ? "active" : ""} onClick={() => set({ fileListMode: "tree" })} title="按目录树列出">
-        <ListTree size={14} /> Tree
+      <button className={mode === "tree" ? "active" : ""} onClick={() => set({ fileListMode: "tree" })} title={t("listByTree")}>
+        <ListTree size={16} /> {t("modeTree")}
       </button>
     </div>
   );
 }
 
 export default function FileList<T extends FileRow>({ files, isActive, selected, onSelect, onOpen, onContextMenu, actions, empty }: Props<T>) {
+  const t = useT(m);
   const mode = useSettings((s) => s.fileListMode);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [anchor, setAnchor] = useState<string | null>(null);
@@ -171,7 +175,7 @@ export default function FileList<T extends FileRow>({ files, isActive, selected,
   const virtual = rows.length > VIRTUAL_MIN;
   const [first, last] = useVisibleRows(listRef, rows.length, rowH, virtual);
 
-  if (files.length === 0) return <div className="fl-empty">{empty ?? "没有文件"}</div>;
+  if (files.length === 0) return <div className="fl-empty">{empty ?? t("noFiles")}</div>;
 
   const fileOrder = () => rows.flatMap((r) => (r.kind === "file" ? [r.file] : []));
   /** files an action / menu on `f` applies to: the whole multi-selection when `f` is part of it */
@@ -255,8 +259,8 @@ export default function FileList<T extends FileRow>({ files, isActive, selected,
                 setCollapsed(next);
               }}
             >
-              <span className="fl-chevron">{open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
-              <Folder size={14} className="fl-folder-icon" />
+              <span className="fl-chevron">{open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}</span>
+              <Folder size={16} className="fl-folder-icon" />
               <span className="fl-label">
                 <span className="fl-name">{r.node.name}</span>
               </span>

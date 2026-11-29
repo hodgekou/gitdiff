@@ -1,7 +1,8 @@
-// Lane palette for the commit graph (index = lane column).
+// Lane palette for the commit graph (index = lane column). Mid-brightness hues (Tailwind 500 scale)
+// that stay readable on both the light and the dark theme; neighbours differ in hue and lightness.
 export const LANE_COLORS = [
-  "#15a0bf", "#0669f7", "#8e00c2", "#c517b6", "#d90171",
-  "#cd0101", "#f25d2e", "#f2ca33", "#7bd938", "#2ece9d",
+  "#3b82f6", "#8b5cf6", "#10b981", "#f59e0b", "#ec4899",
+  "#06b6d4", "#84cc16", "#f97316", "#6366f1", "#14b8a6",
 ];
 export const laneColor = (lane: number) => LANE_COLORS[((lane % LANE_COLORS.length) + LANE_COLORS.length) % LANE_COLORS.length];
 

@@ -6,6 +6,8 @@ import type { DiffTarget } from "../../store/repo";
 import { visualWidth } from "../../lib/diff";
 import { Code, MAX_DISPLAY_CHARS, charWidth, lineHeight, useHighlighted } from "./Code";
 import { VirtualScroller, prefixOffsets } from "./Virtual";
+import { useT } from "../../i18n";
+import { m } from "../../i18n/locales/diff";
 
 /** Revision holding the file for this target. null = working tree, ":" = index. */
 export function contentRev(t: DiffTarget): string | null {
@@ -36,6 +38,7 @@ export function splitLines(text: string): string[] {
 }
 
 export default function FileView({ root, target, showWs, refreshKey }: { root: string; target: DiffTarget; showWs: boolean; refreshKey?: unknown }) {
+  const t = useT(m);
   const rev = contentRev(target);
   const path = contentPath(target);
   const [state, setState] = useState<{ key: string; lines: string[] | null; error: string | null; binary: boolean } | null>(null);
@@ -64,13 +67,13 @@ export default function FileView({ root, target, showWs, refreshKey }: { root: s
   if (!cur) {
     return (
       <div className="empty">
-        <LoaderCircle size={16} className="spin" />
-        &nbsp;加载中…
+        <LoaderCircle size={18} className="spin" />
+        &nbsp;{t("loading")}
       </div>
     );
   }
-  if (cur.error) return <div className="dv-message dv-error">读取文件失败：{cur.error}</div>;
-  if (cur.binary || !cur.lines) return <div className="dv-message">二进制文件，无法显示</div>;
+  if (cur.error) return <div className="dv-message dv-error">{t("readFileFailed", { error: cur.error ?? "" })}</div>;
+  if (cur.binary || !cur.lines) return <div className="dv-message">{t("binaryFile")}</div>;
   return <CodeLines lines={cur.lines} path={path} showWs={showWs} />;
 }
 

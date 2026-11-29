@@ -11,6 +11,8 @@ import { showMenu, type MenuItem } from "../ui";
 import FileList, { PathTreeToggle, type FileRow } from "./FileList";
 import CommitBox from "./CommitBox";
 import { fileItems, ignoreMenu } from "./fileMenu";
+import { useT } from "../../i18n";
+import { m } from "../../i18n/locales/panel";
 
 type Section = "unstaged" | "staged" | "conflicted";
 interface ConflictRow extends FileRow {
@@ -36,7 +38,7 @@ function SectionHead({
 }) {
   return (
     <div className="wip-section-head" onClick={onToggle}>
-      {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+      {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
       <span className={`wip-section-title ${className ?? ""}`}>
         {title} <span className="faint">({count})</span>
       </span>
@@ -48,6 +50,7 @@ function SectionHead({
 }
 
 export default function WipPanel({ root }: { root: string }) {
+  const t = useT(m);
   const status = useRepos((s) => s.repos[root]?.status ?? null);
   const state = useRepos((s) => s.repos[root]?.state ?? null);
   const center = useRepos((s) => s.repos[root]?.center);
@@ -108,14 +111,14 @@ export default function WipPanel({ root }: { root: string }) {
     else unstage(staged);
   };
 
-  const many = (fs: FileRow[], one: string, n: string) => (fs.length > 1 ? `${n}（${fs.length} 个文件）` : one);
+  const many = (fs: FileRow[], label: string) => (fs.length > 1 ? t("manyFiles", { label, n: fs.length }) : label);
 
   const unstagedMenu = (e: MouseEvent, f: FileChange, targets: FileChange[]) => {
     const items: MenuItem[] = [
-      { label: many(targets, "暂存", "暂存"), icon: <Plus size={14} />, onClick: () => stage(targets) },
-      { label: many(targets, "丢弃改动", "丢弃改动"), icon: <Undo2 size={14} />, danger: true, onClick: () => discard(targets) },
+      { label: many(targets, t("stage")), icon: <Plus size={16} />, onClick: () => stage(targets) },
+      { label: many(targets, t("discardChanges")), icon: <Undo2 size={16} />, danger: true, onClick: () => discard(targets) },
       "sep",
-      { label: "查看差异", onClick: () => open("unstaged")(f) },
+      { label: t("viewDiff"), onClick: () => open("unstaged")(f) },
     ];
     if (targets.length === 1) items.push(ignoreMenu(root, f.path));
     items.push("sep", ...fileItems(root, f.path, { existsOnDisk: f.status !== "D" }));
@@ -124,9 +127,9 @@ export default function WipPanel({ root }: { root: string }) {
 
   const stagedMenu = (e: MouseEvent, f: FileChange, targets: FileChange[]) => {
     const items: MenuItem[] = [
-      { label: many(targets, "取消暂存", "取消暂存"), icon: <Minus size={14} />, onClick: () => unstage(targets) },
+      { label: many(targets, t("unstage")), icon: <Minus size={16} />, onClick: () => unstage(targets) },
       "sep",
-      { label: "查看差异", onClick: () => open("staged")(f) },
+      { label: t("viewDiff"), onClick: () => open("staged")(f) },
       "sep",
       ...fileItems(root, f.path, { existsOnDisk: f.status !== "D" }),
     ];
@@ -135,11 +138,11 @@ export default function WipPanel({ root }: { root: string }) {
 
   const conflictMenu = (e: MouseEvent, f: ConflictRow) => {
     const items: MenuItem[] = [
-      { label: "使用我们的版本 (ours)", onClick: () => ops.resolveWith(root, f.path, "ours") },
-      { label: "使用他们的版本 (theirs)", onClick: () => ops.resolveWith(root, f.path, "theirs") },
-      { label: "标记已解决（暂存）", icon: <Check size={14} />, onClick: () => ops.stageFiles(root, [f.path]) },
+      { label: t("useOursFull"), onClick: () => ops.resolveWith(root, f.path, "ours") },
+      { label: t("useTheirsFull"), onClick: () => ops.resolveWith(root, f.path, "theirs") },
+      { label: t("markResolvedStage"), icon: <Check size={16} />, onClick: () => ops.stageFiles(root, [f.path]) },
       "sep",
-      { label: "查看差异", onClick: () => openDiff(root, { source: "unstaged", path: f.path, status: "U" }) },
+      { label: t("viewDiff"), onClick: () => openDiff(root, { source: "unstaged", path: f.path, status: "U" }) },
       "sep",
       ...fileItems(root, f.path, { existsOnDisk: !/D/.test(f.xy) }),
     ];
@@ -151,49 +154,56 @@ export default function WipPanel({ root }: { root: string }) {
   const headSha = state?.head.sha;
   // Unborn HEAD (sha null): discard-all is `git stash push`, which needs a commit.
   const unborn = !!state && !headSha;
+  // "{n} file changes on <branch chip>": the chip sits where the {branch} marker is in the translation.
+  const [headerBefore, headerAfter = ""] = t(total === 1 ? "wipHeaderOne" : "wipHeaderMany", { n: total }).split("{branch}");
 
   return (
     <div className="rp">
       <div className="rp-header">
         <button
           className="icon-btn"
-          title={unborn ? "首次提交前无法丢弃全部改动" : "丢弃所有改动"}
+          title={unborn ? t("discardAllUnborn") : t("discardAll")}
           style={{ color: total > 0 && !unborn ? "var(--danger)" : undefined }}
           disabled={total === 0 || !!busy || unborn}
           onClick={() => ops.discardAll(root)}
         >
-          <Trash2 size={16} />
+          <Trash2 size={18} />
         </button>
         <div className="rp-header-title">
-          {total} file change{total === 1 ? "" : "s"} on{" "}
+          {headerBefore}
           {branch ? (
             <span className="rp-branch-chip" title={branch}>
               {branch}
             </span>
           ) : (
-            <span className="rp-branch-chip" title="detached HEAD">
+            <span className="rp-branch-chip" title={t("detachedHead")}>
               HEAD{headSha ? ` (${shortSha(headSha)})` : ""}
             </span>
           )}
+          {headerAfter}
         </div>
         <span style={{ width: 26 }} />
       </div>
 
       {op && (
         <div className="rp-notice">
-          <AlertTriangle size={14} style={{ color: "var(--warn)" }} />
+          <AlertTriangle size={16} style={{ color: "var(--warn)" }} />
           <span className="rp-notice-text">
-            正在进行 {opLabel(op)}
-            {op === "bisect" ? "" : conflicts.length > 0 ? `，还有 ${conflicts.length} 个冲突文件` : "，冲突已全部解决"}
+            {t("opInProgress", { op: opLabel(op) })}
+            {op === "bisect"
+              ? ""
+              : conflicts.length > 0
+                ? t(conflicts.length === 1 ? "opConflictsLeftOne" : "opConflictsLeftMany", { n: conflicts.length })
+                : t("opConflictsResolved")}
           </span>
           {opCanContinue(op) && (
-            <button className="btn btn-sm btn-primary" disabled={!!busy || conflicts.length > 0} onClick={() => ops.continueOp(root)} title={conflicts.length > 0 ? "请先解决所有冲突" : undefined}>
-              继续
+            <button className="btn btn-sm btn-primary" disabled={!!busy || conflicts.length > 0} onClick={() => ops.continueOp(root)} title={conflicts.length > 0 ? t("resolveConflictsFirst") : undefined}>
+              {t("continue")}
             </button>
           )}
           {opCanSkip(op) && (
             <button className="btn btn-sm" disabled={!!busy} onClick={() => ops.skipOp(root)}>
-              跳过
+              {t("skip")}
             </button>
           )}
           <button className="btn btn-sm btn-danger-soft" disabled={!!busy} onClick={() => ops.abortOp(root)}>
@@ -208,11 +218,11 @@ export default function WipPanel({ root }: { root: string }) {
       </div>
 
       <div className="wip-body">
-        {status === null && <div className="rp-loading">加载中…</div>}
+        {status === null && <div className="rp-loading">{t("loading")}</div>}
 
         {conflicts.length > 0 && (
           <div className={`wip-section conflicts${collapsed.conflicted ? " collapsed" : ""}`}>
-            <SectionHead open={!collapsed.conflicted} onToggle={() => toggle("conflicted")} title="冲突文件" count={conflicts.length} className="wip-conflict-title" />
+            <SectionHead open={!collapsed.conflicted} onToggle={() => toggle("conflicted")} title={t("conflictedFiles")} count={conflicts.length} className="wip-conflict-title" />
             {!collapsed.conflicted && (
               <div className="wip-section-list">
                 <FileList<ConflictRow>
@@ -223,9 +233,9 @@ export default function WipPanel({ root }: { root: string }) {
                   onOpen={(f) => openDiff(root, { source: "unstaged", path: f.path, status: "U" })}
                   onContextMenu={(e, f) => conflictMenu(e, f)}
                   actions={[
-                    { label: "使用我们的", kind: "neutral", title: "git checkout --ours", run: (fs) => void resolveAll(fs, "ours") },
-                    { label: "使用他们的", kind: "neutral", title: "git checkout --theirs", run: (fs) => void resolveAll(fs, "theirs") },
-                    { label: "标记已解决", title: "暂存该文件", run: (fs) => stage(fs) },
+                    { label: t("useOurs"), kind: "neutral", title: "git checkout --ours", run: (fs) => void resolveAll(fs, "ours") },
+                    { label: t("useTheirs"), kind: "neutral", title: "git checkout --theirs", run: (fs) => void resolveAll(fs, "theirs") },
+                    { label: t("markResolved"), title: t("stageThisFile"), run: (fs) => stage(fs) },
                   ]}
                 />
               </div>
@@ -234,10 +244,10 @@ export default function WipPanel({ root }: { root: string }) {
         )}
 
         <div className={`wip-section grow${collapsed.unstaged ? " collapsed" : ""}`}>
-          <SectionHead open={!collapsed.unstaged} onToggle={() => toggle("unstaged")} title="Unstaged Files" count={unstaged.length}>
+          <SectionHead open={!collapsed.unstaged} onToggle={() => toggle("unstaged")} title={t("unstagedFiles")} count={unstaged.length}>
             {unstaged.length > 0 && (
               <button className="btn btn-sm btn-ok" disabled={!!busy} onClick={stageAll}>
-                Stage all changes
+                {t("stageAllChanges")}
               </button>
             )}
           </SectionHead>
@@ -250,18 +260,18 @@ export default function WipPanel({ root }: { root: string }) {
                 onSelect={onSelect("unstaged")}
                 onOpen={open("unstaged")}
                 onContextMenu={unstagedMenu}
-                actions={[{ label: "Stage File", title: "暂存", run: (fs) => stage(fs) }]}
-                empty="没有未暂存的改动"
+                actions={[{ label: t("stageFile"), title: t("stage"), run: (fs) => stage(fs) }]}
+                empty={t("noUnstaged")}
               />
             </div>
           )}
         </div>
 
         <div className={`wip-section grow${collapsed.staged ? " collapsed" : ""}`}>
-          <SectionHead open={!collapsed.staged} onToggle={() => toggle("staged")} title="Staged Files" count={staged.length}>
+          <SectionHead open={!collapsed.staged} onToggle={() => toggle("staged")} title={t("stagedFiles")} count={staged.length}>
             {staged.length > 0 && (
               <button className="btn btn-sm btn-danger-soft" disabled={!!busy} onClick={unstageAll}>
-                Unstage all
+                {t("unstageAll")}
               </button>
             )}
           </SectionHead>
@@ -274,8 +284,8 @@ export default function WipPanel({ root }: { root: string }) {
                 onSelect={onSelect("staged")}
                 onOpen={open("staged")}
                 onContextMenu={stagedMenu}
-                actions={[{ label: "Unstage File", kind: "danger", title: "取消暂存", run: (fs) => unstage(fs) }]}
-                empty="没有已暂存的改动"
+                actions={[{ label: t("unstageFile"), kind: "danger", title: t("unstage"), run: (fs) => unstage(fs) }]}
+                empty={t("noStaged")}
               />
             </div>
           )}

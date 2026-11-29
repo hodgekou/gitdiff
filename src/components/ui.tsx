@@ -5,6 +5,8 @@ import { create } from "zustand";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, X } from "lucide-react";
 import { isImeKey } from "../lib/keys";
+import { useT } from "../i18n";
+import { m } from "../i18n/locales/chrome";
 
 // ---------------------------------------------------------------- toasts
 export interface Toast { id: number; kind: "ok" | "error" | "info"; text: string; sticky?: boolean }
@@ -35,13 +37,14 @@ export const toast = {
 function Toasts() {
   const toasts = useToasts((s) => s.toasts);
   const dismiss = useToasts((s) => s.dismiss);
+  const tr = useT(m);
   // Screen readers announce new toasts without moving focus.
   return (
-    <div className="toasts" aria-live="polite" aria-relevant="additions" aria-label="通知">
+    <div className="toasts" aria-live="polite" aria-relevant="additions" aria-label={tr("uiNotifications")}>
       {toasts.map((t) => (
-        <div key={t.id} className={`toast toast-${t.kind}`} title="点击关闭" onClick={() => dismiss(t.id)}>
+        <div key={t.id} className={`toast toast-${t.kind}`} title={tr("uiClickToDismiss")} onClick={() => dismiss(t.id)}>
           <pre>{t.text}</pre>
-          <X size={14} aria-hidden />
+          <X size={16} aria-hidden />
         </div>
       ))}
     </div>
@@ -178,7 +181,7 @@ function MenuList({ items, x, y, autoFocusFirst, onBack }: { items: MenuItem[]; 
             <span className="menu-icon">{it.icon}</span>
             <span className="menu-label">{it.label}</span>
             {it.hint && <span className="menu-hint">{it.hint}</span>}
-            {it.submenu && <ChevronRight size={14} />}
+            {it.submenu && <ChevronRight size={16} />}
             {it.submenu && open === i && (
               <SubMenu
                 items={it.submenu}
@@ -322,7 +325,7 @@ export async function promptDialog(opts: {
     okText: opts.okText,
     fields: [{ key: "v", label: opts.label ?? "", initial: opts.initial, placeholder: opts.placeholder }],
     validate: (vals) => {
-      if (!vals.v.trim()) return "不能为空";
+      if (!vals.v.trim()) return m.t("uiRequired");
       return opts.validate ? opts.validate(vals.v.trim()) : null;
     },
   });
@@ -355,6 +358,7 @@ const isTextField = (t: EventTarget | null) =>
 
 function Dialog() {
   const dialog = useDialog((s) => s.dialog);
+  const t = useT(m);
   const [values, setValues] = useState<Record<string, string>>({});
   const [checks, setChecks] = useState<Record<string, boolean>>({});
   const [choice, setChoice] = useState<string | undefined>();
@@ -510,9 +514,9 @@ function Dialog() {
         )}
         {error && <div className="dialog-error">{error}</div>}
         <div className="dialog-buttons">
-          <button className="btn" onClick={() => close(null)}>{dialog.cancelText ?? "取消"}</button>
+          <button className="btn" onClick={() => close(null)}>{dialog.cancelText ?? t("uiCancel")}</button>
           <button ref={okBtn} className={`btn ${dialog.danger ? "btn-danger" : "btn-primary"}`} onClick={submit}>
-            {dialog.okText ?? "确定"}
+            {dialog.okText ?? t("uiOk")}
           </button>
         </div>
       </div>

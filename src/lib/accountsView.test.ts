@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { RepoBinding, SshProbe } from "../api/accounts.ts";
+import { setLocale } from "../i18n/index.ts";
 import {
   badgeState,
   failedProbes,
@@ -139,4 +140,22 @@ test("suggest only for unbound, not dismissed repos", () => {
   assert.ok(!shouldSuggest(undefined, "a", "/r", []));
   assert.ok(!shouldSuggest(binding(), "a", "/r", []));
   assert.ok(!shouldSuggest(null, null, "/r", []));
+});
+
+test("English texts", () => {
+  setLocale("en");
+  try {
+    assert.equal(badgeState(null).label, "No account");
+    assert.match(badgeState(binding()).title, /^Bound to @octocat \(SSH alias github-octocat\)\nCommit identity: /);
+    assert.match(badgeState(binding({ ok: false })).title, /doesn't match the bound account/);
+    assert.equal(identityLine(null, ""), "(no name set) <no email set>");
+    assert.deepEqual(probeView("denied"), { label: "Authentication denied", tone: "danger" });
+    assert.equal(probeView("something-new").label, "Error");
+    assert.match(suggestedEmail(null).hint, /manually/);
+    const base = { login: "a", alias: "github-a", name: "a", email: "a@b.co" };
+    assert.equal(validateBind({ ...base, alias: "" }), "Choose an SSH alias");
+    assert.equal(validateBind({ ...base, email: "nope" }), "The commit email is not valid");
+  } finally {
+    setLocale("zh-CN");
+  }
 });

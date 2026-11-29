@@ -14,6 +14,7 @@ import {
   unquotePath,
   conflictRegions,
   newSideLine,
+  hiddenAbove,
   ConflictPart,
 } from "./diff.ts";
 
@@ -605,4 +606,18 @@ test("newSideLine maps hunk lines to working-tree lines", () => {
   assert.equal(newSideLine(del, 1), 21);
   const [d] = parseDiff(DELFILE);
   assert.equal(newSideLine(d.hunks[0], 0), 1); // nothing on the new side
+});
+
+test("hiddenAbove counts the unchanged lines between hunks", () => {
+  const hunks = [
+    { oldStart: 1, oldCount: 4, newStart: 1 },
+    { oldStart: 20, oldCount: 7, newStart: 21 },
+    { oldStart: 27, oldCount: 3, newStart: 28 },
+  ];
+  assert.equal(hiddenAbove(hunks, 0), 0, "first hunk starts at line 1");
+  assert.equal(hiddenAbove(hunks, 1), 15, "lines 5..19");
+  assert.equal(hiddenAbove(hunks, 2), 0, "adjacent hunks");
+  assert.equal(hiddenAbove([{ oldStart: 40, oldCount: 7, newStart: 42 }], 0), 39);
+  assert.equal(hiddenAbove([{ oldStart: 0, oldCount: 0, newStart: 1 }], 0), 0, "new file");
+  assert.equal(hiddenAbove(hunks, 9), 0);
 });

@@ -1,10 +1,10 @@
 // Fetches and renders the diff of one file in hunk / inline / split mode (virtualized), with hunk and
 // line staging for working-tree diffs.
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
-import { LoaderCircle } from "lucide-react";
+import { ChevronsUpDown, LoaderCircle } from "lucide-react";
 import { git, errMsg, type DiffRequest, type DiffResult } from "../../api/git";
 import type { DiffTarget } from "../../store/repo";
-import type { DiffMode } from "../../store/settings";
+import type { DiffLayout, DiffMode, DiffRange } from "../../store/settings";
 import { applyPatch, discardFiles, stageFiles } from "../../store/ops";
 import { confirmDialog, toast } from "../ui";
 import {
@@ -18,9 +18,15 @@ import {
   visualWidth,
   type DiffLine,
   type FileDiff,
+  hiddenAbove,
 } from "../../lib/diff";
 import { Code, MAX_DISPLAY_CHARS, charWidth, lineHeight, useHighlighted } from "./Code";
 import { VirtualScroller, prefixOffsets, rowAt, type VirtualHandle } from "./Virtual";
+import { useT } from "../../i18n";
+import { m } from "../../i18n/locales/diff";
+
+/** A bound translate function (`useT(m)` / `m.t`). */
+type T = typeof m.t;
 
 export interface DiffNav {
   prev: () => void;
@@ -36,6 +42,8 @@ type Row =
 
 const HUNK_ROW_H = 30;
 const FULL_CONTEXT = 1_000_000;
+/** context lines added per gap each time the user expands the hidden lines between hunks */
+const EXPAND_STEP = 20;
 
 export function targetKey(t: DiffTarget): string {
   return [t.source, t.path, t.oldPath ?? "", t.status, t.sha ?? "", t.parent === undefined ? "u" : String(t.parent)].join("\u0000");
@@ -81,13 +89,16 @@ export default function DiffBody({
   /** change to re-fetch (e.g. repo status object) */
   refreshKey?: unknown;
   navRef?: RefObject<DiffNav | null>;
-  /** shown as "关闭" when the file has no changes */
+  /** shown as a "Close" button when the file has no changes */
   onClose?: () => void;
   /** told whether the loaded diff is lossy (not valid UTF-8) */
   onLossy?: (lossy: boolean) => void;
 }) {
+  const t = useT(m);
   const tKey = targetKey(target);
-  const context = mode === "hunk" ? 3 : FULL_CONTEXT;
+  // "expand hidden lines": extra context for this file only (the component is keyed by the target)
+  const [extra, setExtra] = useState(0);
+  const context = mode.range === "hunks" ? Math.min(FULL_CONTEXT, mode.context + extra) : FULL_CONTEXT;
   const req = useMemo(() => requestFor(target, context, ignoreWs), [tKey, context, ignoreWs]);
   const reqKey = JSON.stringify(req);
 
@@ -141,34 +152,34 @@ export default function DiffBody({
     const files = parseDiff(text);
     return files.find((f) => f.newPath === target.path || f.oldPath === target.path) ?? files[0] ?? null;
   }, [text]);
-  const fullContext = shown ? shown.reqKey.includes(`"context":${FULL_CONTEXT}`) : false;
+  // While a range switch is loading, keep rendering the old data with the range it was fetched for.
+  const shownRange: DiffRange = shown && shown.reqKey.includes(`"context":${FULL_CONTEXT}`) ? "full" : "hunks";
   const lossy = !!shown?.res?.lossy;
   useEffect(() => {
     onLossy?.(lossy);
   }, [lossy, onLossy]);
-  const viewMode: DiffMode = mode !== "hunk" && !fullContext ? "hunk" : mode === "hunk" && fullContext ? "inline" : mode;
 
   if (!shown) {
     if (loadingKey || !data)
       return (
         <div className="empty">
-          <LoaderCircle size={16} className="spin" />
-          &nbsp;加载中…
+          <LoaderCircle size={18} className="spin" />
+          &nbsp;{t("loading")}
         </div>
       );
   }
-  if (shown?.error) return <div className="dv-message dv-error">加载差异失败：{shown.error}</div>;
-  if (shown?.res?.binary) return <div className="dv-message">二进制文件，无法显示差异</div>;
-  if (shown?.res?.tooLarge) return <div className="dv-message">文件过大，无法显示差异</div>;
-  const subNotice = submodule ? <div className="dv-notice">{submoduleMessage(submodule, target.source)}</div> : null;
+  if (shown?.error) return <div className="dv-message dv-error">{t("loadDiffFailed", { error: shown.error })}</div>;
+  if (shown?.res?.binary) return <div className="dv-message">{t("binaryDiff")}</div>;
+  if (shown?.res?.tooLarge) return <div className="dv-message">{t("tooLarge")}</div>;
+  const subNotice = submodule ? <div className="dv-notice">{submoduleMessage(t, submodule, target.source)}</div> : null;
   if (!file) {
     if (subNotice) return subNotice;
     return (
       <div className="dv-message">
-        <div>没有改动</div>
+        <div>{t("noChanges")}</div>
         {onClose && (
           <button className="btn btn-sm" onClick={onClose}>
-            关闭
+            {t("close")}
           </button>
         )}
       </div>
@@ -176,35 +187,37 @@ export default function DiffBody({
   }
   if (file.isCombined) {
     // "diff --cc" of an unmerged path: multi-parent hunks can be neither shown nor staged here
-    return <div className="dv-message">这是合并冲突的组合差异（diff --cc），无法按块显示。请在冲突文件视图中解决冲突。</div>;
+    return <div className="dv-message">{t("combinedDiff")}</div>;
   }
   if (file.hunks.length === 0) {
-    let msg = "没有内容改动";
-    if (file.isBinary) msg = "二进制文件，无法显示差异";
-    else if (file.oldMode && file.newMode && file.oldMode !== file.newMode) msg = `文件权限变更：${file.oldMode} → ${file.newMode}`;
-    else if (file.isNew) msg = "新建的空文件";
-    else if (file.isDeleted) msg = "删除了一个空文件";
-    else if (file.isRename) msg = `重命名：${file.oldPath} → ${file.newPath}（内容没有变化）`;
+    let msg = t("noContentChange");
+    if (file.isBinary) msg = t("binaryDiff");
+    else if (file.oldMode && file.newMode && file.oldMode !== file.newMode) msg = t("modeChanged", { from: file.oldMode, to: file.newMode });
+    else if (file.isNew) msg = t("newEmpty");
+    else if (file.isDeleted) msg = t("deletedEmpty");
+    else if (file.isRename) msg = t("renameOnly", { from: file.oldPath ?? "", to: file.newPath ?? "" });
     return <div className="dv-message">{msg}</div>;
   }
   // Hunk / line patches are built from the diff text: when that text is lossy (invalid UTF-8 shown as
   // U+FFFD) or describes a submodule pointer, applying them would corrupt the file / fail, so only the
   // whole-file actions in the header remain.
-  const blocked = lossy ? "文件不是 UTF-8 编码，只能整个文件暂存/丢弃" : submodule ? "子模块只能整体暂存 / 取消暂存" : null;
+  const blocked = lossy ? t("lossyWholeFile") : submodule ? t("submoduleWholeFile") : null;
   return (
     <>
       {subNotice}
-      {lossy && staging && <div className="dv-notice">文件不是 UTF-8 编码，只能整个文件暂存/丢弃</div>}
+      {lossy && staging && <div className="dv-notice">{t("lossyWholeFile")}</div>}
       <DiffRows
         key={tKey}
         root={root}
         target={target}
         file={file}
         text={text}
-        mode={viewMode}
+        layout={mode.layout}
+        range={shownRange}
+        onExpand={() => setExtra((x) => x + EXPAND_STEP)}
         showWs={showWs}
-        staging={staging && !ignoreWs && !blocked && viewMode === "hunk"}
-        stagingDisabledReason={staging ? (blocked ?? (ignoreWs ? "忽略空白时不能按块 / 按行暂存" : null)) : null}
+        staging={staging && !ignoreWs && !blocked && shownRange === "hunks"}
+        stagingDisabledReason={staging ? (blocked ?? (ignoreWs ? t("ignoreWsNoStaging") : null)) : null}
         navRef={navRef}
         loadedSeq={shown?.seq ?? 0}
         reload={reload}
@@ -214,17 +227,13 @@ export default function DiffBody({
 }
 
 /** Explanation for a submodule entry from its porcelain v2 field "S<c><m><u>". */
-function submoduleMessage(field: string, source: DiffTarget["source"]): string {
+function submoduleMessage(t: T, field: string, source: DiffTarget["source"]): string {
   const what: string[] = [];
-  if (field[1] === "C") what.push("指向的提交变了");
-  if (field[2] === "M") what.push("子模块里有未提交的修改");
-  if (field[3] === "U") what.push("子模块里有未跟踪的文件");
-  const head = `这是一个子模块${what.length ? "：" + what.join("，") : ""}。`;
-  const tail =
-    source === "staged"
-      ? "这里只能整体取消暂存子模块指向的提交。"
-      : "这里只能整体暂存子模块指向的提交；子模块内部的修改请打开子模块仓库处理。";
-  return head + tail;
+  if (field[1] === "C") what.push(t("subCommitChanged"));
+  if (field[2] === "M") what.push(t("subModified"));
+  if (field[3] === "U") what.push(t("subUntracked"));
+  const head = what.length ? t("subHeadWith", { what: what.join(t("subListSep")) }) : t("subHead");
+  return head + (source === "staged" ? t("subTailStaged") : t("subTailUnstaged"));
 }
 
 // ---------------------------------------------------------------- rows
@@ -234,7 +243,9 @@ function DiffRows({
   target,
   file,
   text,
-  mode,
+  layout,
+  range,
+  onExpand,
   showWs,
   staging,
   stagingDisabledReason,
@@ -246,7 +257,10 @@ function DiffRows({
   target: DiffTarget;
   file: FileDiff;
   text: string;
-  mode: DiffMode;
+  layout: DiffLayout;
+  range: DiffRange;
+  /** show more context lines around every hunk */
+  onExpand: () => void;
   showWs: boolean;
   staging: boolean;
   stagingDisabledReason: string | null;
@@ -256,6 +270,7 @@ function DiffRows({
   /** re-fetch the diff; returns the fetch number that will reflect the repo as of now */
   reload: () => number;
 }) {
+  const t = useT(m);
   const lineH = lineHeight();
   const chW = charWidth();
   const handle = useRef<VirtualHandle | null>(null);
@@ -265,17 +280,17 @@ function DiffRows({
   const rows = useMemo(() => {
     const out: Row[] = [];
     file.hunks.forEach((hunk, h) => {
-      if (mode === "hunk" || file.hunks.length > 1) out.push({ k: "hunk", h });
-      if (mode === "split") {
+      if (range === "hunks" || file.hunks.length > 1) out.push({ k: "hunk", h });
+      if (layout === "split") {
         for (const p of splitPairs(hunk.lines)) out.push({ k: "pair", h, l: p.left, r: p.right });
       } else {
         hunk.lines.forEach((_, i) => out.push({ k: "line", h, i }));
       }
     });
     return out;
-  }, [file, mode]);
+  }, [file, layout, range]);
 
-  const hunkH = mode === "hunk" ? HUNK_ROW_H : lineH;
+  const hunkH = range === "hunks" ? HUNK_ROW_H : lineH;
   const offsets = useMemo(() => prefixOffsets(rows.length, (i) => (rows[i].k === "hunk" ? hunkH : lineH)), [rows, hunkH, lineH]);
 
   const isChange = useCallback(
@@ -330,17 +345,18 @@ function DiffRows({
     };
   }, [navRef, starts, offsets, rows, file]);
 
-  // full-file views: jump to the first change once per mode
+  // full-file views: jump to the first change once per layout
   const jumped = useRef<string>("");
   useEffect(() => {
-    if (mode === "hunk" || jumped.current === mode || starts.length === 0) return;
-    jumped.current = mode;
+    const key = `${layout}:${range}`;
+    if (range === "hunks" || jumped.current === key || starts.length === 0) return;
+    jumped.current = key;
     const id = requestAnimationFrame(() => {
       const vh = handle.current?.viewH() ?? 600;
       handle.current?.scrollToY(Math.max(0, offsets[starts[0]] - vh / 4));
     });
     return () => cancelAnimationFrame(id);
-  }, [mode, starts, offsets]);
+  }, [layout, range, starts, offsets]);
 
   // ---- highlighting
   const sides = useMemo(() => buildSides(file.hunks), [file]);
@@ -411,7 +427,6 @@ function DiffRows({
     const lines = selMap.get(h);
     const partial = !!lines && lines.size > 0;
     const untracked = target.source === "unstaged" && target.status === "?";
-    const what = partial ? "行" : "块";
     setBusy(true);
     try {
       if (untracked && !partial) {
@@ -423,9 +438,9 @@ function DiffRows({
       }
       if (action === "discard") {
         const ok = await confirmDialog({
-          title: partial ? "丢弃选中的行" : "丢弃块",
-          message: partial ? `丢弃选中的 ${lines!.size} 行改动？此操作无法撤销。` : "丢弃这个块的改动？此操作无法撤销。",
-          okText: "丢弃",
+          title: partial ? t("discardLinesTitle") : t("discardHunkTitle"),
+          message: partial ? t("discardLinesMsg", { n: lines!.size }) : t("discardHunkMsg"),
+          okText: t("discardOk"),
           danger: true,
         });
         if (!ok) return;
@@ -433,10 +448,13 @@ function DiffRows({
       const reverse = action !== "stage";
       const patch = buildPatch(file, [{ hunk: h, lines: partial ? lines : undefined }], reverse);
       if (!patch) {
-        toast.info("没有可应用的改动");
+        toast.info(t("nothingToApply"));
         return;
       }
-      const label = { stage: `暂存${what}`, unstage: `取消暂存${what}`, discard: `丢弃${what}` }[action];
+      const opKey = partial
+        ? ({ stage: "opStageLines", unstage: "opUnstageLines", discard: "opDiscardLines" } as const)
+        : ({ stage: "opStageHunk", unstage: "opUnstageHunk", discard: "opDiscardHunk" } as const);
+      const label = t(opKey[action]);
       const ok = await applyPatch(root, patch, action !== "discard", reverse, label);
       if (ok) {
         setFreshFrom(reload());
@@ -464,26 +482,35 @@ function DiffRows({
           ? `@@ +${hunk.newStart},${hunk.newCount} @@ ${hunk.section}`
           : `@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@ ${hunk.section}`;
     const n = selMap.get(h)?.size ?? 0;
-    const actions = mode === "hunk" && showActions && (staging || stagingDisabledReason);
+    const hunksView = range === "hunks";
+    // split layout: the hunk header is drawn in both panes — expand on the left, actions on the right
+    const actions = hunksView && side !== "old" && showActions && (staging || stagingDisabledReason);
+    const hidden = hunksView && side !== "new" ? hiddenAbove(file.hunks, h) : 0;
     const dis = busy || stale || !staging;
     const tip = stagingDisabledReason ?? undefined;
     return (
-      <div key={key} className={`dv-row dv-hunk-row${mode === "hunk" ? "" : " dv-sep"}`} style={{ height: mode === "hunk" ? HUNK_ROW_H : lineH }}>
+      <div key={key} className={`dv-row dv-hunk-row${hunksView ? "" : " dv-sep"}`} style={{ height: hunksView ? HUNK_ROW_H : lineH }}>
+        {hidden > 0 && (
+          <button className="dv-expand" onClick={onExpand} title={t("expandTip", { n: hidden, step: EXPAND_STEP })} aria-label={t("expandTip", { n: hidden, step: EXPAND_STEP })}>
+            <ChevronsUpDown size={14} />
+            <span>{t("hiddenLines", { n: hidden })}</span>
+          </button>
+        )}
         <div className="dv-hunk-title">{title}</div>
         {actions && (
           <div className="dv-hunk-actions">
             {target.source === "unstaged" ? (
               <>
                 <button className="btn btn-sm btn-danger-soft" disabled={dis} title={tip} onClick={() => hunkAction(h, "discard")}>
-                  {n ? `Discard Lines (${n})` : "Discard Hunk"}
+                  {n ? t("discardLines", { n }) : t("discardHunk")}
                 </button>
                 <button className="btn btn-sm btn-ok" disabled={dis} title={tip} onClick={() => hunkAction(h, "stage")}>
-                  {n ? `Stage Lines (${n})` : "Stage Hunk"}
+                  {n ? t("stageLines", { n }) : t("stageHunk")}
                 </button>
               </>
             ) : (
               <button className="btn btn-sm btn-danger-soft" disabled={dis} title={tip} onClick={() => hunkAction(h, "unstage")}>
-                {n ? `Unstage Lines (${n})` : "Unstage Hunk"}
+                {n ? t("unstageLines", { n }) : t("unstageHunk")}
               </button>
             )}
           </div>
@@ -497,10 +524,15 @@ function DiffRows({
   const newW = dims.lnW + 18 + dims.colsNew * chW + 32;
 
   return (
-    <VirtualScroller offsets={offsets} count={rows.length} handle={handle} className={`dv-body dv-mode-${mode}${showWs ? " dv-showws" : ""}`}>
+    <VirtualScroller
+      offsets={offsets}
+      count={rows.length}
+      handle={handle}
+      className={`dv-body dv-layout-${layout} dv-range-${range}${showWs ? " dv-showws" : ""}`}
+    >
       {({ first, last, offsetY }) => {
         const slice = rows.slice(first, last);
-        if (mode !== "split") {
+        if (layout !== "split") {
           return (
             <div className="dv-pane">
               <div className="dv-pane-inner" style={{ minWidth: unifiedW, marginTop: offsetY }}>
@@ -520,7 +552,7 @@ function DiffRows({
                       <div
                         className={`dv-gutter${selectable ? " dv-selectable" : ""}`}
                         onMouseDown={selectable ? gutterClick(r.h, r.i) : undefined}
-                        title={selectable ? "点击选择这一行（Shift 连选）" : undefined}
+                        title={selectable ? t("selectLineTip") : undefined}
                       >
                         <span className="dv-ln" style={{ width: dims.lnW }}>{l.oldNo ?? ""}</span>
                         <span className="dv-ln" style={{ width: dims.lnW }}>{l.newNo ?? ""}</span>
@@ -554,9 +586,15 @@ function DiffRows({
                 if (idx < 0) return <div key={key} className="dv-row dv-filler" style={{ height: lineH }} />;
                 const l = file.hunks[r.h].lines[idx];
                 const no = which === "old" ? l.oldNo : l.newNo;
+                const selected = !!selMap.get(r.h)?.has(idx);
+                const selectable = staging && l.type !== "ctx";
                 return (
-                  <div key={key} className={`dv-row dv-${l.type}`} style={{ height: lineH }}>
-                    <div className="dv-gutter">
+                  <div key={key} className={`dv-row dv-${l.type}${selected ? " dv-selected" : ""}`} style={{ height: lineH }}>
+                    <div
+                      className={`dv-gutter${selectable ? " dv-selectable" : ""}`}
+                      onMouseDown={selectable ? gutterClick(r.h, idx) : undefined}
+                      title={selectable ? t("selectLineTip") : undefined}
+                    >
                       <span className="dv-ln" style={{ width: dims.lnW }}>{no ?? ""}</span>
                       <span className="dv-mark">{l.type === "add" ? "+" : l.type === "del" ? "-" : ""}</span>
                     </div>
@@ -590,7 +628,7 @@ function DiffRows({
 
 function NoEol() {
   return (
-    <span className="dv-noeol" title="文件末尾没有换行符">
+    <span className="dv-noeol" title={m.t("noEol")}>
       ⏎̸
     </span>
   );

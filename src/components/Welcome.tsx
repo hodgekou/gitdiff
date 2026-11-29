@@ -11,6 +11,8 @@ import { isImeKey } from "../lib/keys";
 import { MIN_GIT } from "../lib/version";
 import { toast, trapTab } from "./ui";
 import { formatKeys, openRepoDialog, pickFolder } from "./shortcuts";
+import { useT } from "../i18n";
+import { m } from "../i18n/locales/chrome";
 import "../styles/toolbar.css";
 
 const CLONE_PARENT_KEY = "gitdiff.cloneParent";
@@ -45,12 +47,13 @@ function saveParent(p: string) {
 function GitBanner() {
   const check = useSystem((s) => s.git);
   const os = useSystem((s) => s.info?.os);
+  const t = useT(m);
   if (!check || check.kind === "ok") return null;
   return (
     <div className={`welcome-banner ${check.kind === "missing" ? "error" : "warn"}`} role="alert">
-      <AlertTriangle size={16} aria-hidden />
+      <AlertTriangle size={18} aria-hidden />
       <div>
-        <div>{check.kind === "missing" ? "找不到 git，GitDiff 无法工作。" : `git ${check.version} 版本过旧（建议 ${MIN_GIT.join(".")} 或更新），部分功能可能失败。`}</div>
+        <div>{check.kind === "missing" ? t("gitMissing") : t("gitTooOldBanner", { version: check.version, min: MIN_GIT.join(".") })}</div>
         <div className="small">{gitInstallHint(os)}</div>
       </div>
     </div>
@@ -60,23 +63,24 @@ function GitBanner() {
 /** Saved tabs that could not be restored at startup (path gone, drive not mounted…). */
 function MissingTabs() {
   const missing = useRepos((s) => s.missing);
+  const t = useT(m);
   if (missing.length === 0) return null;
   return (
     <>
-      <div className="welcome-section">上次未能打开</div>
+      <div className="welcome-section">{t("welcomeMissingSection")}</div>
       <div className="welcome-recent">
         {missing.map((p) => (
           <div key={p} className="welcome-recent-item unavailable" title={p}>
-            <AlertTriangle size={16} aria-hidden />
+            <AlertTriangle size={18} aria-hidden />
             <div className="welcome-recent-text">
               <div className="ellipsis">{basename(p)}</div>
               <div className="faint small ellipsis">{p}</div>
             </div>
-            <button className="icon-btn" title="重试打开" aria-label="重试打开" onClick={() => void useRepos.getState().openRepo(p)}>
-              <RotateCw size={14} />
+            <button className="icon-btn" title={t("welcomeRetryOpen")} aria-label={t("welcomeRetryOpen")} onClick={() => void useRepos.getState().openRepo(p)}>
+              <RotateCw size={16} />
             </button>
-            <button className="icon-btn" title="不再尝试打开" aria-label="不再尝试打开" onClick={() => useRepos.getState().forgetMissing(p)}>
-              <X size={14} />
+            <button className="icon-btn" title={t("welcomeForgetMissing")} aria-label={t("welcomeForgetMissing")} onClick={() => useRepos.getState().forgetMissing(p)}>
+              <X size={16} />
             </button>
           </div>
         ))}
@@ -89,16 +93,17 @@ export default function Welcome() {
   const recent = useSettings((s) => s.recent);
   const setSettings = useSettings((s) => s.set);
   const [cloning, setCloning] = useState(false);
+  const t = useT(m);
 
   const initRepo = async () => {
-    const dir = await pickFolder("选择要初始化为 Git 仓库的文件夹");
+    const dir = await pickFolder(m.t("initPickFolder"));
     if (!dir) return;
     try {
       await git.initRepo(dir);
-      toast.ok(`已初始化仓库：${dir}`);
+      toast.ok(m.t("initDone", { dir }));
       await useRepos.getState().openRepo(dir);
     } catch (e) {
-      toast.error(`初始化失败\n${errMsg(e)}`);
+      toast.error(m.t("initFailed", { error: errMsg(e) }));
     }
   };
 
@@ -109,59 +114,60 @@ export default function Welcome() {
           <GitBranch size={34} />
           <div>
             <div className="welcome-title">GitDiff</div>
-            <div className="muted">轻量的 Git 图形客户端</div>
+            <div className="muted">{t("welcomeTagline")}</div>
           </div>
         </div>
         <GitBanner />
         <div className="welcome-actions">
           <button className="welcome-action" onClick={() => void openRepoDialog()}>
             <FolderOpen size={22} />
-            <span>打开仓库</span>
+            <span>{t("welcomeOpenRepo")}</span>
             <span className="faint small">{formatKeys(["mod", "O"])}</span>
           </button>
           <button className="welcome-action" onClick={() => setCloning(true)}>
             <Download size={22} />
-            <span>克隆仓库</span>
-            <span className="faint small">从 URL</span>
+            <span>{t("welcomeCloneRepo")}</span>
+            <span className="faint small">{t("welcomeFromUrl")}</span>
           </button>
           <button className="welcome-action" onClick={() => void initRepo()}>
             <FolderPlus size={22} />
-            <span>初始化仓库</span>
+            <span>{t("welcomeInitRepo")}</span>
             <span className="faint small">git init</span>
           </button>
         </div>
         <MissingTabs />
-        <div className="welcome-section">最近打开</div>
+        <div className="welcome-section">{t("welcomeRecentSection")}</div>
         {recent.length === 0 ? (
-          <div className="welcome-empty faint">还没有打开过仓库</div>
+          <div className="welcome-empty faint">{t("welcomeNoRecent")}</div>
         ) : (
           <div className="welcome-recent">
             {recent.map((r) => (
               <div key={r} className="welcome-recent-item" title={r} onClick={() => void useRepos.getState().openRepo(r)}>
-                <FolderGit2 size={16} />
+                <FolderGit2 size={18} />
                 <div className="welcome-recent-text">
                   <div className="ellipsis">{basename(r)}</div>
                   <div className="faint small ellipsis">{r}</div>
                 </div>
                 <button
                   className="icon-btn"
-                  title="从最近列表移除"
+                  title={t("welcomeRemoveRecent")}
+                  aria-label={t("welcomeRemoveRecent")}
                   onClick={(e) => {
                     e.stopPropagation();
                     setSettings({ recent: recent.filter((x) => x !== r) });
                   }}
                 >
-                  <X size={14} />
+                  <X size={16} />
                 </button>
               </div>
             ))}
           </div>
         )}
         <div className="welcome-hint faint small">
-          命令行：在任意仓库目录运行 <code>gd .</code> 打开
-          <button className="btn btn-sm welcome-cli" onClick={() => void installCli()} title="安装 gd 命令行启动器">
-            <Terminal size={13} />
-            安装 gd 命令行
+          {t("welcomeCliHintBefore")} <code>gd .</code> {t("welcomeCliHintAfter")}
+          <button className="btn btn-sm welcome-cli" onClick={() => void installCli()} title={t("welcomeInstallCliTitle")}>
+            <Terminal size={15} />
+            {t("welcomeInstallCli")}
           </button>
         </div>
       </div>
@@ -179,6 +185,7 @@ function CloneDialog({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const urlRef = useRef<HTMLInputElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
+  const t = useT(m);
 
   useEffect(() => {
     const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -198,22 +205,22 @@ function CloneDialog({ onClose }: { onClose: () => void }) {
     if (!busy) onClose();
   };
   const browse = async () => {
-    const p = await pickFolder("选择克隆到的父文件夹");
+    const p = await pickFolder(m.t("clonePickParent"));
     if (p) setParent(p);
   };
   const submit = async () => {
     const u = url.trim();
     const n = name.trim();
-    if (!u) return setError("请输入仓库 URL");
-    if (u.length > 2048 || /\s/.test(u)) return setError("URL 格式不正确");
-    if (!parent) return setError("请选择父文件夹");
-    if (!validFolderName(n)) return setError("文件夹名不合法（不能包含 / \\ : * ? \" < > | 或为 . / ..）");
+    if (!u) return setError(m.t("cloneErrNoUrl"));
+    if (u.length > 2048 || /\s/.test(u)) return setError(m.t("cloneErrBadUrl"));
+    if (!parent) return setError(m.t("cloneErrNoParent"));
+    if (!validFolderName(n)) return setError(m.t("cloneErrBadName"));
     setError(null);
     setBusy(true);
     try {
       const path = await git.cloneRepo(u, parent, n);
       saveParent(parent);
-      toast.ok(`克隆完成：${n}`);
+      toast.ok(m.t("cloneDone", { name: n }));
       onClose();
       await useRepos.getState().openRepo(path);
     } catch (e) {
@@ -231,7 +238,7 @@ function CloneDialog({ onClose }: { onClose: () => void }) {
         style={{ width: 540 }}
         role="dialog"
         aria-modal="true"
-        aria-label="克隆仓库"
+        aria-label={t("cloneTitle")}
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           if (isImeKey(e)) return; // Enter / Esc belong to the IME composition
@@ -247,30 +254,30 @@ function CloneDialog({ onClose }: { onClose: () => void }) {
           }
         }}
       >
-        <div className="dialog-title">克隆仓库</div>
+        <div className="dialog-title">{t("cloneTitle")}</div>
         <label className="dialog-field">
-          <span>仓库 URL</span>
+          <span>{t("cloneUrlLabel")}</span>
           <input
             ref={urlRef}
             value={url}
             disabled={busy}
             spellCheck={false}
-            placeholder="https://github.com/user/repo.git 或 git@github.com:user/repo.git"
+            placeholder={t("cloneUrlPlaceholder")}
             onChange={(e) => setUrl(e.target.value)}
           />
         </label>
         <div className="dialog-field">
-          <span>克隆到</span>
+          <span>{t("cloneParentLabel")}</span>
           <div className="gd-path-row">
-            <input value={parent} readOnly placeholder="选择父文件夹…" onClick={() => !busy && void browse()} />
+            <input value={parent} readOnly placeholder={t("cloneParentPlaceholder")} onClick={() => !busy && void browse()} />
             <button className="btn" disabled={busy} onClick={() => void browse()}>
-              <FolderOpen size={14} />
-              选择…
+              <FolderOpen size={16} />
+              {t("cloneBrowse")}
             </button>
           </div>
         </div>
         <label className="dialog-field">
-          <span>文件夹名</span>
+          <span>{t("cloneNameLabel")}</span>
           <input
             value={name}
             disabled={busy}
@@ -281,13 +288,13 @@ function CloneDialog({ onClose }: { onClose: () => void }) {
             }}
           />
         </label>
-        {target && <div className="faint small ellipsis" title={target}>将克隆到：{target}</div>}
+        {target && <div className="faint small ellipsis" title={target}>{t("cloneTarget", { path: target })}</div>}
         {error && <div className="dialog-error gd-pre">{error}</div>}
         <div className="dialog-buttons">
-          <button className="btn" disabled={busy} onClick={close}>取消</button>
+          <button className="btn" disabled={busy} onClick={close}>{t("cloneCancel")}</button>
           <button className="btn btn-primary" disabled={busy} onClick={() => void submit()}>
-            {busy && <LoaderCircle size={14} className="spin" />}
-            {busy ? "正在克隆…" : "克隆"}
+            {busy && <LoaderCircle size={16} className="spin" />}
+            {busy ? t("cloneCloning") : t("cloneSubmit")}
           </button>
         </div>
       </div>

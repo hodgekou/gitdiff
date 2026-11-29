@@ -10,6 +10,8 @@ import { showMenu, type MenuItem } from "../ui";
 import FileList, { PathTreeToggle } from "./FileList";
 import { fileItems } from "./fileMenu";
 import { changeCount } from "../graph/model";
+import { useT } from "../../i18n";
+import { m } from "../../i18n/locales/panel";
 
 // ---------------------------------------------------------------- cache
 const cache = new Map<string, Detail>();
@@ -77,6 +79,8 @@ function splitMessage(msg: string): [string, string] {
   return [m.slice(0, i), m.slice(i + 1).replace(/^\n+/, "")];
 }
 
+type CountKey = "countModified" | "countAdded" | "countDeleted" | "countRenamed" | "countCopied" | "countChanged";
+
 function summarize(files: FileChange[]) {
   const c = { modified: 0, added: 0, deleted: 0, renamed: 0, copied: 0, other: 0 };
   for (const f of files) {
@@ -102,18 +106,19 @@ function summarize(files: FileChange[]) {
         c.other++;
     }
   }
-  const parts: [number, string][] = [
-    [c.modified, "modified"],
-    [c.added, "added"],
-    [c.deleted, "deleted"],
-    [c.renamed, "renamed"],
-    [c.copied, "copied"],
-    [c.other, "changed"],
+  const parts: [number, CountKey][] = [
+    [c.modified, "countModified"],
+    [c.added, "countAdded"],
+    [c.deleted, "countDeleted"],
+    [c.renamed, "countRenamed"],
+    [c.copied, "countCopied"],
+    [c.other, "countChanged"],
   ];
   return parts.filter(([n]) => n > 0);
 }
 
-function Person({ name, email, verb, time }: { name: string; email: string; verb: string; time: number }) {
+function Person({ name, email, verb, time }: { name: string; email: string; verb: "authoredAt" | "committedAt"; time: number }) {
+  const t = useT(m);
   return (
     <div className="cd-person">
       <img className="cd-avatar" src={avatarUrl(email || name)} alt="" draggable={false} />
@@ -122,7 +127,7 @@ function Person({ name, email, verb, time }: { name: string; email: string; verb
           {name}
         </div>
         <div className="cd-person-meta">
-          {verb} {formatDate(time)}
+          {t(verb, { time: formatDate(time) })}
         </div>
       </div>
     </div>
@@ -131,6 +136,7 @@ function Person({ name, email, verb, time }: { name: string; email: string; verb
 
 // ---------------------------------------------------------------- component
 export default function CommitDetail({ root, sha, isStash }: { root: string; sha: string; isStash: boolean }) {
+  const t = useT(m);
   const { detail, error } = useCommitDetail(root, sha);
   const center = useRepos((s) => s.repos[root]?.center);
   const wipCount = useRepos((s) => changeCount(s.repos[root]?.status ?? null));
@@ -160,13 +166,13 @@ export default function CommitDetail({ root, sha, isStash }: { root: string; sha
     <div className="rp-header">
       <div className="rp-header-title">
         {!isStash ? (
-          <span className="muted">commit: </span>
+          <span className="muted">{t("commitPrefix")}</span>
         ) : stashIndex !== null && stashIndex >= 0 ? (
           <span className="muted">stash@{"{" + stashIndex + "}"}: </span>
         ) : (
           <span className="muted">stash: </span>
         )}
-        <span className="rp-sha" title="点击复制完整 SHA" onClick={() => ops.copy(sha, "SHA")}>
+        <span className="rp-sha" title={t("clickToCopySha")} onClick={() => ops.copy(sha, "SHA")}>
           {shortSha(sha)}
         </span>
       </div>
@@ -176,18 +182,18 @@ export default function CommitDetail({ root, sha, isStash }: { root: string; sha
   const banner =
     wipCount > 0 ? (
       <div className="rp-banner">
-        <span className="spacer ellipsis">工作区有 {wipCount} 个文件改动</span>
+        <span className="spacer ellipsis">{t(wipCount === 1 ? "wipBannerOne" : "wipBannerMany", { n: wipCount })}</span>
         <button className="btn btn-sm" onClick={() => select(root, { kind: "wip" }, true)}>
-          查看改动
+          {t("viewChanges")}
         </button>
       </div>
     ) : null;
 
   const goneNotice = stashGone ? (
     <div className="rp-notice">
-      <span className="rp-notice-text">这个 stash 已不存在（可能已被 pop / drop，或在别处修改了 stash 列表）</span>
+      <span className="rp-notice-text">{t("stashGone")}</span>
       <button className="btn btn-sm" onClick={() => select(root, { kind: "wip" }, true)}>
-        返回工作区
+        {t("backToWip")}
       </button>
     </div>
   ) : null;
@@ -208,7 +214,7 @@ export default function CommitDetail({ root, sha, isStash }: { root: string; sha
         {banner}
         {header}
         {goneNotice}
-        <div className="rp-loading">加载中…</div>
+        <div className="rp-loading">{t("loading")}</div>
       </div>
     );
   }
@@ -234,7 +240,7 @@ export default function CommitDetail({ root, sha, isStash }: { root: string; sha
 
   const menu = (open: (f: FileChange) => void) => (e: MouseEvent, f: FileChange) => {
     const items: MenuItem[] = [
-      { label: "查看差异", onClick: () => open(f) },
+      { label: t("viewDiff"), onClick: () => open(f) },
       "sep",
       ...fileItems(root, f.path, { existsOnDisk: f.status !== "D" }),
     ];
@@ -248,24 +254,24 @@ export default function CommitDetail({ root, sha, isStash }: { root: string; sha
       {goneNotice}
       <div className="rp-scroll" style={{ display: "flex", flexDirection: "column" }}>
         <div className="cd-message selectable">
-          <div className="cd-subject">{subject || <span className="faint">（无提交信息）</span>}</div>
+          <div className="cd-subject">{subject || <span className="faint">{t("noMessage")}</span>}</div>
           {body && <pre className="cd-body">{body}</pre>}
         </div>
 
         {isStash && (
           <div className="cd-stash-actions" style={{ paddingTop: 0, paddingBottom: 10 }}>
-            <button className="btn btn-sm" disabled={stashActionsDisabled} onClick={() => ops.stashApply(root, sha)} title="应用 stash，保留 stash 记录">
-              <Play size={13} /> Apply
+            <button className="btn btn-sm" disabled={stashActionsDisabled} onClick={() => ops.stashApply(root, sha)} title={t("stashApplyTitle")}>
+              <Play size={15} /> {t("stashApply")}
             </button>
             <button
               className="btn btn-sm"
               disabled={stashActionsDisabled}
-              title="应用 stash 并删除"
+              title={t("stashPopTitle")}
               onClick={async () => {
                 if (await ops.stashPop(root, sha)) select(root, { kind: "wip" });
               }}
             >
-              <Download size={13} /> Pop
+              <Download size={15} /> {t("stashPop")}
             </button>
             <button
               className="btn btn-sm btn-danger-soft"
@@ -274,25 +280,25 @@ export default function CommitDetail({ root, sha, isStash }: { root: string; sha
                 if (await ops.stashDrop(root, sha)) select(root, { kind: "wip" });
               }}
             >
-              <Trash2 size={13} /> 删除
+              <Trash2 size={15} /> {t("stashDrop")}
             </button>
             <span className="spacer" />
-            <button className="btn btn-sm" title="以 stash 的基准提交为起点新建分支" onClick={() => parent && ops.createBranch(root, parent)} disabled={!parent}>
-              <GitBranch size={13} /> 新建分支
+            <button className="btn btn-sm" title={t("newBranchFromStashTitle")} onClick={() => parent && ops.createBranch(root, parent)} disabled={!parent}>
+              <GitBranch size={15} /> {t("newBranch")}
             </button>
           </div>
         )}
 
         <div className="cd-people">
           <div className="cd-people-list">
-            <Person name={detail.author} email={detail.email} verb="authored" time={detail.time} />
-            {committerDiffers && <Person name={detail.committer} email={detail.committerEmail} verb="committed" time={detail.commitTime} />}
+            <Person name={detail.author} email={detail.email} verb="authoredAt" time={detail.time} />
+            {committerDiffers && <Person name={detail.committer} email={detail.committerEmail} verb="committedAt" time={detail.commitTime} />}
           </div>
           <div className="cd-parents">
             {isStash ? (
               parent && (
                 <div>
-                  基于:{" "}
+                  {t("basedOn")}{" "}
                   <span className="cd-parent" onClick={() => select(root, { kind: "commit", sha: parent }, true)} title={parent}>
                     {shortSha(parent)}
                   </span>
@@ -300,7 +306,7 @@ export default function CommitDetail({ root, sha, isStash }: { root: string; sha
               )
             ) : detail.parents.length > 0 ? (
               <div>
-                {detail.parents.length > 1 ? "parents:" : "parent:"}{" "}
+                {t(detail.parents.length > 1 ? "parentMany" : "parentOne")}{" "}
                 {detail.parents.map((p, i) => (
                   <span key={p}>
                     {i > 0 && ", "}
@@ -311,30 +317,30 @@ export default function CommitDetail({ root, sha, isStash }: { root: string; sha
                 ))}
               </div>
             ) : (
-              <div className="faint">根提交</div>
+              <div className="faint">{t("rootCommit")}</div>
             )}
             {!isStash && !commitInGraph && (
-              <div className="faint" title="该提交不在当前图中（可能被隐藏或超出加载范围）">
-                不在图中
+              <div className="faint" title={t("notInGraphTitle")}>
+                {t("notInGraph")}
               </div>
             )}
             <div>
-              <span className="cd-parent" title="复制提交信息" onClick={() => ops.copy(detail.message, "提交信息")}>
-                <Copy size={11} /> 复制信息
+              <span className="cd-parent" title={t("copyMessageTitle")} onClick={() => ops.copy(detail.message, t("copiedMessage"))}>
+                <Copy size={12} /> {t("copyMessage")}
               </span>
             </div>
           </div>
         </div>
 
         <div className="cd-summary">
-          <Pencil size={13} />
+          <Pencil size={15} />
           {counts.length === 0 ? (
-            <span>没有文件改动</span>
+            <span>{t("noFileChanges")}</span>
           ) : (
             counts.map(([n, label], i) => (
               <span key={label}>
                 {i > 0 && <span className="faint"> · </span>}
-                <b>{n}</b> {label}
+                <b>{n}</b> {t(label)}
               </span>
             ))
           )}
@@ -343,10 +349,10 @@ export default function CommitDetail({ root, sha, isStash }: { root: string; sha
         </div>
 
         <div className="cd-files">
-          <FileList files={detail.files} isActive={isActive("main")} onOpen={openFile} onContextMenu={menu(openFile)} empty="没有文件改动" />
+          <FileList files={detail.files} isActive={isActive("main")} onOpen={openFile} onContextMenu={menu(openFile)} empty={t("noFileChanges")} />
           {isStash && detail.untracked.length > 0 && (
             <>
-              <div className="cd-section-title">未跟踪文件 ({detail.untracked.length})</div>
+              <div className="cd-section-title">{t("untrackedFiles", { n: detail.untracked.length })}</div>
               <FileList files={detail.untracked} isActive={isActive("untracked")} onOpen={openUntracked} onContextMenu={menu(openUntracked)} />
             </>
           )}

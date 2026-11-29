@@ -1,4 +1,5 @@
 import { Component, type ReactNode } from "react";
+import { m } from "../i18n/locales/chrome";
 
 /** Last-resort boundary: show the error instead of a blank window. */
 export default class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
@@ -17,10 +18,10 @@ export default class ErrorBoundary extends Component<{ children: ReactNode }, { 
     if (!error) return this.props.children;
     return (
       <div className="crash">
-        <h2>界面出错了</h2>
+        <h2>{m.t("crashTitle")}</h2>
         <pre className="selectable">{String(error.stack || error.message || error)}</pre>
-        <button className="btn btn-primary" onClick={() => this.setState({ error: null })}>重试</button>{" "}
-        <button className="btn" onClick={() => window.location.reload()}>重新加载</button>
+        <button className="btn btn-primary" onClick={() => this.setState({ error: null })}>{m.t("crashRetry")}</button>{" "}
+        <button className="btn" onClick={() => window.location.reload()}>{m.t("crashReload")}</button>
       </div>
     );
   }

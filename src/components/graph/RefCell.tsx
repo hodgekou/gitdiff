@@ -8,16 +8,19 @@ import { repos } from "../../store/repo";
 import { showMenu } from "../ui";
 import { branchRef, groupRefsList, primaryRef, type RefGroup } from "./model";
 import { dropMenu } from "./menus";
+import { useT } from "../../i18n";
+import { m } from "../../i18n/locales/graph";
 
 export const REF_MIME = "application/x-gitdiff-ref";
 
 function RefCellImpl({ root, groups, color }: { root: string; groups: RefGroup[]; color: string }) {
+  const t = useT(m);
   const [over, setOver] = useState(false);
   const g = groups[0];
   const target = branchRef(g);
   const title = groups
     .flatMap(groupRefsList)
-    .map((r) => `${r.kind === "local" ? "本地" : r.kind === "remote" ? "远程" : "标签"}  ${r.name}${r.isHead ? "（当前）" : ""}`)
+    .map((r) => `${t(r.kind === "local" ? "refLocal" : r.kind === "remote" ? "refRemote" : "refTag")}  ${r.name}${r.isHead ? t("refCurrent") : ""}`)
     .join("\n");
 
   return (
@@ -52,11 +55,11 @@ function RefCellImpl({ root, groups, color }: { root: string; groups: RefGroup[]
           showMenu({ clientX: e.clientX, clientY: e.clientY }, dropMenu(root, source, g));
         }}
       >
-        {g.isHead && <Check size={12} className="cg-pill-head" />}
+        {g.isHead && <Check size={14} className="cg-pill-head" />}
         <span className="cg-pill-name">{g.label}</span>
-        {g.local && <Laptop size={12} className="cg-pill-icon" />}
-        {g.remotes.length > 0 && <Cloud size={12} className="cg-pill-icon" />}
-        {g.tag && <Tag size={12} className="cg-pill-icon" />}
+        {g.local && <Laptop size={14} className="cg-pill-icon" />}
+        {g.remotes.length > 0 && <Cloud size={14} className="cg-pill-icon" />}
+        {g.tag && <Tag size={14} className="cg-pill-icon" />}
       </div>
       {groups.length > 1 && (
         <span className="cg-pill-more" title={title} style={{ background: alpha(color, 0.18) }}>

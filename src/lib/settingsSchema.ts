@@ -3,16 +3,33 @@
 // every field is type- and range-checked and falls back to its default, so a bad value can never
 // crash a consumer (e.g. `hiddenRefs: null` used to break every log refresh).
 import type { CustomEditor } from "../api/editors";
+import { m } from "../i18n/locales/lib.ts";
 
 export type Theme = "system" | "light" | "dark";
-export type DiffMode = "hunk" | "inline" | "split";
+/** UI language: follow the OS, or a fixed locale. */
+export type Language = "system" | "zh-CN" | "en";
+/** Diff layout: one column (unified) or old / new side by side. */
+export type DiffLayout = "unified" | "split";
+/** What a diff shows: only the changed hunks (with context lines), or the whole file. */
+export type DiffRange = "hunks" | "full";
+/** Everything that decides how a diff is rendered (layout and range are independent). */
+export interface DiffMode {
+  layout: DiffLayout;
+  range: DiffRange;
+  /** context lines around each hunk when range = "hunks" */
+  context: number;
+}
+export const DIFF_CONTEXT_CHOICES = [3, 5, 10, 25] as const;
 export type PullMode = "ff-only" | "merge" | "rebase";
 
 export interface Columns { ref: number; graph: number; author: number; date: number; sha: number }
 
 export interface Settings {
   theme: Theme;
-  diffMode: DiffMode;
+  language: Language;
+  diffLayout: DiffLayout;
+  diffRange: DiffRange;
+  diffContext: number;
   showWhitespace: boolean;
   ignoreWhitespace: boolean;
   zoom: number; // 0.7 - 1.6
@@ -44,7 +61,10 @@ export interface Settings {
 
 export const DEFAULTS: Settings = {
   theme: "system",
-  diffMode: "hunk",
+  language: "system",
+  diffLayout: "unified",
+  diffRange: "hunks",
+  diffContext: 3,
   showWhitespace: false,
   ignoreWhitespace: false,
   zoom: 1,
@@ -89,16 +109,16 @@ export function isAbsolutePath(p: string): boolean {
   return p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p) || /^\\\\[^\\]/.test(p);
 }
 
-/** Why a custom editor can't be saved / used (Chinese, shown in Settings), or null when it is fine. */
+/** Why a custom editor can't be saved / used (current locale, shown in Settings), or null when it is fine. */
 export function customEditorProblem(e: { name: string; command: string; args: string[] }): string | null {
-  if (!e.name.trim()) return "请填写名称";
-  if (e.name.trim().length > MAX_NAME) return `名称不能超过 ${MAX_NAME} 个字符`;
+  if (!e.name.trim()) return m.t("editorNoName");
+  if (e.name.trim().length > MAX_NAME) return m.t("editorNameTooLong", { max: MAX_NAME });
   const cmd = e.command.trim();
-  if (!cmd) return "请填写命令路径";
-  if (cmd.length > MAX_COMMAND || cmd.includes("\u0000")) return "命令路径无效";
-  if (!isAbsolutePath(cmd)) return "命令必须是绝对路径";
-  if (e.args.length > MAX_ARGS) return `参数不能超过 ${MAX_ARGS} 个`;
-  if (e.args.some((a) => a.length > MAX_ARG_LEN || a.includes("\u0000"))) return "参数无效";
+  if (!cmd) return m.t("editorNoCommand");
+  if (cmd.length > MAX_COMMAND || cmd.includes("\u0000")) return m.t("editorBadCommand");
+  if (!isAbsolutePath(cmd)) return m.t("editorNotAbsolute");
+  if (e.args.length > MAX_ARGS) return m.t("editorTooManyArgs", { max: MAX_ARGS });
+  if (e.args.some((a) => a.length > MAX_ARG_LEN || a.includes("\u0000"))) return m.t("editorBadArgs");
   return null;
 }
 
@@ -161,7 +181,13 @@ export function migrateSettings(raw: unknown): Settings {
   }
   return {
     theme: oneOf(p.theme, ["system", "light", "dark"], d.theme),
-    diffMode: oneOf(p.diffMode, ["hunk", "inline", "split"], d.diffMode),
+    language: oneOf(p.language, ["system", "zh-CN", "en"], d.language),
+    // Older versions had one `diffMode` (hunk = unified hunks, inline = unified full file,
+    // split = side by side full file); side by side now maps to side by side + hunks.
+    diffLayout: oneOf(p.diffLayout, ["unified", "split"], p.diffMode === "split" ? "split" : d.diffLayout),
+    diffRange: oneOf(p.diffRange, ["hunks", "full"], p.diffMode === "inline" ? "full" : d.diffRange),
+    // at least 1: `git apply` refuses zero-context patches without --unidiff-zero (hunk / line staging)
+    diffContext: num(p.diffContext, d.diffContext, 1, 100, true),
     showWhitespace: bool(p.showWhitespace, d.showWhitespace),
     ignoreWhitespace: bool(p.ignoreWhitespace, d.ignoreWhitespace),
     zoom: Math.round(num(p.zoom, d.zoom, 0.7, 1.6) * 10) / 10,

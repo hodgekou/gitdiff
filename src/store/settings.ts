@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { parseSettings, type Settings } from "../lib/settingsSchema";
 import type { CustomEditor } from "../api/editors";
 
-export type { Theme, DiffMode, PullMode, Columns, Settings } from "../lib/settingsSchema";
+export type { Theme, DiffMode, DiffLayout, DiffRange, PullMode, Columns, Settings } from "../lib/settingsSchema";
 
 const KEY = "gitdiff.settings.v1";
 

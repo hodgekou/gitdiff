@@ -12,6 +12,8 @@ import { isMac, openSettings, formatKeys } from "./shortcuts";
 import { Overlays } from "./SettingsDialog";
 import { openInEditorItems } from "./editorMenu";
 import { loadRecommendations } from "../store/editors";
+import { useT } from "../i18n";
+import { m } from "../i18n/locales/chrome";
 import "../styles/toolbar.css";
 
 const TAB_MIME = "application/x-gitdiff-tab";
@@ -25,24 +27,25 @@ export default function TabBar() {
   const zoom = useSettings((s) => s.zoom);
   const [drag, setDrag] = useState<number | null>(null);
   const [over, setOver] = useState<number | null>(null);
+  const t = useT(m);
 
   const reveal = (root: string) => git.revealFile(root, "").catch((e) => toast.error(errMsg(e)));
   const tabMenu = (e: React.MouseEvent, root: string) =>
     showMenu(e, [
-      { label: "关闭", hint: formatKeys(["mod", "W"]), icon: <X size={14} />, onClick: () => void closeTab(root) },
+      { label: m.t("tabClose"), hint: formatKeys(["mod", "W"]), icon: <X size={16} />, onClick: () => void closeTab(root) },
       {
-        label: "关闭其他标签页",
+        label: m.t("tabCloseOthers"),
         disabled: tabs.length < 2,
         onClick: () => {
           void (async () => {
-            for (const t of tabs) if (t !== root) await closeTab(t);
+            for (const tab of tabs) if (tab !== root) await closeTab(tab);
           })();
         },
       },
       "sep",
       ...openInEditorItems(root, {}, { generic: true }),
-      { label: isMac ? "在 Finder 中显示" : "在资源管理器中显示", icon: <FolderOpen size={14} />, onClick: () => reveal(root) },
-      { label: "复制路径", icon: <Copy size={14} />, onClick: () => copy(root, "路径") },
+      { label: m.t(isMac ? "tabRevealFinder" : "tabRevealExplorer"), icon: <FolderOpen size={16} />, onClick: () => reveal(root) },
+      { label: m.t("tabCopyPath"), icon: <Copy size={16} />, onClick: () => copy(root, m.t("tabPathWhat")) },
     ]);
 
   // The webview is natively zoomed (1 CSS px = `zoom` window points) but the macOS traffic lights are not:
@@ -99,30 +102,30 @@ export default function TabBar() {
               <TabLabel root={root} />
               <button
                 className="repo-tab-close"
-                title="关闭"
-                aria-label="关闭标签页"
+                title={t("tabClose")}
+                aria-label={t("tabCloseAria")}
                 onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
                   void closeTab(root);
                 }}
               >
-                <X size={12} />
+                <X size={14} />
               </button>
             </div>
           );
         })}
         <button
           className={`tabbar-btn${active === null ? " active" : ""}`}
-          title={`新标签页 (${formatKeys(["mod", "T"])})`}
+          title={t("tabNew", { keys: formatKeys(["mod", "T"]) })}
           onClick={() => setActive(null)}
         >
-          <Plus size={15} />
+          <Plus size={17} />
         </button>
         <div className="tabbar-fill" data-tauri-drag-region />
       </div>
-      <button className="tabbar-btn" title={`设置 (${formatKeys(["mod", ","])})`} onClick={() => openSettings()}>
-        <Settings size={15} />
+      <button className="tabbar-btn" title={t("tabSettings", { keys: formatKeys(["mod", ","]) })} onClick={() => openSettings()}>
+        <Settings size={17} />
       </button>
     </div>
     <Overlays />
@@ -144,7 +147,7 @@ const TabLabel = memo(function TabLabel({ root }: { root: string }) {
   }, [root]);
   return (
     <>
-      {busy ? <LoaderCircle size={13} className="spin repo-tab-icon" /> : <GitBranch size={13} className="repo-tab-icon" />}
+      {busy ? <LoaderCircle size={15} className="spin repo-tab-icon" /> : <GitBranch size={15} className="repo-tab-icon" />}
       <span className="repo-tab-name ellipsis">{name || basename(root)}</span>
     </>
   );

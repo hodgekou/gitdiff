@@ -17,7 +17,7 @@ use tauri::{Emitter, Manager};
 /// Window background before the frontend paints (matches `--bg` in src/styles/app.css),
 /// so a dark-mode launch doesn't flash white.
 const BG_LIGHT: tauri::window::Color = tauri::window::Color(0xff, 0xff, 0xff, 0xff);
-const BG_DARK: tauri::window::Color = tauri::window::Color(0x1d, 0x20, 0x29, 0xff);
+const BG_DARK: tauri::window::Color = tauri::window::Color(0x0e, 0x10, 0x14, 0xff);
 
 pub fn run() {
     let builder = tauri::Builder::default()

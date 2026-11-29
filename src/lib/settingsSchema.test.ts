@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULTS, customEditorProblem, migrateSettings, parseSettings } from "./settingsSchema.ts";
+import { setLocale } from "../i18n/index.ts";
 
 test("missing / garbage storage yields defaults", () => {
   assert.deepEqual(parseSettings(null), DEFAULTS);
@@ -110,4 +111,42 @@ test("accountSuggestDismissed: string list, sanitised", () => {
   assert.deepEqual(migrateSettings({}).accountSuggestDismissed, []);
   assert.deepEqual(migrateSettings({ accountSuggestDismissed: "x" }).accountSuggestDismissed, []);
   assert.deepEqual(migrateSettings({ accountSuggestDismissed: ["/a", 1, "", "/a", "/b"] }).accountSuggestDismissed, ["/a", "/b"]);
+});
+
+test("customEditorProblem in English", () => {
+  const base = { name: "Vim", command: "/usr/bin/vim", args: ["{path}"] };
+  setLocale("en");
+  try {
+    assert.equal(customEditorProblem({ ...base, name: " " }), "Enter a name");
+    assert.equal(customEditorProblem({ ...base, name: "x".repeat(101) }), "The name can't be longer than 100 characters");
+    assert.equal(customEditorProblem({ ...base, command: "bin/vim" }), "The command must be an absolute path");
+    assert.equal(customEditorProblem({ ...base, args: Array(65).fill("x") }), "No more than 64 arguments");
+    // validation itself does not depend on the language
+    assert.equal(migrateSettings({ customEditors: [{ id: "custom:v", ...base }] }).customEditors.length, 1);
+  } finally {
+    setLocale("zh-CN");
+  }
+});
+
+test("diff layout / range / context: defaults and migration from the old single diffMode", () => {
+  const d = migrateSettings({});
+  assert.equal(d.diffLayout, "unified");
+  assert.equal(d.diffRange, "hunks");
+  assert.equal(d.diffContext, 3);
+  assert.deepEqual(
+    [migrateSettings({ diffMode: "hunk" }), migrateSettings({ diffMode: "inline" }), migrateSettings({ diffMode: "split" })].map((s) => [
+      s.diffLayout,
+      s.diffRange,
+    ]),
+    [
+      ["unified", "hunks"],
+      ["unified", "full"],
+      ["split", "hunks"],
+    ],
+  );
+  // new fields win over the legacy one
+  const s = migrateSettings({ diffMode: "inline", diffLayout: "split", diffRange: "hunks", diffContext: 10 });
+  assert.deepEqual([s.diffLayout, s.diffRange, s.diffContext], ["split", "hunks", 10]);
+  assert.equal(migrateSettings({ diffContext: -4 }).diffContext, 1, "clamped: staging needs context");
+  assert.equal(migrateSettings({ diffContext: "x" }).diffContext, 3);
 });

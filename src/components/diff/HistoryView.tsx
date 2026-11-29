@@ -8,6 +8,8 @@ import { avatarUrl } from "../../lib/avatar";
 import { formatDate, relativeTime, shortSha } from "../../lib/format";
 import { Splitter } from "../ui";
 import DiffBody, { type DiffNav } from "./DiffBody";
+import { useT } from "../../i18n";
+import { m } from "../../i18n/locales/diff";
 
 export default function HistoryView({
   root,
@@ -24,6 +26,7 @@ export default function HistoryView({
   ignoreWs: boolean;
   navRef: RefObject<DiffNav | null>;
 }) {
+  const t = useT(m);
   const path = target.status === "D" && target.oldPath ? target.oldPath : target.path;
   const [state, setState] = useState<{ path: string; list: HistoryEntry[] | null; error: string | null } | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -50,13 +53,13 @@ export default function HistoryView({
   if (!cur) {
     return (
       <div className="empty">
-        <LoaderCircle size={16} className="spin" />
-        &nbsp;加载中…
+        <LoaderCircle size={18} className="spin" />
+        &nbsp;{t("loading")}
       </div>
     );
   }
-  if (cur.error || !cur.list) return <div className="dv-message dv-error">读取历史失败：{cur.error}</div>;
-  if (cur.list.length === 0) return <div className="dv-message">这个文件还没有提交历史</div>;
+  if (cur.error || !cur.list) return <div className="dv-message dv-error">{t("historyFailed", { error: cur.error ?? "" })}</div>;
+  if (cur.list.length === 0) return <div className="dv-message">{t("noHistory")}</div>;
 
   const list = cur.list;
   const idx = Math.max(0, list.findIndex((e) => e.sha === selected));
@@ -64,6 +67,7 @@ export default function HistoryView({
 
   const onKey = (e: KeyboardEvent) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return; // ⌥/Alt+↑↓ = previous / next change
     e.preventDefault();
     const n = Math.min(list.length - 1, Math.max(0, idx + (e.key === "ArrowDown" ? 1 : -1)));
     setSelected(list[n].sha);
