@@ -150,3 +150,31 @@ test("diff layout / range / context: defaults and migration from the old single 
   assert.equal(migrateSettings({ diffContext: -4 }).diffContext, 1, "clamped: staging needs context");
   assert.equal(migrateSettings({ diffContext: "x" }).diffContext, 3);
 });
+
+test("default account: kept when well-formed, dropped otherwise", () => {
+  assert.equal(DEFAULTS.defaultAccount, null);
+  assert.deepEqual(DEFAULTS.accountDefaultExcluded, []);
+  const ok = { login: "octocat", alias: "github-octocat", name: "Octo Cat", email: "1+octocat@users.noreply.github.com" };
+  const s = migrateSettings({ defaultAccount: { ...ok, extra: 1 }, accountDefaultExcluded: ["/r", "/r", 3, ""] });
+  assert.deepEqual(s.defaultAccount, ok);
+  assert.deepEqual(s.accountDefaultExcluded, ["/r"]);
+  // logins the backend accepts (it only forbids a leading hyphen) survive a restart
+  assert.equal(migrateSettings({ defaultAccount: { ...ok, login: "a--b-" } }).defaultAccount?.login, "a--b-");
+  for (const bad of [
+    null,
+    "octocat",
+    { ...ok, login: "-bad" },
+    { ...ok, alias: "has space" },
+    { ...ok, alias: "" },
+    { ...ok, name: "a\nb" },
+    { ...ok, name: "<x>" },
+    { ...ok, name: "-n" },
+    { ...ok, name: " padded " },
+    { ...ok, email: "-x@a.b" },
+    { ...ok, email: "a@b..c" },
+    { ...ok, email: "nope" },
+    { ...ok, email: undefined },
+  ]) {
+    assert.equal(migrateSettings({ defaultAccount: bad }).defaultAccount, null, JSON.stringify(bad));
+  }
+});

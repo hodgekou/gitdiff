@@ -8,8 +8,9 @@ import { toast, promptDialog, confirmDialog, chooseDialog, openDialog } from "..
 import { isLeaseFailure, isNonFastForward } from "../lib/pushErrors";
 import { opCanContinue, opCanSkip, opLabel } from "../lib/operation";
 import { basename } from "../lib/format";
-import { accounts, ACCOUNT_MISMATCH, type BindRequest, type RepoBinding } from "../api/accounts";
-import { fixRequest, identityLine, mismatchDetail } from "../lib/accountsView";
+import { accounts, ACCOUNT_MISMATCH, type ApplyResult, type BindRequest, type RepoBinding } from "../api/accounts";
+import { aliasConfirmed, applySummary, countApply, listPaths, fixRequest, identityLine, mismatchDetail } from "../lib/accountsView";
+import { loadAccounts, useAccounts } from "./accounts";
 import { m } from "../i18n/locales/ops";
 import { common } from "../i18n/locales/common";
 
@@ -162,7 +163,15 @@ export async function cancelNetwork(root: string) {
   }
 }
 
-const act = (root: string, a: Action) => git.action(root, a);
+/** Actions that create commits or talk to the remote: the account they run as must be settled first. */
+const IDENTITY_ACTIONS: ReadonlySet<Action["type"]> = new Set<Action["type"]>([
+  "merge", "rebase", "cherryPick", "revert", "continue", "skip", "stashPush", "createTag",
+  "pull", "push", "pushTag", "deleteRemoteBranch", "deleteRemoteTag",
+]);
+const act = async (root: string, a: Action) => {
+  if (IDENTITY_ACTIONS.has(a.type)) await settleDefaultAccount(root);
+  return git.action(root, a);
+};
 
 /** HEAD as git sees it right now (inside a queued op the store may lag behind the ops before it). */
 async function freshHead(root: string): Promise<HeadInfo | null> {
@@ -569,6 +578,8 @@ export async function commit(root: string, message: string, amend: boolean, retr
   const label = m.t(amend ? "amend" : "commit");
   const ok = await run(root, label, async () => {
     try {
+      // before the backend's email guard looks: a pending default-account binding decides the identity
+      await settleDefaultAccount(root);
       res = await git.commit(root, message, amend);
     } catch (e) {
       failure = errMsg(e);
@@ -655,9 +666,110 @@ export async function unbindAccount(root: string): Promise<boolean> {
   });
   if (!ok) return false;
   const done = await run(root, m.t("unbind"), () => accounts.unbind(root), { refresh: "status", barrier: false, success: m.t("unbound") });
-  if (done) repos().patch(root, { binding: null });
+  if (done) {
+    repos().patch(root, { binding: null });
+    // unbound by hand: the default account must not bind it again behind the user's back
+    const s = settings();
+    if (s.defaultAccount && !s.accountDefaultExcluded.includes(root)) s.set({ accountDefaultExcluded: [...s.accountDefaultExcluded, root] });
+  }
   void repos().refreshBinding(root);
   return done;
+}
+
+/** Automatic default-account bindings in flight, per repo (callers share one). */
+const defaultApplying = new Map<string, Promise<void>>();
+/** `root\nlogin\nalias` whose automatic binding failed: reported once, not on every commit. */
+const defaultFailed = new Set<string>();
+
+/**
+ * Bind an unbound repo to the default account (Settings → GitHub accounts), when there is one and the
+ * repo qualifies (see accounts.applyDefault). Runs on its own when a repo is shown, and before every
+ * operation that commits or uses the remote (settleDefaultAccount). A failure is reported once.
+ */
+export function applyDefaultAccount(root: string): Promise<void> {
+  const running = defaultApplying.get(root);
+  if (running) return running;
+  const s = settings();
+  const def = s.defaultAccount;
+  if (!def || s.accountDefaultExcluded.includes(root) || repos().repos[root]?.binding !== null) return Promise.resolve();
+  // Only an account GitHub confirmed in the last detection (the backend refuses anything else; an alias
+  // gone from the ssh config would also make it detect again, for seconds, for every repo).
+  if (!aliasConfirmed(useAccounts.getState().report?.accounts, def.login, def.alias)) return Promise.resolve();
+  const fail = (error: string) => {
+    const key = `${root}\n${def.login}\n${def.alias}`;
+    if (defaultFailed.has(key)) return;
+    defaultFailed.add(key);
+    toast.error(m.t("defaultApplyFailed", { login: def.login, error }));
+  };
+  const p = (async () => {
+    try {
+      const [res] = await accounts.applyDefault([root], def);
+      if (res?.status === "error") fail(res.detail ?? "");
+      if (res?.status !== "applied" && res?.status !== "error") return;
+      // also after an error: the identity may be written while a remote still bypasses the alias
+      const b = await repos().refreshBinding(root);
+      if (b && res.status === "applied") toast.ok(m.t("defaultApplied", { login: b.login, identity: identityLine(b.userName, b.userEmail) }));
+    } catch (e) {
+      fail(errMsg(e));
+    } finally {
+      defaultApplying.delete(root);
+    }
+  })();
+  defaultApplying.set(root, p);
+  return p;
+}
+
+/**
+ * Wait until the default account is applied to `root` (or found not to apply). Awaited inside the
+ * repo's op queue by everything that commits or uses the remote: at startup the repo is usable
+ * before account detection has finished, and such an op must not run as the previous identity.
+ */
+async function settleDefaultAccount(root: string): Promise<void> {
+  const s = settings();
+  if (!s.defaultAccount || s.accountDefaultExcluded.includes(root)) return;
+  let b = repos().repos[root]?.binding;
+  if (b === undefined) b = await repos().refreshBinding(root);
+  if (b !== null) return;
+  if (!useAccounts.getState().report) await loadAccounts();
+  await applyDefaultAccount(root);
+}
+
+/** "Apply to all repositories": bind every open and recent repo to the default account (after asking how). */
+export async function applyDefaultToAll(): Promise<void> {
+  const s = settings();
+  const def = s.defaultAccount;
+  if (!def) return;
+  const roots = [...new Set([...s.openTabs, ...Object.keys(repos().repos), ...s.recent])];
+  if (roots.length === 0) {
+    toast.error(m.t("applyAllNone"));
+    return;
+  }
+  const choice = await chooseDialog({
+    title: m.t("applyAllTitle", { login: def.login }),
+    message: `${m.t("applyAllMsg", { n: roots.length })}\n\n${listPaths(roots)}`,
+    choices: [
+      { value: "unbound", label: m.t("applyAllUnbound"), description: m.t("applyAllUnboundDesc") },
+      { value: "all", label: m.t("applyAllEvery"), description: m.t("applyAllEveryDesc", { login: def.login }) },
+    ],
+    okText: m.t("applyAllOk"),
+  });
+  if (!choice) return;
+  const all = choice === "all";
+  // "Unbound only" keeps the user's own decisions: a repo they unbound by hand stays unbound.
+  const excluded = all ? [] : roots.filter((r) => settings().accountDefaultExcluded.includes(r));
+  const targets = roots.filter((r) => !excluded.includes(r));
+  let results: ApplyResult[] = [];
+  try {
+    if (targets.length) results = await accounts.applyDefault(targets, def, all);
+  } catch (e) {
+    toast.error(m.t("applyAllFailed", { error: errMsg(e) }));
+    return;
+  }
+  const applied = new Set(results.filter((r) => r.status === "applied").map((r) => r.repo));
+  const cur = settings();
+  if (cur.accountDefaultExcluded.some((r) => applied.has(r))) cur.set({ accountDefaultExcluded: cur.accountDefaultExcluded.filter((r) => !applied.has(r)) });
+  for (const root of applied) if (repos().repos[root]) void repos().refreshBinding(root);
+  (countApply(results).error ? toast.error : toast.ok)(applySummary(results, def.login, excluded.length));
 }
 
 /** Restore the bound account's identity (user.name / user.email, insteadOf rules). */

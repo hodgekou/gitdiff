@@ -1,16 +1,19 @@
 // "绑定 GitHub 账号" dialog: account, SSH alias, commit name / email (noreply by default).
-// Opened via openBindDialog() (store/accounts.ts); mounted once in App.
+// Opened via openBindDialog() (store/accounts.ts); mounted once in App. With no repo
+// (openDefaultAccountDialog) the same form edits the default account kept in the settings.
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { LoaderCircle } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { GithubAccount } from "../api/accounts";
 import { closeBindDialog, ensureAccounts, fetchNoreply, useAccounts, useBindDialog, type BindDialogReq } from "../store/accounts";
 import { useRepos } from "../store/repo";
+import { useSettings } from "../store/settings";
 import * as ops from "../store/ops";
 import { findAccount, identityNames, isNoreplyEmail, sameLogin, suggestedEmail, validateBind } from "../lib/accountsView";
 import { isImeKey } from "../lib/keys";
 import { basename } from "../lib/format";
 import { Modal } from "./SettingsDialog";
+import { toast } from "./ui";
 import { openSettingsAt } from "./shortcuts";
 import { useT } from "../i18n";
 import { m } from "../i18n/locales/chrome";
@@ -18,13 +21,22 @@ import { m } from "../i18n/locales/chrome";
 export default function BindDialogHost() {
   const req = useBindDialog((s) => s.req);
   // key: every open starts from fresh defaults
-  return req ? <BindDialog key={`${req.root}\n${req.login ?? ""}`} req={req} /> : null;
+  return req ? <BindDialog key={`${req.root ?? ""}\n${req.login ?? ""}`} req={req} /> : null;
 }
 
 function BindDialog({ req }: { req: BindDialogReq }) {
   const { root } = req;
-  const binding = useRepos((s) => s.repos[root]?.binding);
-  const repoName = useRepos((s) => s.repos[root]?.info.name ?? basename(root));
+  const repoBinding = useRepos((s) => (root ? s.repos[root]?.binding : undefined));
+  const repoName = useRepos((s) => (root ? s.repos[root]?.info.name ?? basename(root) : ""));
+  const defaultAccount = useSettings((s) => s.defaultAccount);
+  // What the form starts from: the repo's binding, or the stored default account.
+  const binding = useMemo(
+    () =>
+      root
+        ? repoBinding
+        : defaultAccount && { login: defaultAccount.login, alias: defaultAccount.alias, userName: defaultAccount.name, expectedEmail: defaultAccount.email },
+    [root, repoBinding, defaultAccount],
+  );
   const { report, loading } = useAccounts(useShallow((s) => ({ report: s.report, loading: s.loading })));
 
   useEffect(() => {
@@ -109,6 +121,12 @@ function BindDialog({ req }: { req: BindDialogReq }) {
     const err = validateBind(bind);
     if (err) return setError(err);
     setError(null);
+    if (!root) {
+      useSettings.getState().set({ defaultAccount: bind });
+      toast.ok(t("bindDefaultSaved", { login }));
+      closeBindDialog();
+      return;
+    }
     setSaving(true);
     const ok = await ops.bindAccount(root, bind);
     setSaving(false);
@@ -119,7 +137,7 @@ function BindDialog({ req }: { req: BindDialogReq }) {
   const emailHintText = !isNoreplyEmail(email) && email.trim() ? t("bindNoreplyAdvice") : hint;
 
   return (
-    <Modal title={t("bindTitle", { repo: repoName })} onClose={close} width={480}>
+    <Modal title={root ? t("bindTitle", { repo: repoName }) : t("bindDefaultTitle")} onClose={close} width={480}>
       <form
         className="acc-form"
         onSubmit={(e) => void submit(e)}
@@ -128,7 +146,7 @@ function BindDialog({ req }: { req: BindDialogReq }) {
         }}
       >
         <div className="dialog-message">
-          {t("bindIntro")}
+          {t(root ? "bindIntro" : "bindDefaultIntro")}
         </div>
         {options.length === 0 && loading && (
           <div className="faint small" role="status">
@@ -219,7 +237,7 @@ function BindDialog({ req }: { req: BindDialogReq }) {
         <div className="dialog-buttons">
           <button type="button" className="btn" onClick={close} disabled={saving}>{t("bindCancel")}</button>
           <button type="submit" className="btn btn-primary" disabled={saving || !account}>
-            {saving ? t("bindSaving") : t("bindSubmit")}
+            {saving ? t("bindSaving") : t(root ? "bindSubmit" : "bindDefaultSubmit")}
           </button>
         </div>
       </form>

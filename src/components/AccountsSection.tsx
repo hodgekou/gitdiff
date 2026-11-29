@@ -1,10 +1,13 @@
 // Settings → "GitHub 账号" page: accounts detected from ~/.ssh/config host aliases (read-only; adding an
-// account means adding a Host alias by hand, explained in the help text). Layout classes: settings.css.
+// account means adding a Host alias by hand, explained in the help text) and, with two or more of them,
+// the default account that repositories without their own binding get. Layout classes: settings.css.
 import { useEffect } from "react";
-import { KeyRound, LoaderCircle, RefreshCw, UserRound } from "lucide-react";
+import { KeyRound, LoaderCircle, RefreshCw, Star, UserRound, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import { loadAccounts, useAccounts } from "../store/accounts";
-import { failedProbes, identityNames, probeView } from "../lib/accountsView";
+import { loadAccounts, openDefaultAccountDialog, useAccounts } from "../store/accounts";
+import { useSettings } from "../store/settings";
+import * as ops from "../store/ops";
+import { aliasConfirmed, failedProbes, hasMultipleAccounts, identityLine, identityNames, probeView, sameLogin } from "../lib/accountsView";
 import { useT } from "../i18n";
 import { m } from "../i18n/locales/settings";
 
@@ -31,11 +34,52 @@ export default function AccountsSection() {
     if (!useAccounts.getState().report && !useAccounts.getState().loading) void loadAccounts();
   }, []);
 
+  const def = useSettings((s) => s.defaultAccount);
+  const multi = hasMultipleAccounts(report);
+  // the default's alias no longer authenticates as that account: applying it would be refused
+  const defMissing = !!def && !!report && !aliasConfirmed(report.accounts, def.login, def.alias);
   const failed = report ? failedProbes(report.probes) : [];
   const sep = t("listSep");
   return (
     <>
       <p className="set-intro">{t("accountsDesc")}</p>
+
+      {(def || multi) && (
+        <section className="set-group" aria-labelledby="acc-default-title">
+          <div className="set-group-head">
+            <div className="set-group-text">
+              <h3 className="set-group-title" id="acc-default-title">{t("groupDefault")}</h3>
+              <p className="set-group-desc">{t("defaultDesc")}</p>
+            </div>
+          </div>
+          <div className="set-card">
+            <div className="set-item">
+              <span className="set-item-icon" aria-hidden>
+                <Star size={15} />
+              </span>
+              <div className="set-item-text">
+                <div className="set-item-title">
+                  <span className="ellipsis">{def ? `@${def.login}` : t("noDefault")}</span>
+                  {def && <code className="acc-code">{def.alias}</code>}
+                  {defMissing && <span className="acc-chip acc-warn" title={t("defaultMissingTip")}>{t("defaultMissing")}</span>}
+                </div>
+                <div className="set-item-sub ellipsis">{def ? identityLine(def.name, def.email) : t("noDefaultHint")}</div>
+              </div>
+              {def && (
+                <div className="set-item-actions set-acc-actions">
+                  <button className="btn btn-sm btn-primary" title={t("applyAllTip")} disabled={defMissing} onClick={() => void ops.applyDefaultToAll()}>
+                    {t("applyAll")}
+                  </button>
+                  <button className="btn btn-sm" onClick={() => openDefaultAccountDialog(def.login)}>{t("editDefault")}</button>
+                  <button className="icon-btn" title={t("clearDefault")} aria-label={t("clearDefault")} onClick={() => useSettings.getState().set({ defaultAccount: null })}>
+                    <X size={15} />
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
 
       <section className="set-group" aria-labelledby="acc-group-title">
         <div className="set-group-head">
@@ -100,6 +144,15 @@ export default function AccountsSection() {
                         </div>
                       )}
                     </div>
+                    {sameLogin(def?.login, a.login) ? (
+                      <span className="acc-chip acc-muted">{t("isDefault")}</span>
+                    ) : (
+                      multi && (
+                        <div className="set-item-actions set-acc-actions">
+                          <button className="btn btn-sm" onClick={() => openDefaultAccountDialog(a.login)}>{t("setDefault")}</button>
+                        </div>
+                      )
+                    )}
                   </li>
                 );
               })}

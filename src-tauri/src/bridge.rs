@@ -88,6 +88,11 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
             arg(a, "repo")?,
             arg(a, "req")?,
         ))),
+        "accounts_apply_default" => val(block_on(acc::accounts_apply_default(
+            arg(a, "repos")?,
+            arg(a, "req")?,
+            arg(a, "overwrite")?,
+        ))),
         "accounts_unbind" => val(block_on(acc::accounts_unbind(arg(a, "repo")?))),
         "accounts_suggest" => val(block_on(acc::accounts_suggest(arg(a, "repo")?))),
         "initial_path" => Ok(Value::Null),

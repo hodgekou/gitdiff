@@ -4,6 +4,7 @@
 // crash a consumer (e.g. `hiddenRefs: null` used to break every log refresh).
 import type { CustomEditor } from "../api/editors";
 import { m } from "../i18n/locales/lib.ts";
+import { validateBind } from "./accountsView.ts";
 
 export type Theme = "system" | "light" | "dark";
 /** UI language: follow the OS, or a fixed locale. */
@@ -21,6 +22,9 @@ export interface DiffMode {
 }
 export const DIFF_CONTEXT_CHOICES = [3, 5, 10, 25] as const;
 export type PullMode = "ff-only" | "merge" | "rebase";
+
+/** The GitHub account (and commit identity) repositories are bound to unless they have their own binding. */
+export interface DefaultAccount { login: string; alias: string; name: string; email: string }
 
 export interface Columns { ref: number; graph: number; author: number; date: number; sha: number }
 
@@ -57,6 +61,10 @@ export interface Settings {
   customEditors: CustomEditor[];
   /** repo roots where the user dismissed the "bind to GitHub account @x?" suggestion */
   accountSuggestDismissed: string[];
+  /** account bound automatically to GitHub repositories that have no binding of their own; null = none */
+  defaultAccount: DefaultAccount | null;
+  /** repo roots the user unbound by hand: the default account is not applied to them automatically */
+  accountDefaultExcluded: string[];
 }
 
 export const DEFAULTS: Settings = {
@@ -87,6 +95,8 @@ export const DEFAULTS: Settings = {
   repoEditors: {},
   customEditors: [],
   accountSuggestDismissed: [],
+  defaultAccount: null,
+  accountDefaultExcluded: [],
 };
 
 // ---------------------------------------------------------------- editors
@@ -147,6 +157,20 @@ function num(v: unknown, def: number, min: number, max: number, int = false): nu
   const x = int ? Math.round(v) : v;
   return Math.min(max, Math.max(min, x));
 }
+/** A stored default account: four bounded single-line strings, a GitHub login and an email-ish address. */
+function defaultAccount(v: unknown): DefaultAccount | null {
+  if (!isObj(v)) return null;
+  const { login, alias, name, email } = v;
+  const text = (x: unknown, max: number): x is string => typeof x === "string" && x.length > 0 && x.length <= max && !/[\u0000-\u001f]/.test(x);
+  // the backend's `valid_login`: what it accepted when the default was applied must survive a restart
+  if (!text(login, 39) || !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(login)) return null;
+  if (!text(alias, 253) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(alias)) return null;
+  if (!text(name, 800) || !text(email, 254) || name !== name.trim() || email !== email.trim()) return null;
+  // the same name / email rules as the form (and the backend): a stored default is always applicable
+  if (validateBind({ login, alias, name, email }) !== null) return null;
+  return { login, alias, name, email };
+}
+
 /** array of non-empty strings (deduplicated, capped) */
 function strList(v: unknown, max = 500): string[] {
   if (!Array.isArray(v)) return [];
@@ -216,6 +240,8 @@ export function migrateSettings(raw: unknown): Settings {
     repoEditors,
     customEditors,
     accountSuggestDismissed: strList(p.accountSuggestDismissed, 10_000),
+    defaultAccount: defaultAccount(p.defaultAccount),
+    accountDefaultExcluded: strList(p.accountDefaultExcluded, 10_000),
   };
 }
 
