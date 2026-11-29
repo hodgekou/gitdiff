@@ -1794,3 +1794,262 @@ fn file_content_caps_blobs() {
     assert!(fc("missing.txt").is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn remotes_can_be_added_edited_and_removed() {
+    let origin = temp_repo("remote-crud-origin");
+    std::fs::write(origin.join("f"), "1\n").unwrap();
+    commit_all(&origin, "base");
+    let dir = temp_repo("remote-crud");
+    let r = s(&dir);
+    let url = format!("file://{}", s(&origin));
+    let urls = |name: &str| {
+        serde_json::to_value(block(remote_urls(r.clone(), name.to_string())).unwrap()).unwrap()
+    };
+
+    act(
+        &r,
+        serde_json::json!({"type":"addRemote","name":"origin","url":url}),
+    )
+    .unwrap();
+    assert_eq!(urls("origin")["url"], url);
+    assert!(urls("origin")["pushUrl"].is_null());
+    // a second remote of the same name, option-like names and helper URLs are refused
+    assert!(act(
+        &r,
+        serde_json::json!({"type":"addRemote","name":"origin","url":url})
+    )
+    .is_err());
+    for (name, bad) in [
+        ("-x", url.as_str()),
+        ("up", "ext::sh -c evil"),
+        ("up", "--upload-pack=x"),
+    ] {
+        assert!(act(
+            &r,
+            serde_json::json!({"type":"addRemote","name":name,"url":bad})
+        )
+        .is_err());
+    }
+    assert_eq!(sh(&dir, &["remote"]).trim(), "origin");
+
+    // rename + push URL: tracking refs follow the new name
+    sh(&dir, &["fetch", "-q", "origin"]);
+    let push = "git@example.invalid:o/r.git";
+    act(
+        &r,
+        serde_json::json!({"type":"editRemote","name":"origin","newName":"upstream","pushUrl":push}),
+    )
+    .unwrap();
+    assert_eq!(sh(&dir, &["remote"]).trim(), "upstream");
+    assert_eq!(urls("upstream")["url"], url);
+    assert_eq!(urls("upstream")["pushUrl"], push);
+    assert!(!sh(&dir, &["for-each-ref", "refs/remotes/upstream"])
+        .trim()
+        .is_empty());
+    assert!(sh(&dir, &["for-each-ref", "refs/remotes/origin"])
+        .trim()
+        .is_empty());
+
+    // a bad URL changes nothing, not even the name
+    assert!(act(
+        &r,
+        serde_json::json!({"type":"editRemote","name":"upstream","newName":"other","url":"ext::evil"}),
+    )
+    .is_err());
+    assert_eq!(sh(&dir, &["remote"]).trim(), "upstream");
+
+    // new fetch URL, push URL removed
+    let url2 = "https://example.invalid/o/r.git";
+    act(
+        &r,
+        serde_json::json!({"type":"editRemote","name":"upstream","newName":"upstream","url":url2,"pushUrl":""}),
+    )
+    .unwrap();
+    assert_eq!(urls("upstream")["url"], url2);
+    assert!(urls("upstream")["pushUrl"].is_null());
+
+    act(
+        &r,
+        serde_json::json!({"type":"removeRemote","name":"upstream"}),
+    )
+    .unwrap();
+    assert!(sh(&dir, &["remote"]).trim().is_empty());
+    assert!(block(remote_urls(r.clone(), "upstream".into())).is_err());
+
+    // Several push URLs: one text field can't stand for them, so the URL part of an
+    // edit is refused before anything is written (no half-applied rename / fetch URL).
+    sh(&dir, &["remote", "add", "multi", url2]);
+    for p in [
+        "https://example.invalid/p1.git",
+        "https://example.invalid/p2.git",
+    ] {
+        sh(&dir, &["config", "--add", "remote.multi.pushurl", p]);
+    }
+    let before = sh(&dir, &["config", "--get-regexp", "^remote\\."]);
+    assert_eq!(urls("multi")["urlEditable"], true);
+    assert_eq!(urls("multi")["pushUrlEditable"], false);
+    assert_eq!(urls("multi")["pushUrl"], "https://example.invalid/p1.git");
+    for push in ["https://user:secret@example.invalid/new.git", ""] {
+        let err = act(
+            &r,
+            serde_json::json!({"type":"editRemote","name":"multi","newName":"renamed","url":"https://example.invalid/other.git","pushUrl":push}),
+        )
+        .unwrap_err();
+        assert!(!err.contains("secret"), "{err}");
+    }
+    assert_eq!(sh(&dir, &["config", "--get-regexp", "^remote\\."]), before);
+    // renaming it alone is fine
+    act(
+        &r,
+        serde_json::json!({"type":"editRemote","name":"multi","newName":"renamed"}),
+    )
+    .unwrap();
+    assert_eq!(sh(&dir, &["remote"]).trim(), "renamed");
+    // a name that is taken is refused before the URL is touched
+    sh(&dir, &["remote", "add", "taken", url2]);
+    assert!(act(
+        &r,
+        serde_json::json!({"type":"editRemote","name":"taken","newName":"renamed","url":"https://example.invalid/other.git"}),
+    )
+    .is_err());
+    assert_eq!(urls("taken")["url"], url2);
+
+    // A push URL that comes from an included file can't be removed from here: the edit
+    // must fail instead of reporting success while git still pushes to it.
+    let inc = dir.join("inc.gitconfig");
+    std::fs::write(
+        &inc,
+        "[remote \"taken\"]\n\tpushurl = https://example.invalid/included.git\n",
+    )
+    .unwrap();
+    sh(&dir, &["config", "include.path", &s(&inc)]);
+    assert_eq!(
+        urls("taken")["pushUrl"],
+        "https://example.invalid/included.git"
+    );
+    assert_eq!(urls("taken")["pushUrlEditable"], false);
+    assert!(act(
+        &r,
+        serde_json::json!({"type":"editRemote","name":"taken","newName":"taken","pushUrl":""}),
+    )
+    .is_err());
+    assert_eq!(
+        sh(&dir, &["remote", "get-url", "--push", "taken"]).trim(),
+        "https://example.invalid/included.git"
+    );
+    // ... and the remote itself can't be removed from here either: refused before the
+    // tracking refs and branch upstreams are deleted.
+    // Written by git itself: a Windows path holds backslashes, which need escaping.
+    let inc_file = s(&inc);
+    for (key, value) in [
+        ("remote.inc.url", url.as_str()),
+        ("remote.inc.fetch", "+refs/heads/*:refs/remotes/inc/*"),
+    ] {
+        sh(&dir, &["config", "--file", &inc_file, key, value]);
+    }
+    sh(&dir, &["fetch", "-q", "inc"]);
+    let tip = sh(
+        &dir,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/remotes/inc",
+        ],
+    );
+    let tip = tip
+        .lines()
+        .find(|l| !l.ends_with("/HEAD") && l.contains('/'))
+        .unwrap()
+        .to_string();
+    sh(&dir, &["branch", "-q", "--track", "feat", &tip]);
+    assert!(act(&r, serde_json::json!({"type":"removeRemote","name":"inc"})).is_err());
+    assert!(!sh(&dir, &["for-each-ref", "refs/remotes/inc"])
+        .trim()
+        .is_empty());
+    assert_eq!(sh(&dir, &["config", "branch.feat.remote"]).trim(), "inc");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&origin);
+}
+
+#[test]
+fn remote_rename_changing_only_case_keeps_upstreams() {
+    let origin = temp_repo("remote-case-origin");
+    std::fs::write(origin.join("f"), "1\n").unwrap();
+    commit_all(&origin, "base");
+    let dir = temp_repo("remote-case");
+    let r = s(&dir);
+    let url = format!("file://{}", s(&origin));
+    sh(&dir, &["remote", "add", "origin", &url]);
+    sh(&dir, &["fetch", "-q", "origin"]);
+    let branch = sh(&origin, &["symbolic-ref", "--short", "HEAD"])
+        .trim()
+        .to_string();
+    sh(
+        &dir,
+        &[
+            "checkout",
+            "-q",
+            "-B",
+            "work",
+            "--track",
+            &format!("origin/{branch}"),
+        ],
+    );
+
+    act(
+        &r,
+        serde_json::json!({"type":"editRemote","name":"origin","newName":"Origin"}),
+    )
+    .unwrap();
+    assert_eq!(sh(&dir, &["remote"]).trim(), "Origin");
+    assert_eq!(sh(&dir, &["config", "branch.work.remote"]).trim(), "Origin");
+    assert_eq!(
+        sh(&dir, &["rev-parse", "--abbrev-ref", "work@{upstream}"]).trim(),
+        format!("Origin/{branch}")
+    );
+    assert_eq!(
+        sh(&dir, &["config", "remote.Origin.fetch"]).trim(),
+        "+refs/heads/*:refs/remotes/Origin/*"
+    );
+
+    // a second remote that differs only in case is never created
+    assert!(act(
+        &r,
+        serde_json::json!({"type":"addRemote","name":"ORIGIN","url":url})
+    )
+    .is_err());
+    act(
+        &r,
+        serde_json::json!({"type":"addRemote","name":"other","url":url}),
+    )
+    .unwrap();
+    assert!(act(
+        &r,
+        serde_json::json!({"type":"editRemote","name":"other","newName":"origin"}),
+    )
+    .is_err());
+    assert_eq!(sh(&dir, &["remote"]).trim(), "Origin\nother");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&origin);
+}
+
+#[test]
+fn credentials_in_urls_are_redacted() {
+    for (text, want) in [
+        (
+            "fatal: could not set 'remote.x.pushurl' to 'https://user:tok@host.example/o/r.git'",
+            "fatal: could not set 'remote.x.pushurl' to 'https://***@host.example/o/r.git'",
+        ),
+        (
+            "ssh://git@host:22/a.git and https://host/a@b",
+            "ssh://***@host:22/a.git and https://host/a@b",
+        ),
+        ("https://a:p@ss@host/x", "https://***@host/x"),
+        ("git@host:o/r.git, no scheme", "git@host:o/r.git, no scheme"),
+        ("ends with https://u:p@host", "ends with https://***@host"),
+        ("中文 https://host/路径 ok", "中文 https://host/路径 ok"),
+    ] {
+        assert_eq!(redact_credentials(text), want);
+    }
+}

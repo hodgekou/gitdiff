@@ -101,6 +101,16 @@ export interface CommitResult {
   branch: string | null;
 }
 
+/** `remote_urls`: URLs of a remote as written in the repo config */
+export interface RemoteUrls {
+  url: string;
+  /** separate push URL, when one is configured */
+  pushUrl: string | null;
+  /** false: several values, or defined outside the repo's own config file; can't be changed here */
+  urlEditable: boolean;
+  pushUrlEditable: boolean;
+}
+
 /** Error prefix of a background fetch the backend skipped for safety. */
 export const FETCH_SKIPPED = "AUTO_FETCH_SKIPPED:";
 
@@ -148,6 +158,10 @@ export type Action =
   | { type: "stashDrop"; index: number; sha: string }
   | { type: "stashApplySha"; sha: string }
   | { type: "stashStore"; sha: string; message: string }
+  | { type: "addRemote"; name: string; url: string }
+  /** url / pushUrl: omit = leave as is; pushUrl "" removes the separate push URL */
+  | { type: "editRemote"; name: string; newName: string; url?: string | null; pushUrl?: string | null }
+  | { type: "removeRemote"; name: string }
   /** `background`: automatic fetch; the backend skips repos whose own config runs programs. */
   | { type: "fetch"; remote: string | null; prune: boolean; background?: boolean }
   | { type: "pull"; mode: "default" | "ff-only" | "merge" | "rebase" }
@@ -163,6 +177,7 @@ export const git = {
   initRepo: (path: string) => invoke<void>("init_repo", { path }),
   cloneRepo: (url: string, parent: string, name: string) => invoke<string>("clone_repo", { url, parent, name }),
   repoState: (repo: string) => invoke<RepoState>("repo_state", { repo }),
+  remoteUrls: (repo: string, name: string) => invoke<RemoteUrls>("remote_urls", { repo, name }),
   log: (repo: string, tips: string[], limit: number) => invoke<Commit[]>("log", { repo, tips, limit }),
   commitDetail: (repo: string, sha: string) => invoke<CommitDetail>("commit_detail", { repo, sha }),
   status: (repo: string) => invoke<WorkStatus>("status", { repo }),
