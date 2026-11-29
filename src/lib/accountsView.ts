@@ -151,17 +151,23 @@ export type ApplyCounts = Record<ApplyStatus, number>;
 
 /** How many repositories ended in each state (unknown statuses from a newer backend count as errors). */
 export function countApply(results: readonly ApplyResult[]): ApplyCounts {
-  const c: ApplyCounts = { applied: 0, bound: 0, no_github: 0, other_owner: 0, error: 0 };
+  const c: ApplyCounts = { applied: 0, bound: 0, no_github: 0, other_owner: 0, own_identity: 0, undetected: 0, error: 0 };
   for (const r of results) c[r.status in c ? r.status : "error"]++;
   return c;
 }
 
-/** One line per non-empty outcome of "apply the default account to all repositories" (+ the first error). */
-export function applySummary(results: readonly ApplyResult[], login: string): string {
+/**
+ * One line per non-empty outcome of "apply the default account to all repositories" (+ the first error).
+ * `excluded`: repos left out because the user unbound them by hand.
+ */
+export function applySummary(results: readonly ApplyResult[], login: string, excluded = 0): string {
   const c = countApply(results);
   const lines = [m.t("applyApplied", { n: c.applied, login })];
   if (c.bound) lines.push(m.t("applyBound", { n: c.bound }));
+  if (excluded) lines.push(m.t("applyExcluded", { n: excluded }));
+  if (c.own_identity) lines.push(m.t("applyOwnIdentity", { n: c.own_identity }));
   if (c.other_owner) lines.push(m.t("applyOtherOwner", { n: c.other_owner }));
+  if (c.undetected) lines.push(m.t("applyUndetected", { n: c.undetected }));
   if (c.no_github) lines.push(m.t("applyNoGithub", { n: c.no_github }));
   if (c.error) {
     lines.push(m.t("applyError", { n: c.error }));
@@ -169,4 +175,16 @@ export function applySummary(results: readonly ApplyResult[], login: string): st
     if (first?.detail) lines.push(`${first.repo}: ${first.detail}`);
   }
   return lines.join("\n");
+}
+
+/** Paths for a confirmation message: the first `max`, one per line, then "… and N more". */
+export function listPaths(paths: readonly string[], max = 12): string {
+  const shown = paths.slice(0, max).map((p) => `• ${p}`);
+  if (paths.length > max) shown.push(m.t("applyMore", { n: paths.length - max }));
+  return shown.join("\n");
+}
+
+/** Whether `alias` authenticated as `login` in the last detection (what applying a default account needs). */
+export function aliasConfirmed(accounts: readonly GithubAccount[] | undefined, login: string, alias: string): boolean {
+  return !!findAccount(accounts ?? [], login)?.aliases.includes(alias);
 }

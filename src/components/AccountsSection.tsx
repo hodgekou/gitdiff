@@ -7,7 +7,7 @@ import { useShallow } from "zustand/react/shallow";
 import { loadAccounts, openDefaultAccountDialog, useAccounts } from "../store/accounts";
 import { useSettings } from "../store/settings";
 import * as ops from "../store/ops";
-import { failedProbes, findAccount, hasMultipleAccounts, identityLine, identityNames, probeView, sameLogin } from "../lib/accountsView";
+import { aliasConfirmed, failedProbes, hasMultipleAccounts, identityLine, identityNames, probeView, sameLogin } from "../lib/accountsView";
 import { useT } from "../i18n";
 import { m } from "../i18n/locales/settings";
 
@@ -37,7 +37,7 @@ export default function AccountsSection() {
   const def = useSettings((s) => s.defaultAccount);
   const multi = hasMultipleAccounts(report);
   // the default's alias no longer authenticates as that account: applying it would be refused
-  const defMissing = !!def && !!report && !findAccount(report.accounts, def.login)?.aliases.includes(def.alias);
+  const defMissing = !!def && !!report && !aliasConfirmed(report.accounts, def.login, def.alias);
   const failed = report ? failedProbes(report.probes) : [];
   const sep = t("listSep");
   return (

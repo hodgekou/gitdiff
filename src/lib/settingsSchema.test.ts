@@ -158,6 +158,8 @@ test("default account: kept when well-formed, dropped otherwise", () => {
   const s = migrateSettings({ defaultAccount: { ...ok, extra: 1 }, accountDefaultExcluded: ["/r", "/r", 3, ""] });
   assert.deepEqual(s.defaultAccount, ok);
   assert.deepEqual(s.accountDefaultExcluded, ["/r"]);
+  // logins the backend accepts (it only forbids a leading hyphen) survive a restart
+  assert.equal(migrateSettings({ defaultAccount: { ...ok, login: "a--b-" } }).defaultAccount?.login, "a--b-");
   for (const bad of [
     null,
     "octocat",

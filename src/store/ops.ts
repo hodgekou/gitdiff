@@ -8,8 +8,8 @@ import { toast, promptDialog, confirmDialog, chooseDialog, openDialog } from "..
 import { isLeaseFailure, isNonFastForward } from "../lib/pushErrors";
 import { opCanContinue, opCanSkip, opLabel } from "../lib/operation";
 import { basename } from "../lib/format";
-import { accounts, ACCOUNT_MISMATCH, type BindRequest, type RepoBinding } from "../api/accounts";
-import { applySummary, fixRequest, identityLine, mismatchDetail } from "../lib/accountsView";
+import { accounts, ACCOUNT_MISMATCH, type ApplyResult, type BindRequest, type RepoBinding } from "../api/accounts";
+import { aliasConfirmed, applySummary, countApply, listPaths, fixRequest, identityLine, mismatchDetail } from "../lib/accountsView";
 import { loadAccounts, useAccounts } from "./accounts";
 import { m } from "../i18n/locales/ops";
 import { common } from "../i18n/locales/common";
@@ -165,7 +165,8 @@ export async function cancelNetwork(root: string) {
 
 /** Actions that create commits or talk to the remote: the account they run as must be settled first. */
 const IDENTITY_ACTIONS: ReadonlySet<Action["type"]> = new Set<Action["type"]>([
-  "merge", "rebase", "cherryPick", "revert", "continue", "stashPush", "pull", "push", "pushTag", "deleteRemoteBranch", "deleteRemoteTag",
+  "merge", "rebase", "cherryPick", "revert", "continue", "skip", "stashPush", "createTag",
+  "pull", "push", "pushTag", "deleteRemoteBranch", "deleteRemoteTag",
 ]);
 const act = async (root: string, a: Action) => {
   if (IDENTITY_ACTIONS.has(a.type)) await settleDefaultAccount(root);
@@ -691,8 +692,9 @@ export function applyDefaultAccount(root: string): Promise<void> {
   const s = settings();
   const def = s.defaultAccount;
   if (!def || s.accountDefaultExcluded.includes(root) || repos().repos[root]?.binding !== null) return Promise.resolve();
-  // an alias that is gone from the ssh config would make the backend detect again (seconds) for every repo
-  if (!useAccounts.getState().report?.probes.some((p) => p.alias === def.alias)) return Promise.resolve();
+  // Only an account GitHub confirmed in the last detection (the backend refuses anything else; an alias
+  // gone from the ssh config would also make it detect again, for seconds, for every repo).
+  if (!aliasConfirmed(useAccounts.getState().report?.accounts, def.login, def.alias)) return Promise.resolve();
   const fail = (error: string) => {
     const key = `${root}\n${def.login}\n${def.alias}`;
     if (defaultFailed.has(key)) return;
@@ -744,7 +746,7 @@ export async function applyDefaultToAll(): Promise<void> {
   }
   const choice = await chooseDialog({
     title: m.t("applyAllTitle", { login: def.login }),
-    message: m.t("applyAllMsg", { n: roots.length }),
+    message: `${m.t("applyAllMsg", { n: roots.length })}\n\n${listPaths(roots)}`,
     choices: [
       { value: "unbound", label: m.t("applyAllUnbound"), description: m.t("applyAllUnboundDesc") },
       { value: "all", label: m.t("applyAllEvery"), description: m.t("applyAllEveryDesc", { login: def.login }) },
@@ -752,9 +754,13 @@ export async function applyDefaultToAll(): Promise<void> {
     okText: m.t("applyAllOk"),
   });
   if (!choice) return;
-  let results;
+  const all = choice === "all";
+  // "Unbound only" keeps the user's own decisions: a repo they unbound by hand stays unbound.
+  const excluded = all ? [] : roots.filter((r) => settings().accountDefaultExcluded.includes(r));
+  const targets = roots.filter((r) => !excluded.includes(r));
+  let results: ApplyResult[] = [];
   try {
-    results = await accounts.applyDefault(roots, def, choice === "all");
+    if (targets.length) results = await accounts.applyDefault(targets, def, all);
   } catch (e) {
     toast.error(m.t("applyAllFailed", { error: errMsg(e) }));
     return;
@@ -763,8 +769,7 @@ export async function applyDefaultToAll(): Promise<void> {
   const cur = settings();
   if (cur.accountDefaultExcluded.some((r) => applied.has(r))) cur.set({ accountDefaultExcluded: cur.accountDefaultExcluded.filter((r) => !applied.has(r)) });
   for (const root of applied) if (repos().repos[root]) void repos().refreshBinding(root);
-  const failed = results.some((r) => !["applied", "bound", "no_github", "other_owner"].includes(r.status));
-  (failed ? toast.error : toast.ok)(applySummary(results, def.login));
+  (countApply(results).error ? toast.error : toast.ok)(applySummary(results, def.login, excluded.length));
 }
 
 /** Restore the bound account's identity (user.name / user.email, insteadOf rules). */

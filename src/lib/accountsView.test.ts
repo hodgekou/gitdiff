@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import type { AccountsReport, ApplyResult, RepoBinding, SshProbe } from "../api/accounts.ts";
 import { setLocale } from "../i18n/index.ts";
 import {
+  aliasConfirmed,
   applySummary,
+  listPaths,
   badgeState,
   badgeVisible,
   countApply,
@@ -168,12 +170,25 @@ test("account badge only when there is a choice", () => {
 test("apply-to-all summary", () => {
   const r = (status: string): ApplyResult => ({ repo: "/r", status: status as ApplyResult["status"], detail: null });
   const c = countApply([r("applied"), r("applied"), r("bound"), r("no_github"), r("other_owner"), r("error"), r("from-the-future")]);
-  assert.deepEqual(c, { applied: 2, bound: 1, no_github: 1, other_owner: 1, error: 2 });
+  assert.deepEqual(c, { applied: 2, bound: 1, no_github: 1, other_owner: 1, own_identity: 0, undetected: 0, error: 2 });
   assert.equal(applySummary([r("applied")], "octocat"), "已将 1 个仓库绑定到 @octocat");
   const all = [r("applied"), r("bound"), r("no_github"), r("other_owner"), { repo: "/x", status: "error" as const, detail: "boom" }];
   const lines = applySummary(all, "octocat").split("\n");
   assert.equal(lines.length, 6);
   assert.equal(lines[5], "/x: boom");
+  const skipped = applySummary([r("own_identity"), r("undetected")], "octocat", 2).split("\n");
+  assert.deepEqual(skipped.map((l) => l.slice(0, 3)), ["已将 ", "2 个", "1 个", "1 个"]);
+  assert.match(skipped[1], /手动解除/);
+});
+
+test("confirmation list and confirmed alias", () => {
+  assert.equal(listPaths(["/a", "/b"]), "• /a\n• /b");
+  assert.equal(listPaths(["/a", "/b", "/c"], 2), "• /a\n• /b\n… 以及另外 1 个");
+  const accounts = [{ login: "Octocat", aliases: ["gh"], identityFiles: [] }];
+  assert.ok(aliasConfirmed(accounts, "octocat", "gh"));
+  assert.ok(!aliasConfirmed(accounts, "octocat", "gh-other"));
+  assert.ok(!aliasConfirmed(accounts, "someone", "gh"));
+  assert.ok(!aliasConfirmed(undefined, "octocat", "gh"));
 });
 
 test("bind form follows the backend's name / email rules", () => {

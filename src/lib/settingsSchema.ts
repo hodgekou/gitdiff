@@ -162,7 +162,8 @@ function defaultAccount(v: unknown): DefaultAccount | null {
   if (!isObj(v)) return null;
   const { login, alias, name, email } = v;
   const text = (x: unknown, max: number): x is string => typeof x === "string" && x.length > 0 && x.length <= max && !/[\u0000-\u001f]/.test(x);
-  if (!text(login, 39) || !/^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/.test(login)) return null;
+  // the backend's `valid_login`: what it accepted when the default was applied must survive a restart
+  if (!text(login, 39) || !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(login)) return null;
   if (!text(alias, 253) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(alias)) return null;
   if (!text(name, 800) || !text(email, 254) || name !== name.trim() || email !== email.trim()) return null;
   // the same name / email rules as the form (and the backend): a stored default is always applicable

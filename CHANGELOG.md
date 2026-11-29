@@ -6,7 +6,7 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ### Added
 
-- A default GitHub account. GitHub repositories without a binding of their own are bound to it when opened, and "Apply to all repositories" in Settings binds every open and recent repository in one step. A repository whose remote belongs to another of your accounts is left for you to decide.
+- A default GitHub account. GitHub repositories without a binding of their own are bound to it when opened, and "Apply to all repositories" in Settings binds every open and recent repository in one step. A repository is left for you to decide when its remote belongs to another of your accounts, when it has a commit name or email of its own, or when its fetch and push would not run as the default account.
 
 ### Changed
 

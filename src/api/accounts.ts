@@ -68,15 +68,17 @@ export interface BindRequest {
   email: string;
 }
 
-/** What applying the default account did to one repository:
- *  applied — bound to it; bound — already bound (kept); no_github — no GitHub remote;
- *  other_owner — a remote's owner is another detected account (kept unbound); error. */
-export type ApplyStatus = "applied" | "bound" | "no_github" | "other_owner" | "error";
+/** What applying the default account did to one repository. Only `applied` changed anything:
+ *  applied — bound to it (identity and transport); bound — already bound; no_github — no GitHub remote;
+ *  other_owner — a remote belongs to, or goes through the ssh alias of, another detected account;
+ *  own_identity — the repo has a user.name / user.email of its own; undetected — an ssh alias did not
+ *  authenticate, so the owner may be another of the user's accounts; error — see `detail`. */
+export type ApplyStatus = "applied" | "bound" | "no_github" | "other_owner" | "own_identity" | "undetected" | "error";
 
 export interface ApplyResult {
   repo: string;
   status: ApplyStatus;
-  /** the other account (bound / other_owner) or the error text */
+  /** the other account (bound / other_owner), the identity (own_identity), the failing alias (undetected) or the error text */
   detail: string | null;
 }
 
@@ -90,8 +92,9 @@ export const accounts = {
   binding: (repo: string) => invoke<RepoBinding | null>("accounts_binding", { repo }),
   /** Bind (or re-bind) the repo; idempotent; returns the resulting binding. */
   bind: (repo: string, req: BindRequest) => invoke<RepoBinding>("accounts_bind", { repo, req }),
-  /** Bind each repo to the default account `req` where that needs no question (unbound, has a GitHub
-   *  remote, not owned by another detected account); `overwrite` rebinds every repo with a GitHub remote. */
+  /** Bind each repo to the default account `req` where that needs no question (unbound, no identity of
+   *  its own, has a GitHub remote, not another detected account's). `overwrite` also rebinds bound repos
+   *  and replaces own identities, but never takes a repo whose transport would stay on another account. */
   applyDefault: (repos: string[], req: BindRequest, overwrite = false) =>
     invoke<ApplyResult[]>("accounts_apply_default", { repos, req, overwrite }),
   /** Remove gitdiff.* and the insteadOf rules this app added (user.name/email are kept). */
