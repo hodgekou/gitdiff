@@ -1901,10 +1901,7 @@ fn discard_family_lock(repo: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
 /// Find a recent stash entry whose commit subject contains `nonce`, returning its
 /// `(index, full_sha)` so we never snapshot or drop a stash created by another writer.
 fn find_stash_by_nonce(repo: &Path, nonce: &str) -> Option<(usize, String)> {
-    let out = git::try_run(
-        repo,
-        &["stash", "list", "-n", "10", "--format=%H%x00%s"],
-    )?;
+    let out = git::try_run(repo, &["stash", "list", "-n", "10", "--format=%H%x00%s"])?;
     for (idx, line) in out.lines().enumerate() {
         let Some((sha, subj)) = line.split_once('\0') else {
             continue;

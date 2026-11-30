@@ -1012,6 +1012,8 @@ fn config_lock(repo: &Repo) -> std::sync::Arc<Mutex<()>> {
 fn is_app_managed_value(val: &str) -> bool {
     GITHUB_PREFIXES.contains(&val)
         || parse_remote_url(val).is_some_and(|u| is_github_host(&u.host))
+        || (val.ends_with('/')
+            && parse_remote_url(&format!("{val}repo")).is_some_and(|u| is_github_host(&u.host)))
 }
 
 fn unset_exact(repo: &Repo, key: &str, value: &str) -> Result<(), String> {
@@ -1049,7 +1051,9 @@ fn remove_app_rules(repo: &Repo, aliases: &[&str]) -> Result<(), String> {
             .iter()
             .filter(|a| !a.eq_ignore_ascii_case(GITHUB) && valid_alias(a))
             .any(|a| base.starts_with(&format!("git@{a}:")));
-        if ours && is_app_managed_value(&val) && !pairs.iter().any(|(pk, pv)| pk == &k && pv == &val)
+        if ours
+            && is_app_managed_value(&val)
+            && !pairs.iter().any(|(pk, pv)| pk == &k && pv == &val)
         {
             pairs.push((k, val));
         }
@@ -2491,10 +2495,12 @@ mod tests {
     }
 
     /// `Applied` is only reported when fetch and push really run as the account; when
-    /// they would not, the config file is put back byte for byte.
+    /// they would not, every local config entry written during the attempt is rolled back.
     #[test]
     fn default_account_changes_nothing_when_transport_stays_elsewhere() {
-        let f = Fixture::new("default-push", "");
+        // A global pushInsteadOf cannot be overridden by local insteadOf rules.
+        let global_push = "[url \"git@github.com:o/\"]\n\tpushInsteadOf = https://github.com/o/\n";
+        let f = Fixture::new("default-push", global_push);
         let env = f.env();
         let repo = Repo {
             dir: &f.repo,
@@ -2502,13 +2508,7 @@ mod tests {
         };
         let report = two_account_report();
         f.git(&["remote", "add", "origin", "https://github.com/o/r.git"]);
-        // a pushurl no insteadOf rule of the binding matches
-        f.git(&[
-            "config",
-            "remote.origin.pushurl",
-            "git@ssh.github.com:o/r.git",
-        ]);
-        let before = f.local_config();
+        let before = repo.config_list(true);
         for overwrite in [false, true] {
             let (status, detail) = apply_default(&repo, &req("gh-work"), &report, overwrite);
             assert_eq!(status, ApplyStatus::Error);
@@ -2516,9 +2516,17 @@ mod tests {
                 detail.as_deref().is_some_and(|d| d.contains("origin")),
                 "{detail:?}"
             );
-            assert_eq!(f.local_config(), before);
+            assert_eq!(repo.config_list(true), before);
+            assert!(read_binding(&repo, &[]).is_none());
         }
-        f.git(&["config", "--unset", "remote.origin.pushurl"]);
+        // Without the conflicting global pushInsteadOf, even a separate GitHub pushurl
+        // is rewritten cleanly to the bound account.
+        std::fs::write(&f.global, "").unwrap();
+        f.git(&[
+            "config",
+            "remote.origin.pushurl",
+            "git@ssh.github.com:o/r.git",
+        ]);
         assert_eq!(
             apply_default(&repo, &req("gh-work"), &report, false),
             (ApplyStatus::Applied, None)
