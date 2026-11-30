@@ -147,6 +147,8 @@ function useBoot() {
           openSettings();
           void checkForUpdates();
         }
+        // "About GitDiff" in the app menu: the About page has the version and the repository link
+        else if (action === "about") openSettings("about");
       }),
       // unload the heavy data of tabs left inactive for long (one interval for all tabs)
       startTabSweep(),

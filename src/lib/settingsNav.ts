@@ -1,13 +1,13 @@
 // Settings dialog navigation + field parsing (pure: no React / Tauri, unit-tested).
 
 /** Pages of the settings dialog, in nav order. */
-export const SETTINGS_PAGES = ["general", "appearance", "terminal", "editors", "accounts", "security", "cli", "shortcuts"] as const;
+export const SETTINGS_PAGES = ["general", "appearance", "terminal", "editors", "accounts", "security", "cli", "shortcuts", "about"] as const;
 export type SettingsPage = (typeof SETTINGS_PAGES)[number];
 
 const isPage = (v: string): v is SettingsPage => (SETTINGS_PAGES as readonly string[]).includes(v);
 
 /**
- * Page to show for an `openSettings(section)` request. Sections ("editors", "accounts") share
+ * Page to show for an `openSettings(section)` request. Sections ("editors", "accounts", "about") share
  * their page's id; anything unknown or missing opens the first page.
  */
 export function pageForSection(section: string | null | undefined): SettingsPage {

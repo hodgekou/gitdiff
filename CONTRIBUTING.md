@@ -45,6 +45,7 @@ Local and CI builds are signed ad hoc (`bundle.macOS.signingIdentity: "-"`). An 
 | `src/store/` | zustand stores: `repo` (tabs, commits, status, selection, refresh), `ops` (every git operation, the operation queue, undo and redo), `settings` (persisted preferences). |
 | `src/components/` | The UI: commit graph (`CommitGraph`, `graph/`), diff view (`DiffView`, `diff/`), sidebar, right panel (`panel/`), terminal, dialogs and menus (`ui.tsx`), shortcuts. |
 | `src/lib/` | Pure logic with unit tests: diff parsing and patch building for hunk and line staging, graph lane layout, syntax highlighting, settings migration. |
+| `src/lib/products.json` | The catalog of the author's projects (names, repository links, taglines), the one source for Settings → About and the macOS app menu. `src-tauri/src/links.rs` embeds it and opens the links. |
 | `src/i18n/` | The locale store and one message table per module in `locales/`, each with Simplified Chinese and English. |
 | `src-tauri/src/git.rs` | Runs the system `git`: argv arrays only, sanitised environment, network timeouts and cancellation. |
 | `src-tauri/src/commands.rs` | The Tauri commands: repository state, log, diff, stage, commit and all ref-changing actions. |

@@ -4,6 +4,15 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- Settings → About shows the version, a link to GitDiff's GitHub repository and **More from hodgekou**, the author's other open-source projects. Every link opens in your default browser.
+- The macOS app menu has **GitHub Repository** and a **More from hodgekou** submenu.
+
+### Changed
+
+- **About GitDiff** in the macOS app menu opens Settings → About instead of the system About panel.
+
 ## [0.1.2] - 2026-11-30
 
 ### Added

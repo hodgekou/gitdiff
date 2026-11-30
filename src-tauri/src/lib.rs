@@ -8,6 +8,7 @@ mod env;
 mod git;
 #[cfg(test)]
 mod integration_tests;
+mod links;
 mod pty;
 mod updater;
 mod validate;
@@ -62,12 +63,20 @@ pub fn run() {
     // macOS only: Windows/Linux get no menu bar (shortcuts are handled in the web UI).
     #[cfg(target_os = "macos")]
     let builder = builder.menu(build_menu).on_menu_event(|app, event| {
+        let id = event.id().as_ref();
+        // "GitHub Repository" and the "More from hodgekou" items open in the browser.
+        if let Some(link) = id.strip_prefix(MENU_LINK_PREFIX) {
+            let _ = links::open(app, link);
+            return;
+        }
         // Custom Undo/Redo items: the frontend decides between text undo in a focused
-        // input and git undo/redo. "Check for Updates…" opens Settings and checks there.
-        let action = match event.id().as_ref() {
+        // input and git undo/redo. "Check for Updates…" opens Settings and checks there,
+        // "About GitDiff" opens Settings ▸ About.
+        let action = match id {
             MENU_UNDO => "undo",
             MENU_REDO => "redo",
             MENU_CHECK_UPDATE => "check-update",
+            MENU_ABOUT => "about",
             _ => return,
         };
         let _ = app.emit("menu-action", action);
@@ -127,6 +136,7 @@ pub fn run() {
             accounts::accounts_suggest,
             updater::update_check,
             updater::update_install,
+            links::open_link,
         ])
         .run(tauri::generate_context!())
         .expect("error while running GitDiff");
@@ -138,6 +148,11 @@ const MENU_UNDO: &str = "app-undo";
 const MENU_REDO: &str = "app-redo";
 #[cfg(target_os = "macos")]
 const MENU_CHECK_UPDATE: &str = "app-check-update";
+#[cfg(target_os = "macos")]
+const MENU_ABOUT: &str = "app-about";
+/// Menu ids of browser links are this prefix plus a catalog id (see links.rs).
+#[cfg(target_os = "macos")]
+const MENU_LINK_PREFIX: &str = "link:";
 
 /// Custom app menu (macOS). The default macOS menu binds ⌘W to "Close Window", which
 /// would close the app instead of the current repo tab, and ⌘Z/⌘⇧Z to the native text
@@ -145,29 +160,58 @@ const MENU_CHECK_UPDATE: &str = "app-check-update";
 /// items that emit `menu-action` ("undo" / "redo") to the frontend, which routes them to
 /// the focused text field or to git. Clipboard items stay so copy/paste keep working in
 /// inputs and the terminal.
+///
+/// "About GitDiff" is a custom item too: the native About panel cannot show a clickable
+/// link, so it opens Settings ▸ About, which has the repository link. "GitHub Repository"
+/// and the "More from hodgekou" submenu open catalog links (links.rs) in the browser.
 #[cfg(target_os = "macos")]
 fn build_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<tauri::menu::Menu<R>> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-    let app_menu = Submenu::with_items(
+    let link = |id: &str, label: &str| {
+        MenuItem::with_id(
+            app,
+            format!("{MENU_LINK_PREFIX}{id}"),
+            label,
+            true,
+            None::<&str>,
+        )
+    };
+    let catalog = links::catalog();
+    let app_menu = Submenu::new(app, "GitDiff", true)?;
+    app_menu.append(&MenuItem::with_id(
         app,
-        "GitDiff",
+        MENU_ABOUT,
+        "About GitDiff",
         true,
-        &[
-            &PredefinedMenuItem::about(app, None, None)?,
-            &MenuItem::with_id(
-                app,
-                MENU_CHECK_UPDATE,
-                "Check for Updates…",
-                true,
-                None::<&str>,
-            )?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::hide(app, None)?,
-            &PredefinedMenuItem::hide_others(app, None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::quit(app, None)?,
-        ],
-    )?;
+        None::<&str>,
+    )?)?;
+    if let Some(own) = catalog.and_then(|c| c.own()) {
+        app_menu.append(&link(&own.id, "GitHub Repository")?)?;
+    }
+    app_menu.append(&MenuItem::with_id(
+        app,
+        MENU_CHECK_UPDATE,
+        "Check for Updates…",
+        true,
+        None::<&str>,
+    )?)?;
+    app_menu.append(&PredefinedMenuItem::separator(app)?)?;
+    if let Some(catalog) = catalog {
+        let more = Submenu::new(app, "More from hodgekou", true)?;
+        for p in catalog.siblings() {
+            more.append(&link(&p.id, &p.name)?)?;
+        }
+        more.append(&PredefinedMenuItem::separator(app)?)?;
+        more.append(&link(links::PROFILE, "All projects by hodgekou")?)?;
+        app_menu.append(&more)?;
+        app_menu.append(&PredefinedMenuItem::separator(app)?)?;
+    }
+    app_menu.append_items(&[
+        &PredefinedMenuItem::hide(app, None)?,
+        &PredefinedMenuItem::hide_others(app, None)?,
+        &PredefinedMenuItem::separator(app)?,
+        &PredefinedMenuItem::quit(app, None)?,
+    ])?;
     let edit = Submenu::with_items(
         app,
         "Edit",

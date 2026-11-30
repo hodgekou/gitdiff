@@ -1,0 +1,42 @@
+{
+  "self": "gitdiff",
+  "profile": "https://github.com/hodgekou",
+  "products": [
+    {
+      "id": "doorman",
+      "name": "Doorman",
+      "url": "https://github.com/hodgekou/doorman",
+      "tagline": {
+        "en": "Walk away, and your Mac locks itself.",
+        "zh-CN": "人一走，Mac 自动锁屏。"
+      }
+    },
+    {
+      "id": "keyfari",
+      "name": "Keyfari",
+      "url": "https://github.com/hodgekou/keyfari",
+      "tagline": {
+        "en": "Keyboard-driven navigation: click anything by typing a label.",
+        "zh-CN": "键盘驱动导航：敲标签即可点击任何元素。"
+      }
+    },
+    {
+      "id": "gitdiff",
+      "name": "GitDiff",
+      "url": "https://github.com/hodgekou/gitdiff",
+      "tagline": {
+        "en": "Lightweight desktop Git client for macOS and Windows.",
+        "zh-CN": "轻量的桌面 Git 客户端，支持 macOS 和 Windows。"
+      }
+    },
+    {
+      "id": "weread2notion-ai",
+      "name": "weread2notion-AI",
+      "url": "https://github.com/hodgekou/weread2notion-AI",
+      "tagline": {
+        "en": "Sync WeRead bookshelf, highlights and notes to Notion.",
+        "zh-CN": "微信读书 → Notion 自动同步书架、划线与笔记。"
+      }
+    }
+  ]
+}

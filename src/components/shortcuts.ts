@@ -75,7 +75,7 @@ export const SHORTCUTS: ShortcutDef[] = [
 // ---------------------------------------------------------------- overlays (settings / shortcut help)
 export type Overlay = "settings" | "shortcuts" | null;
 /** Settings section to scroll to when the dialog opens. */
-export type SettingsSection = "editors" | "accounts";
+export type SettingsSection = "editors" | "accounts" | "about";
 export const useOverlay = create<{ overlay: Overlay; section: SettingsSection | null; set: (o: Overlay, section?: SettingsSection | null) => void }>((set) => ({
   overlay: null,
   section: null,

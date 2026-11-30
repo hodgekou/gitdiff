@@ -17,6 +17,7 @@ export const m = defineMessages({
     navSecurity: "安全",
     navCli: "命令行工具",
     navShortcuts: "快捷键",
+    navAbout: "关于",
 
     // shared
     rangeHint: "范围 {min}–{max}",
@@ -168,6 +169,17 @@ export const m = defineMessages({
     // shortcuts
     shortcutsTitle: "键盘快捷键",
     shortcutsHint: "随时按 {keys} 查看此列表",
+
+    // about
+    aboutVersion: "版本 {version}",
+    aboutRepo: "GitHub 仓库",
+    aboutOpenRepo: "在 GitHub 上查看",
+    aboutMore: "hodgekou 的更多作品",
+    aboutMoreDesc: "同一作者的其他开源项目",
+    aboutAllProjects: "hodgekou 的全部项目",
+    aboutOpen: "打开",
+    aboutOpenTitle: "在浏览器中打开 {url}",
+    aboutOpenFailed: "无法打开链接：{error}",
   },
   en: {
     close: "Close",
@@ -182,6 +194,7 @@ export const m = defineMessages({
     navSecurity: "Security",
     navCli: "Command Line",
     navShortcuts: "Shortcuts",
+    navAbout: "About",
 
     rangeHint: "Range {min}–{max}",
     listSep: ", ",
@@ -324,5 +337,16 @@ export const m = defineMessages({
 
     shortcutsTitle: "Keyboard Shortcuts",
     shortcutsHint: "Press {keys} anytime to show this list",
+
+    // about
+    aboutVersion: "Version {version}",
+    aboutRepo: "GitHub repository",
+    aboutOpenRepo: "View on GitHub",
+    aboutMore: "More from hodgekou",
+    aboutMoreDesc: "Other open-source projects by the same author",
+    aboutAllProjects: "All projects by hodgekou",
+    aboutOpen: "Open",
+    aboutOpenTitle: "Open {url} in the browser",
+    aboutOpenFailed: "Could not open the link: {error}",
   },
 });
