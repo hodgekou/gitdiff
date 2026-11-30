@@ -42,6 +42,16 @@ test("family: works without the newer backend fields", () => {
   assert.equal(familyName({ root: "/w/x", gitDir: "/srv/app.git/worktrees/x", commonDir: "/srv/app.git" }), "app.git");
 });
 
+test("paths: a Windows path is the same folder with either separator or case", () => {
+  assert.ok(samePath("C:/code/app/.git", "C:\\code\\app\\.git"));
+  assert.ok(samePath("c:\\Code\\App", "C:/code/app/"));
+  assert.ok(!samePath("C:/code/app", "C:/code/lib"));
+  // elsewhere a path is case sensitive and a backslash is an ordinary character
+  assert.ok(!samePath("/code/App", "/code/app"));
+  assert.ok(isLinked({ root: "C:\\w\\x", gitDir: "C:/code/app/.git/worktrees/x", commonDir: "C:\\code\\app\\.git" }));
+  assert.ok(!isLinked({ root: "C:\\code\\app", gitDir: "C:/code/app/.git", commonDir: "C:\\code\\app\\.git" }));
+});
+
 test("tab runs: consecutive tabs of one family; a split family shows as two runs", () => {
   const key = (r: string) => (r.startsWith("/a") ? "A" : "B");
   assert.deepEqual(tabRuns(["/a1", "/a2", "/b1", "/a3"], key), [

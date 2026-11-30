@@ -310,11 +310,17 @@ mod tests {
         assert!(abs_path(&at("a/../b")).is_err());
         // Existing part canonicalized, missing part kept; `.` dropped.
         assert_eq!(abs_path(&at("full")).unwrap(), canon.join("full"));
-        assert_eq!(abs_path(&at("no/such dir")).unwrap(), canon.join("no/such dir"));
+        assert_eq!(
+            abs_path(&at("no/such dir")).unwrap(),
+            canon.join("no/such dir")
+        );
         assert_eq!(abs_path(&at("./no/./x")).unwrap(), canon.join("no/x"));
 
         assert_eq!(new_dir(&at("new wt")).unwrap(), canon.join("new wt"));
-        assert_eq!(new_dir(&at("deep/er/wt")).unwrap(), canon.join("deep/er/wt"));
+        assert_eq!(
+            new_dir(&at("deep/er/wt")).unwrap(),
+            canon.join("deep/er/wt")
+        );
         assert_eq!(new_dir(&at("empty")).unwrap(), canon.join("empty"));
         assert!(new_dir(&at("full")).is_err());
         assert!(new_dir(&at("full/f")).is_err());

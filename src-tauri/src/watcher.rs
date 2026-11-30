@@ -956,7 +956,12 @@ mod tests {
             assert_eq!(c(&path), Noise, "{p}");
         }
         // The worktree registry, seen from the main worktree.
-        for p in ["worktrees", "worktrees/wt1", "worktrees/wt1/locked", "worktrees/wt1/gitdir"] {
+        for p in [
+            "worktrees",
+            "worktrees/wt1",
+            "worktrees/wt1/locked",
+            "worktrees/wt1/gitdir",
+        ] {
             assert_eq!(c(&format!("/r/.git/{p}")), Registry, "{p}");
         }
         assert_eq!(c("/r/.git/worktrees/wt1/index"), Noise);
@@ -1238,13 +1243,34 @@ mod tests {
         };
         let (file, ignored) = (dir.join("a.txt"), dir.join("build/out.o"));
         let (index, head) = (gd.join("index"), gd.join("refs/heads/main"));
-        assert_eq!(h.process(std::slice::from_ref(&file)), ch(false, true, true));
-        assert_eq!(h.process(std::slice::from_ref(&index)), ch(false, true, false));
-        assert_eq!(h.process(&[gd.join("info/exclude")]), ch(false, true, false));
-        assert_eq!(h.process(std::slice::from_ref(&ignored)), ch(false, false, false));
-        assert_eq!(h.process(&[index.clone(), ignored.clone()]), ch(false, true, false));
-        assert_eq!(h.process(&[index.clone(), file.clone()]), ch(false, true, true));
-        assert_eq!(h.process(&[head.clone(), index, ignored]), ch(true, true, false));
+        assert_eq!(
+            h.process(std::slice::from_ref(&file)),
+            ch(false, true, true)
+        );
+        assert_eq!(
+            h.process(std::slice::from_ref(&index)),
+            ch(false, true, false)
+        );
+        assert_eq!(
+            h.process(&[gd.join("info/exclude")]),
+            ch(false, true, false)
+        );
+        assert_eq!(
+            h.process(std::slice::from_ref(&ignored)),
+            ch(false, false, false)
+        );
+        assert_eq!(
+            h.process(&[index.clone(), ignored.clone()]),
+            ch(false, true, false)
+        );
+        assert_eq!(
+            h.process(&[index.clone(), file.clone()]),
+            ch(false, true, true)
+        );
+        assert_eq!(
+            h.process(&[head.clone(), index, ignored]),
+            ch(true, true, false)
+        );
         assert_eq!(h.process(&[head]), ch(true, false, false));
         assert_eq!(h.process(&[dir.join("gone.txt")]), ch(false, true, true));
         let json = serde_json::to_value(RepoChanged {
@@ -1291,8 +1317,15 @@ mod tests {
                     let _ = tx.lock().unwrap().send(e);
                 });
                 let common = common_dir(root, gd);
-                let w = start(key.into(), root.to_path_buf(), gd.to_path_buf(), common, mode, emit)
-                    .unwrap();
+                let w = start(
+                    key.into(),
+                    root.to_path_buf(),
+                    gd.to_path_buf(),
+                    common,
+                    mode,
+                    emit,
+                )
+                .unwrap();
                 (w, rx)
             };
             let (w_main, rx_main) = watch("main", &main, &main_gd);

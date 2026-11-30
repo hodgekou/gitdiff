@@ -12,7 +12,15 @@ export function normPath(p: string): string {
   const t = p.replace(/[\\/]+$/, "");
   return t || p;
 }
-export const samePath = (a: string, b: string) => normPath(a) === normPath(b);
+/**
+ * Windows paths (drive letter or UNC) compare without regard to separator style or case: git
+ * prints `C:/x`, the OS `C:\x`, for the same folder.
+ */
+const pathKey = (p: string) => {
+  const t = normPath(p);
+  return /^[A-Za-z]:[\\/]|^\\\\/.test(t) ? t.replace(/\//g, "\\").toLowerCase() : t;
+};
+export const samePath = (a: string, b: string) => pathKey(a) === pathKey(b);
 
 /** Last path component (either separator). */
 export function baseName(p: string): string {

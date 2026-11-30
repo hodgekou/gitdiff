@@ -2295,10 +2295,25 @@ fn worktree_list_reports_every_kind_of_entry() {
     let detached = base.join("wt-detached");
     let locked = base.join("wt-locked");
     let gone = base.join("wt-gone");
-    sh(&main, &["worktree", "add", "-q", "-b", "feat/x", &s(&spaced)]);
+    sh(
+        &main,
+        &["worktree", "add", "-q", "-b", "feat/x", &s(&spaced)],
+    );
     sh(&main, &["worktree", "add", "-q", "--detach", &s(&detached)]);
-    sh(&main, &["worktree", "add", "-q", "-b", "locked", &s(&locked)]);
-    sh(&main, &["worktree", "lock", "--reason", "on a usb \"stick\"", &s(&locked)]);
+    sh(
+        &main,
+        &["worktree", "add", "-q", "-b", "locked", &s(&locked)],
+    );
+    sh(
+        &main,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "on a usb \"stick\"",
+            &s(&locked),
+        ],
+    );
     sh(&main, &["worktree", "add", "-q", "-b", "gone", &s(&gone)]);
     std::fs::remove_dir_all(&gone).unwrap();
     let head = sh(&main, &["rev-parse", "HEAD"]).trim().to_string();
@@ -2324,7 +2339,9 @@ fn worktree_list_reports_every_kind_of_entry() {
     assert_eq!(list[1]["branch"], "feat/x");
     assert!(list[2]["branch"].is_null());
     assert_eq!(list[3]["branch"], "gone");
-    assert!(list[3]["prunableReason"].as_str().is_some_and(|x| !x.is_empty()));
+    assert!(list[3]["prunableReason"]
+        .as_str()
+        .is_some_and(|x| !x.is_empty()));
     assert_eq!(list[4]["lockReason"], "on a usb \"stick\"");
     assert!(list[0]["lockReason"].is_null() && list[0]["prunableReason"].is_null());
 
@@ -2347,14 +2364,21 @@ fn repo_info_knows_the_common_dir_and_main_root() {
 
     let info = repo_info(&main);
     assert_eq!(info["root"], s(&main));
-    assert_eq!(info["gitDir"], s(&main.join(".git")));
-    assert_eq!(info["commonDir"], info["gitDir"]);
+    // (the git dir is as git prints it: forward slashes on Windows)
+    assert_eq!(
+        Path::new(info["gitDir"].as_str().unwrap()),
+        main.join(".git")
+    );
+    assert_eq!(info["commonDir"], s(&main.join(".git")));
     assert_eq!(info["mainRoot"], s(&main));
 
     let info = repo_info(&wt);
     assert_eq!(info["root"], s(&wt));
     // (git derives the registry name from the directory name.)
-    assert_eq!(info["gitDir"], s(&main.join(".git/worktrees/linked-wt")));
+    assert_eq!(
+        Path::new(info["gitDir"].as_str().unwrap()),
+        main.join(".git/worktrees/linked-wt")
+    );
     assert_eq!(info["commonDir"], s(&main.join(".git")));
     assert_eq!(info["mainRoot"], s(&main));
 
@@ -2455,14 +2479,20 @@ fn worktree_add_in_three_modes() {
     };
 
     // New branch, in a directory with a space whose parent doesn't exist yet.
-    let a = base.join("deep dir/new branch");
+    let a = base.join("deep dir").join("new branch");
     assert_eq!(add(&a, Some("feat/new"), "HEAD", false).unwrap(), s(&a));
-    assert_eq!(sh(&a, &["symbolic-ref", "--short", "HEAD"]).trim(), "feat/new");
+    assert_eq!(
+        sh(&a, &["symbolic-ref", "--short", "HEAD"]).trim(),
+        "feat/new"
+    );
     // Existing local branch, into an existing empty directory.
     let b = base.join("existing");
     std::fs::create_dir_all(&b).unwrap();
     assert_eq!(add(&b, None, "existing", false).unwrap(), s(&b));
-    assert_eq!(sh(&b, &["symbolic-ref", "--short", "HEAD"]).trim(), "existing");
+    assert_eq!(
+        sh(&b, &["symbolic-ref", "--short", "HEAD"]).trim(),
+        "existing"
+    );
     // Detached.
     let c = base.join("detached");
     assert_eq!(add(&c, None, "v1", true).unwrap(), s(&c));
@@ -2493,16 +2523,31 @@ fn worktree_add_in_three_modes() {
     // Refused before git runs.
     let n = list.len();
     let fresh = base.join("fresh");
-    assert!(add(&a, Some("other"), "HEAD", false).is_err(), "non-empty dir");
-    assert!(add(&main.join("a.txt"), Some("other"), "HEAD", false).is_err(), "a file");
+    assert!(
+        add(&a, Some("other"), "HEAD", false).is_err(),
+        "non-empty dir"
+    );
+    assert!(
+        add(&main.join("a.txt"), Some("other"), "HEAD", false).is_err(),
+        "a file"
+    );
     assert!(add(Path::new("relative/wt"), Some("other"), "HEAD", false).is_err());
     assert!(add(Path::new("--force"), Some("other"), "HEAD", false).is_err());
     assert!(add(Path::new("-b"), None, "existing", true).is_err());
     assert!(add(&base.join("x/../y"), Some("other"), "HEAD", false).is_err());
-    assert!(add(&fresh, Some("other"), "--detach", false).is_err(), "option-like start");
-    assert!(add(&fresh, Some("-f"), "HEAD", false).is_err(), "option-like branch");
+    assert!(
+        add(&fresh, Some("other"), "--detach", false).is_err(),
+        "option-like start"
+    );
+    assert!(
+        add(&fresh, Some("-f"), "HEAD", false).is_err(),
+        "option-like branch"
+    );
     assert!(add(&fresh, Some("bad name"), "HEAD", false).is_err());
-    assert!(add(&fresh, Some("other"), "HEAD", true).is_err(), "branch + detach");
+    assert!(
+        add(&fresh, Some("other"), "HEAD", true).is_err(),
+        "branch + detach"
+    );
     // Not a local branch: would silently detach.
     assert!(add(&fresh, None, "v1", false).is_err());
     assert!(add(&fresh, None, "HEAD", false).is_err());
@@ -2522,7 +2567,17 @@ fn worktree_remove_lock_unlock_prune() {
     let r = s(&main);
     let wt = |name: &str| base.join(name);
     for name in ["clean", "dirty", "self", "lock me", "gone"] {
-        sh(&main, &["worktree", "add", "-q", "-b", name.replace(' ', "-").as_str(), &s(&wt(name))]);
+        sh(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                name.replace(' ', "-").as_str(),
+                &s(&wt(name)),
+            ],
+        );
     }
     let remove = |repo: &str, path: &Path, force: bool| {
         act(
@@ -2571,15 +2626,22 @@ fn worktree_remove_lock_unlock_prune() {
             serde_json::json!({"type": "worktreeLock", "path": s(path), "reason": reason}),
         )
     };
-    let unlock =
-        |path: &Path| act(&r, serde_json::json!({"type": "worktreeUnlock", "path": s(path)}));
+    let unlock = |path: &Path| {
+        act(
+            &r,
+            serde_json::json!({"type": "worktreeUnlock", "path": s(path)}),
+        )
+    };
     lock(&wt("lock me"), Some("  --reason looks like an option  ")).unwrap();
     let w = listed(&wt("lock me")).unwrap();
     assert_eq!(w["locked"], true);
     assert_eq!(w["lockReason"], "--reason looks like an option");
     assert!(lock(&wt("lock me"), None).is_err(), "already locked");
     assert!(remove(&r, &wt("lock me"), false).is_err());
-    assert!(remove(&r, &wt("lock me"), true).is_err(), "single --force keeps locks");
+    assert!(
+        remove(&r, &wt("lock me"), true).is_err(),
+        "single --force keeps locks"
+    );
     assert!(wt("lock me").exists());
     unlock(&wt("lock me")).unwrap();
     assert_eq!(listed(&wt("lock me")).unwrap()["locked"], false);
@@ -2606,9 +2668,15 @@ fn worktree_remove_lock_unlock_prune() {
     let out = act(&r, serde_json::json!({"type": "worktreePrune"})).unwrap();
     assert!(out.contains("gone"), "{out}");
     assert!(listed(&wt("gone")).is_none());
-    assert_eq!(act(&r, serde_json::json!({"type": "worktreePrune"})).unwrap(), "");
+    assert_eq!(
+        act(&r, serde_json::json!({"type": "worktreePrune"})).unwrap(),
+        ""
+    );
     // A prunable entry can also be removed directly.
-    sh(&main, &["worktree", "add", "-q", "--detach", &s(&wt("gone2"))]);
+    sh(
+        &main,
+        &["worktree", "add", "-q", "--detach", &s(&wt("gone2"))],
+    );
     std::fs::remove_dir_all(wt("gone2")).unwrap();
     remove(&r, &wt("gone2"), false).unwrap();
     assert!(listed(&wt("gone2")).is_none());

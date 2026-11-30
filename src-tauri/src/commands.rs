@@ -380,7 +380,19 @@ fn git_dir(repo: &Path) -> PathBuf {
 fn canonical(p: &Path) -> PathBuf {
     std::fs::canonicalize(p)
         .map(v::simplify)
-        .unwrap_or_else(|_| v::simplify(p.to_path_buf()))
+        .unwrap_or_else(|_| native_separators(v::simplify(p.to_path_buf())))
+}
+
+/// A path that cannot be canonicalized (its directory is gone) still gets the
+/// platform's separators: git prints `C:/x/y` on Windows, canonical paths are `C:\x\y`,
+/// and the two must compare equal as strings in the UI.
+fn native_separators(p: PathBuf) -> PathBuf {
+    if cfg!(windows) {
+        // `/` is never part of a file name on Windows
+        PathBuf::from(p.to_string_lossy().replace('/', "\\"))
+    } else {
+        p
+    }
 }
 
 /// The common git dir from what `git rev-parse --git-common-dir` printed in `repo`
@@ -468,9 +480,7 @@ fn parse_worktrees(out: &str, nul: bool) -> Vec<WorktreeInfo> {
         };
         match key {
             "HEAD" => w.head = Some(val.to_string()),
-            "branch" => {
-                w.branch = Some(val.strip_prefix("refs/heads/").unwrap_or(val).to_string())
-            }
+            "branch" => w.branch = Some(val.strip_prefix("refs/heads/").unwrap_or(val).to_string()),
             "detached" => w.detached = true,
             "bare" => w.bare = true,
             "locked" => {
@@ -3291,7 +3301,10 @@ mod tests {
         assert!(parse_worktrees("", false).is_empty());
         // No trailing separator.
         assert_eq!(parse_worktrees("worktree /a\nHEAD x", false).len(), 1);
-        assert_eq!(unquote_c_style(r#""a\tb \"q\" \\ \344\270\255""#), "a\tb \"q\" \\ 中");
+        assert_eq!(
+            unquote_c_style(r#""a\tb \"q\" \\ \344\270\255""#),
+            "a\tb \"q\" \\ 中"
+        );
         assert_eq!(unquote_c_style("plain reason"), "plain reason");
         assert_eq!(unquote_c_style("\"open"), "\"open");
         let json = serde_json::to_value(&parse_worktrees(z, true)[2]).unwrap();
