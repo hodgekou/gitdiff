@@ -64,7 +64,13 @@ export type MenuItem =
       hint?: string;
       submenu?: MenuItem[];
     };
-interface MenuState { x: number; y: number; items: MenuItem[] }
+interface MenuState {
+  x: number;
+  y: number;
+  items: MenuItem[];
+  /** Element that had focus when the menu was asked for; focus returns to it when the menu closes. */
+  from: HTMLElement | null;
+}
 const useMenu = create<{ menu: MenuState | null; set: (m: MenuState | null) => void }>((set) => ({
   menu: null,
   set: (menu) => set({ menu }),
@@ -74,7 +80,11 @@ const useMenu = create<{ menu: MenuState | null; set: (m: MenuState | null) => v
 export function showMenu(e: { clientX: number; clientY: number; preventDefault?: () => void; stopPropagation?: () => void }, items: MenuItem[]) {
   e.preventDefault?.();
   e.stopPropagation?.();
-  useMenu.getState().set({ x: e.clientX, y: e.clientY, items });
+  // Recorded here, before the menu mounts: the menu focuses itself in an effect that runs before any
+  // effect of its parent, so by then the trigger (a button opened with Enter) no longer has focus.
+  const now = document.activeElement;
+  const from = now instanceof HTMLElement && now !== document.body && !now.closest(".menu") ? now : (useMenu.getState().menu?.from ?? null);
+  useMenu.getState().set({ x: e.clientX, y: e.clientY, items, from });
 }
 export const closeMenu = () => useMenu.getState().set(null);
 
@@ -226,12 +236,14 @@ function ContextMenu() {
   // Focus moves into the menu while it is open; give it back afterwards (graph / file list keyboard
   // navigation continues) unless something else took it meanwhile. A dialog opened by the item mounts after
   // this cleanup, so it records the restored element as the one to return focus to.
+  // The element comes from showMenu, which reads it before the menu takes focus.
   const restore = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (menu) restore.current = menu.from;
+  }, [menu]);
   const isOpen = !!menu;
   useEffect(() => {
     if (!isOpen) return;
-    const prev = document.activeElement;
-    restore.current = prev instanceof HTMLElement && prev !== document.body && !prev.closest(".menu") ? prev : null;
     return () => {
       const el = restore.current;
       restore.current = null;
