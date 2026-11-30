@@ -178,3 +178,15 @@ test("default account: kept when well-formed, dropped otherwise", () => {
     assert.equal(migrateSettings({ defaultAccount: bad }).defaultAccount, null, JSON.stringify(bad));
   }
 });
+
+test("worktree column settings: width clamped, hidden columns sanitised", () => {
+  const d = migrateSettings({});
+  assert.equal(d.worktreeWidth, DEFAULTS.worktreeWidth);
+  assert.deepEqual(d.hiddenColumns, []);
+  const s = migrateSettings({ worktreeWidth: 5, hiddenColumns: ["sha", "bogus", "worktree", 7] });
+  assert.equal(s.worktreeWidth, 40);
+  assert.deepEqual(s.hiddenColumns, ["worktree", "sha"]);
+  // hiding every column would leave an empty table: treated as "nothing hidden"
+  const all = migrateSettings({ hiddenColumns: ["worktree", "ref", "graph", "message", "author", "date", "sha"] });
+  assert.deepEqual(all.hiddenColumns, []);
+});

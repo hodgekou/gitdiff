@@ -97,3 +97,39 @@
   flex: none; margin-left: 6px; padding: 0 5px; border-radius: 8px; line-height: 16px;
   background: var(--bg-active); color: var(--fg); text-transform: none; letter-spacing: 0; cursor: help;
 }
+
+/* ---------------------------------------------------------------- worktree column, column menu, "new changes" entry */
+.cg-fill { flex: 1; min-width: 0; }
+.cg-wtcell { gap: 4px; }
+/* A worktree is a folder, not a ref: rounded, green, UI font — unlike the branch pills next to it. */
+.cg-wt {
+  flex: 0 1 auto; min-width: 0; height: 20px; padding: 0 9px 0 6px;
+  display: inline-flex; align-items: center; gap: 4px;
+  border: 1px solid var(--wt-border); border-radius: 10px; background: var(--wt-bg); color: var(--wt-fg);
+  font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+.cg-wt:hover { background: var(--wt-here-bg); }
+.cg-wt.here { background: var(--wt-here-bg); box-shadow: 0 0 0 2px var(--wt-border); }
+.cg-wt.gone { background: var(--wt-gone-bg); border-color: var(--border-strong); color: var(--wt-gone-fg); font-weight: 400; }
+.cg-wt-icon { flex: none; }
+.cg-wt-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cg-wt .wt-dot { width: 6px; height: 6px; }
+.cg-wt-more {
+  flex: none; height: 20px; padding: 0 6px; border: 1px solid var(--wt-border); border-radius: 10px;
+  background: transparent; color: var(--wt-fg); font-size: 11px; font-weight: 600;
+}
+.cg-wt-more:hover { background: var(--wt-bg); }
+.cg-header { position: relative; }
+.cg-colbtn {
+  position: absolute; top: 5px; width: 22px; height: 22px; padding: 0; z-index: 4;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid transparent; border-radius: 5px; background: var(--bg); color: var(--fg-faint); opacity: 0;
+  transition: opacity var(--ease);
+}
+.cg-header:hover .cg-colbtn, .cg-colbtn:focus-visible { opacity: 1; }
+.cg-colbtn:hover { border-color: var(--border-strong); color: var(--fg); }
+.cg-fresh {
+  flex: none; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--border); background: var(--bg-soft); font-size: var(--fs-small);
+}
+.cg-wip-clean { color: var(--fg-faint); }

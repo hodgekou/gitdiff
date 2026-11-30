@@ -1,8 +1,8 @@
-// Left panel: local/remote branches, stashes, tags, submodules. Collapses into an icon rail.
+// Left panel: worktrees, local/remote branches, stashes, tags, submodules. Collapses into an icon rail.
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
   Archive, Check, ChevronDown, ChevronRight, Cloud, CloudOff, Eye, EyeOff, Folder, FolderOpen, GitBranch, Globe,
-  Laptop, Layers, PanelLeftClose, PanelLeftOpen, Plus, Search, Tag, X,
+  FolderGit2, Laptop, Layers, PanelLeftClose, PanelLeftOpen, Plus, Search, Tag, X,
 } from "lucide-react";
 import type { RefInfo, RepoState, StashInfo } from "../api/git";
 import { useRepos } from "../store/repo";
@@ -19,9 +19,13 @@ import {
 } from "./sidebar/menus";
 import { useT } from "../i18n";
 import { m } from "../i18n/locales/sidebar";
+import { m as wm } from "../i18n/locales/worktree";
+import { WorktreeRow, worktreeSectionMenu } from "./sidebar/Worktrees";
+import { addWorktree } from "../store/worktreeOps";
+import { baseName } from "../lib/worktree";
 import "../styles/sidebar.css";
 
-type SectionKey = "local" | "remote" | "stashes" | "tags" | "submodules";
+type SectionKey = "worktrees" | "local" | "remote" | "stashes" | "tags" | "submodules";
 const SECTIONS_KEY = "gitdiff.sidebar.sections.v1";
 
 function loadSections(): Partial<Record<SectionKey, boolean>> {
@@ -91,6 +95,7 @@ export default function Sidebar() {
 // ---------------------------------------------------------------- collapsed rail
 function Rail({ state }: { state: RepoState | null }) {
   const t = useT(m);
+  const wt = useT(wm);
   const set = useSettings((s) => s.set);
   const g = useMemo(() => groupRefs(state), [state]);
   useEffect(() => {
@@ -113,6 +118,8 @@ function Rail({ state }: { state: RepoState | null }) {
     { key: "tags", icon: <Tag size={20} />, count: g.tags.length, title: t("railTags") },
   ];
   if (state?.submodules.length) items.push({ key: "submodules", icon: <Layers size={20} />, count: state.submodules.length, title: t("railSubmodules") });
+  // only for repositories that use worktrees (the list is empty otherwise)
+  if (state?.worktrees?.length) items.unshift({ key: "worktrees", icon: <FolderGit2 size={20} />, count: state.worktrees.length, title: wt("railTitle") });
   return (
     <div className="sb-rail">
       <button className="sb-rail-toggle" title={t("expandSidebar")} onClick={() => set({ sidebarCollapsed: false })}>
@@ -153,6 +160,7 @@ function flattenTree(nodes: TreeNode<RefInfo>[], depth: number, prefix: string, 
 
 function Panel({ root, state }: { root: string; state: RepoState | null }) {
   const t = useT(m);
+  const wt = useT(wm);
   const set = useSettings((s) => s.set);
   const hiddenList = useSettings((s) => s.hiddenRefs[root]);
   // Panel is keyed by root: state starts from this repo's memory and is written back on change.
@@ -183,9 +191,10 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
       tags: g.tags.filter((r) => match(r.name)),
       stashes: (state?.stashes ?? []).filter((s) => match(s.message) || match(`stash@{${s.index}}`)),
       submodules: (state?.submodules ?? []).filter(match),
+      worktrees: (state?.worktrees ?? []).filter((w) => match(baseName(w.path)) || match(w.branch ?? "")),
     };
   }, [g, state, needle]);
-  const { local, remote, tags, stashes, submodules } = filtered;
+  const { local, remote, tags, stashes, submodules, worktrees } = filtered;
 
   const { visibleCount, total } = useMemo(() => {
     const all = [...g.local, ...g.remote, ...g.tags];
@@ -369,6 +378,28 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
         )}
       </div>
       <div className="sb-scroll" ref={scrollRef}>
+        <Section k="worktrees" icon={<FolderGit2 size={16} />} title={wt("section")} count={String(needle ? worktrees.length : state?.worktrees?.length ?? 0)} open={isOpen("worktrees")} onToggle={toggleSection}
+          onContextMenu={(e) => showMenu(e, worktreeSectionMenu(root))}
+          action={
+            <button
+              className="sb-section-action"
+              title={wt("add")}
+              aria-label={wt("add")}
+              onClick={(e) => {
+                e.stopPropagation();
+                void addWorktree(root);
+              }}
+            >
+              <Plus size={15} />
+            </button>
+          }
+        >
+          {worktrees.length ? (
+            worktrees.map((w) => <WorktreeRow key={w.path} root={root} wt={w} paddingLeft={indent(0)} />)
+          ) : (
+            <div className="sb-empty">{needle ? t("emptyNoMatch") : wt("empty")}</div>
+          )}
+        </Section>
         <Section k="local" icon={<Laptop size={16} />} title={t("sectionLocal")} count={countLabel(local, g.local)} open={localOpen} onToggle={toggleSection}>
           {localRows.length ? <RowList rows={localRows} render={renderRow} /> : <Empty filtered={!!needle} />}
         </Section>

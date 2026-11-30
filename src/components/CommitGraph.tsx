@@ -1,9 +1,10 @@
-// Commit graph: virtualized table (BRANCH/TAG | GRAPH | MESSAGE | AUTHOR | DATE | SHA) with the
-// lane graph drawn on a canvas covering only the visible rows of the GRAPH column.
+// Commit graph: virtualized table (WORKTREE | BRANCH/TAG | GRAPH | MESSAGE | AUTHOR | DATE | SHA) with
+// the lane graph drawn on a canvas covering only the visible rows of the GRAPH column. WORKTREE only
+// exists while the repository has linked worktrees; every column can be hidden from the header menu.
 import "../styles/graph.css";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
-import { Archive, GitCommitHorizontal, Loader2, Pencil } from "lucide-react";
-import type { Commit, StashInfo } from "../api/git";
+import { Archive, Check, Columns3, GitCommitHorizontal, Loader2, Pencil, X } from "lucide-react";
+import type { Commit, StashInfo, WorktreeInfo } from "../api/git";
 import { computeGraph, type GraphLayout } from "../lib/graph";
 import { refMemo } from "../lib/refMemo";
 import { scrollStep, stepWindow } from "../lib/rowWindow";
@@ -16,9 +17,13 @@ import { showMenu } from "./ui";
 import { buildItems, changeCount, groupRefs, itemMatches, selectionKey, type GraphItem, type RefGroup } from "./graph/model";
 import { drawGraph, fitLaneWidth, graphWidthFor, visibleLanes, LANE_W, MIN_LANE_W } from "./graph/draw";
 import { RefCell } from "./graph/RefCell";
+import { WorktreeCell } from "./graph/WorktreeCell";
+import { useUnread, clearFresh } from "../store/unread";
+import { baseName, toggleHiddenColumn, worktreesByHead, GRAPH_COLUMNS, type GraphColumn } from "../lib/worktree";
+import { m as wm } from "../i18n/locales/worktree";
 import { rowMenu } from "./graph/menus";
 import { cssVar, fontOf, refCellWidth, textWidth, widestText } from "./graph/measure";
-import { autoFitWidth, baseColumns, dragWidth, fitColumns, settleColumns, type ColKey } from "../lib/columns";
+import { autoFitWidth, baseColumns, dragWidth, fitColumns, settleColumns, MAX_COL, MIN_COL, type ColKey } from "../lib/columns";
 import { useT } from "../i18n";
 import { m } from "../i18n/locales/graph";
 
@@ -30,6 +35,9 @@ const AUTOFIT_SCAN = 5000;
 const EMPTY_COMMITS: Commit[] = [];
 const EMPTY_STASHES: StashInfo[] = [];
 const EMPTY_GROUPS = new Map<string, RefGroup[]>();
+const EMPTY_WORKTREES: WorktreeInfo[] = [];
+/** A resizable column: one of the stored `Columns`, or the WORKTREE column (its own setting). */
+type SizeCol = ColKey | "worktree";
 /** scrollTop per repo, so switching tabs keeps the position */
 const scrollMemory = new Map<string, number>();
 /**
@@ -69,9 +77,13 @@ export default function CommitGraph() {
 
 function GraphView({ root }: { root: string }) {
   const t = useT(m);
+  const wt = useT(wm);
   const repo = useRepos((s) => s.repos[root]);
   const userCols = useSettings((s) => s.columns);
+  const worktreeWidth = useSettings((s) => s.worktreeWidth);
+  const hiddenCols = useSettings((s) => s.hiddenColumns);
   const hiddenList = useSettings((s) => s.hiddenRefs[root]);
+  const fresh = useUnread((s) => !!s.fresh[root]);
   const dpr = useDevicePixelRatio();
 
   const commits = repo?.commits ?? EMPTY_COMMITS;
@@ -79,7 +91,12 @@ function GraphView({ root }: { root: string }) {
   const stashes = state?.stashes ?? EMPTY_STASHES;
   const headSha = state?.head.sha ?? null;
   const wipCount = changeCount(repo?.status ?? null);
-  const hasWip = wipCount > 0;
+  // Worktrees: empty unless the repository has linked ones, and then the column does not exist at all.
+  const worktrees = state?.worktrees ?? EMPTY_WORKTREES;
+  const hasWorktrees = worktrees.length > 0;
+  // With linked worktrees the top row is always there, even when clean: it is where this tab's own
+  // worktree shows (its HEAD commit can be hundreds of rows down, out of sight).
+  const hasWip = wipCount > 0 || hasWorktrees;
 
   // Structure only depends on commits, stash shas, WIP presence and HEAD (status refreshes
   // often; the 50k-row layout must not be recomputed for every file change).
@@ -98,6 +115,12 @@ function GraphView({ root }: { root: string }) {
     () => (state ? groupRefs(state.refs, new Set(hiddenList ?? [])) : EMPTY_GROUPS),
     [state, hiddenList],
   );
+  const wtByHead = useMemo(() => worktreesByHead(worktrees), [worktrees]);
+  const currentWt = useMemo(() => worktrees.filter((w) => w.isCurrent), [worktrees]);
+  const wtW = hasWorktrees && !hiddenCols.includes("worktree") ? worktreeWidth : 0;
+  const noMessage = hiddenCols.includes("message");
+  /** hidden columns among the stored `Columns` */
+  const hiddenKeys = useMemo(() => hiddenCols.filter((k): k is ColKey => k !== "worktree" && k !== "message"), [hiddenCols]);
 
   const selectedIndex = indexByKey.get(selectionKey(repo?.selection ?? null) ?? "") ?? -1;
   const query = (repo?.search ?? "").trim().toLowerCase();
@@ -139,41 +162,55 @@ function GraphView({ root }: { root: string }) {
   // ------------------------------------------------------------ columns
   // Effective widths for the viewport (lib/columns.ts): the user's widths win; columns only give way
   // when the message column would get too narrow, never the one being dragged.
-  const [dragCol, setDragCol] = useState<ColKey | null>(null);
+  const [dragCol, setDragCol] = useState<SizeCol | null>(null);
   const graphNeeded = graphWidthFor(layout.maxWidth, LANE_W);
   const graphCompressed = graphWidthFor(layout.maxWidth, MIN_LANE_W);
   const cols = useMemo(
-    () => fitColumns({ user: userCols, width: viewW, graphNeeded, graphCompressed, active: dragCol }),
-    [userCols, viewW, graphNeeded, graphCompressed, dragCol],
+    () =>
+      fitColumns({
+        user: userCols, width: viewW, graphNeeded, graphCompressed,
+        active: dragCol === "worktree" ? null : dragCol, hidden: hiddenKeys, reserved: wtW, noMessage,
+      }),
+    [userCols, viewW, graphNeeded, graphCompressed, dragCol, hiddenKeys, wtW, noMessage],
   );
   // Latest values for the (stable) resize callbacks.
-  const live = useRef({ cols, viewW, graphNeeded, graphCompressed, items, refsBySha });
+  const live = useRef({ cols, viewW, graphNeeded, graphCompressed, items, refsBySha, hiddenKeys, wtW, noMessage, worktrees });
   useLayoutEffect(() => {
-    live.current = { cols, viewW, graphNeeded, graphCompressed, items, refsBySha };
+    live.current = { cols, viewW, graphNeeded, graphCompressed, items, refsBySha, hiddenKeys, wtW, noMessage, worktrees };
   });
 
   const resize = useMemo<ResizeApi>(() => {
     const store = () => useSettings.getState();
     /** Persist `col` (and every column the fit had to narrow for it) as the user's widths. */
     const settle = (col: ColKey) => {
-      const { viewW: width, graphNeeded: needed, graphCompressed: compressed } = live.current;
+      const { viewW: width, graphNeeded: needed, graphCompressed: compressed, hiddenKeys: hidden, wtW: reserved, noMessage: noMsg } = live.current;
       const user = store().columns;
       const base = baseColumns(user, needed, compressed);
-      const fitted = fitColumns({ user, width, graphNeeded: needed, graphCompressed: compressed, active: col });
-      store().set({ columns: settleColumns(user, fitted, base, col) });
+      const fitted = fitColumns({ user, width, graphNeeded: needed, graphCompressed: compressed, active: col, hidden, reserved, noMessage: noMsg });
+      store().set({ columns: settleColumns(user, fitted, base, col, hidden) });
     };
     return {
-      startWidth: (col) => live.current.cols[col],
+      startWidth: (col) => (col === "worktree" ? live.current.wtW : live.current.cols[col]),
       move: (col, w) => {
         setDragCol(col);
+        if (col === "worktree") {
+          if (store().worktreeWidth !== w) store().set({ worktreeWidth: w });
+          return;
+        }
         const cur = store().columns;
         if (cur[col] !== w) store().set({ columns: { ...cur, [col]: w } });
       },
       end: (col) => {
-        settle(col);
+        // (the worktree width is its own setting: the other columns just give way while it is shown)
+        if (col !== "worktree") settle(col);
         setDragCol(null);
       },
       autoFit: (col) => {
+        if (col === "worktree") {
+          const need = worktreeContentWidth(scroller.current, live.current.worktrees);
+          store().set({ worktreeWidth: Math.max(MIN_COL, Math.min(MAX_COL, Math.ceil(need))) });
+          return;
+        }
         const w = autoFitWidth(col, contentWidth(col, scroller.current, live.current));
         store().set({ columns: { ...store().columns, [col]: w } });
         settle(col);
@@ -198,7 +235,7 @@ function GraphView({ root }: { root: string }) {
   // ------------------------------------------------------------ canvas
   useLayoutEffect(() => {
     const cv = canvas.current;
-    if (!cv || end <= start) return;
+    if (!cv || end <= start || cols.graph <= 0) return;
     if (bgCache.current?.tick !== themeTick)
       bgCache.current = { tick: themeTick, bg: getComputedStyle(cv).getPropertyValue("--bg").trim() || "#ffffff" };
     drawGraph({
@@ -277,6 +314,33 @@ function GraphView({ root }: { root: string }) {
     ensureVisible(next, false);
   };
 
+  // ------------------------------------------------------------ column visibility
+  const showColumnMenu = (e: { clientX: number; clientY: number; preventDefault?: () => void; stopPropagation?: () => void }) => {
+    const labels: Record<GraphColumn, string> = {
+      worktree: wm.t("colWorktree"), ref: m.t("colRef"), graph: m.t("colGraph"), message: m.t("colMessage"),
+      author: m.t("colAuthor"), date: m.t("colDate"), sha: m.t("colSha"),
+    };
+    // a repository without linked worktrees has no WORKTREE column to offer
+    const offered = GRAPH_COLUMNS.filter((k) => k !== "worktree" || hasWorktrees);
+    const visible = offered.filter((k) => !hiddenCols.includes(k));
+    showMenu(
+      e,
+      offered.map((k) => {
+        const on = !hiddenCols.includes(k);
+        return {
+          label: labels[k],
+          icon: on ? <Check size={16} /> : <span style={{ width: 16 }} />,
+          // the last column on screen stays
+          disabled: on && visible.length <= 1,
+          onClick: () => useSettings.getState().set({ hiddenColumns: toggleHiddenColumn(hiddenCols, k) }),
+        };
+      }),
+    );
+  };
+  const header = (scrollbar: number, lanesHidden: number) => (
+    <Header cols={cols} wtW={wtW} noMessage={noMessage} scrollbarW={scrollbar} hiddenLanes={lanesHidden} resize={resize} onMenu={showColumnMenu} />
+  );
+
   const [loadingMore, setLoadingMore] = useState(false);
   const loadMore = async () => {
     setLoadingMore(true);
@@ -293,7 +357,7 @@ function GraphView({ root }: { root: string }) {
   if (items.length === 0) {
     return (
       <div className="cg">
-        <Header cols={cols} scrollbarW={0} hiddenLanes={0} resize={resize} />
+        {header(0, 0)}
         {repo.loading ? (
           <div className="empty">
             <Loader2 size={18} className="spin" />
@@ -324,6 +388,9 @@ function GraphView({ root }: { root: string }) {
         cols={cols}
         color={laneColor(layout.rows[i].lane)}
         groups={it.kind === "commit" ? refsBySha.get(it.key) : undefined}
+        wtW={wtW}
+        noMessage={noMessage}
+        worktrees={wtW > 0 ? (it.kind === "wip" ? currentWt : it.kind === "commit" ? wtByHead.get(it.key) : undefined) : undefined}
         selected={i === selectedIndex}
         dim={isDimmed(i)}
         wipCount={it.kind === "wip" ? wipCount : 0}
@@ -333,7 +400,21 @@ function GraphView({ root }: { root: string }) {
 
   return (
     <div className="cg">
-      <Header cols={cols} scrollbarW={scrollbarW} hiddenLanes={hiddenLanes} resize={resize} />
+      {header(scrollbarW, hiddenLanes)}
+      {fresh && repo.selection?.kind !== "wip" && (
+        // The tab came back to the commit it was left on; this is the one click to what changed meanwhile.
+        <div className="cg-fresh" role="status">
+          <span className="wt-dot" />
+          <span>{wt("freshBanner")}</span>
+          <button className="btn btn-sm" onClick={() => repos().select(root, { kind: "wip" }, true)}>
+            {wt("freshShow")}
+          </button>
+          <span className="spacer" />
+          <button className="icon-btn" title={wt("freshDismiss")} aria-label={wt("freshDismiss")} onClick={() => clearFresh(root)}>
+            <X size={15} />
+          </button>
+        </div>
+      )}
       <div
         className="cg-body"
         ref={scroller}
@@ -349,11 +430,11 @@ function GraphView({ root }: { root: string }) {
       >
         <div className="cg-inner" style={{ height: total * rowH }}>
           {rows}
-          {end > start && (
+          {end > start && cols.graph > 0 && (
             <canvas
               ref={canvas}
               className="cg-canvas"
-              style={{ left: cols.ref, top: start * rowH, width: cols.graph, height: (end - start) * rowH }}
+              style={{ left: wtW + cols.ref, top: start * rowH, width: cols.graph, height: (end - start) * rowH }}
             />
           )}
           {hasMore && (
@@ -382,15 +463,24 @@ interface RowProps {
   cols: Columns;
   color: string;
   groups: RefGroup[] | undefined;
+  /** width of the WORKTREE column (0 = not shown) */
+  wtW: number;
+  noMessage: boolean;
+  /** worktrees that have this row checked out (the tab's own worktree on the WIP row) */
+  worktrees: WorktreeInfo[] | undefined;
   selected: boolean;
   dim: boolean;
   wipCount: number;
 }
 
-const Row = memo(function Row({ root, index, item, top, rowH, cols, color, groups, selected, dim, wipCount }: RowProps) {
+const Row = memo(function Row({ root, index, item, top, rowH, cols, color, groups, wtW, noMessage, worktrees, selected, dim, wipCount }: RowProps) {
   const t = useT(m);
+  const wt = useT(wm);
   let message, author = "", date = "", shortDate = "", sha = "", title: string | undefined;
-  if (item.kind === "wip") {
+  if (item.kind === "wip" && wipCount === 0) {
+    // only shown for repositories with linked worktrees (see hasWip in GraphView)
+    message = <span className="cg-wip-clean">{wt("wipClean")}</span>;
+  } else if (item.kind === "wip") {
     message = (
       <>
         <span className="cg-wip-label">{t("wipLabel")}</span>
@@ -425,26 +515,43 @@ const Row = memo(function Row({ root, index, item, top, rowH, cols, color, group
   const style: CSSProperties = { top, height: rowH };
   return (
     <div className={cls} data-row={index} style={style}>
-      <div className="cg-cell cg-ref" style={{ width: cols.ref }}>
-        {groups && groups.length > 0 && <RefCell root={root} groups={groups} color={color} />}
-      </div>
-      <div className="cg-cell cg-graph" style={{ width: cols.graph }} />
-      <div className="cg-cell cg-msg" style={{ borderLeftColor: color }} title={title}>
-        {message}
-      </div>
-      <div className="cg-cell cg-author ellipsis" style={{ width: cols.author }} title={author || undefined}>
-        {author}
-      </div>
-      <div
-        className="cg-cell cg-date ellipsis"
-        style={{ width: cols.date }}
-        title={item.kind === "commit" ? t("dateTitle", { author: formatDate(item.commit.time), committer: date }) : undefined}
-      >
-        {shortDate}
-      </div>
-      <div className="cg-cell cg-sha mono" style={{ width: cols.sha }}>
-        {sha}
-      </div>
+      {wtW > 0 && (
+        <div className="cg-cell cg-wtcell" style={{ width: wtW }}>
+          {worktrees && worktrees.length > 0 && <WorktreeCell root={root} list={worktrees} />}
+        </div>
+      )}
+      {cols.ref > 0 && (
+        <div className="cg-cell cg-ref" style={{ width: cols.ref }}>
+          {groups && groups.length > 0 && <RefCell root={root} groups={groups} color={color} />}
+        </div>
+      )}
+      {cols.graph > 0 && <div className="cg-cell cg-graph" style={{ width: cols.graph }} />}
+      {noMessage ? (
+        <div className="cg-fill" />
+      ) : (
+        <div className="cg-cell cg-msg" style={{ borderLeftColor: color }} title={title}>
+          {message}
+        </div>
+      )}
+      {cols.author > 0 && (
+        <div className="cg-cell cg-author ellipsis" style={{ width: cols.author }} title={author || undefined}>
+          {author}
+        </div>
+      )}
+      {cols.date > 0 && (
+        <div
+          className="cg-cell cg-date ellipsis"
+          style={{ width: cols.date }}
+          title={item.kind === "commit" ? t("dateTitle", { author: formatDate(item.commit.time), committer: date }) : undefined}
+        >
+          {shortDate}
+        </div>
+      )}
+      {cols.sha > 0 && (
+        <div className="cg-cell cg-sha mono" style={{ width: cols.sha }}>
+          {sha}
+        </div>
+      )}
     </div>
   );
 });
@@ -453,49 +560,86 @@ const Row = memo(function Row({ root, index, item, top, rowH, cols, color, group
 
 interface ResizeApi {
   /** effective width of `col` when a drag starts */
-  startWidth: (col: ColKey) => number;
+  startWidth: (col: SizeCol) => number;
   /** new stored width while dragging */
-  move: (col: ColKey, w: number) => void;
+  move: (col: SizeCol, w: number) => void;
   /** drag finished (only called if the pointer actually moved) */
-  end: (col: ColKey) => void;
+  end: (col: SizeCol) => void;
   /** double-click on the handle: fit the column to its content */
-  autoFit: (col: ColKey) => void;
+  autoFit: (col: SizeCol) => void;
 }
 
-function Header({ cols, scrollbarW, hiddenLanes, resize }: { cols: Columns; scrollbarW: number; hiddenLanes: number; resize: ResizeApi }) {
+function Header({
+  cols, wtW, noMessage, scrollbarW, hiddenLanes, resize, onMenu,
+}: {
+  cols: Columns; wtW: number; noMessage: boolean; scrollbarW: number; hiddenLanes: number; resize: ResizeApi;
+  /** open the "which columns are shown" menu (right-click anywhere on the header, or its button) */
+  onMenu: (e: ReactMouseEvent) => void;
+}) {
   const t = useT(m);
+  const wt = useT(wm);
   return (
-    <div className="cg-header" style={{ paddingRight: scrollbarW }}>
-      <div className="cg-hcell" style={{ width: cols.ref }}>
-        <span className="cg-hlabel">{t("colRef")}</span>
-        <ColResizer col="ref" edge="right" label={t("colRef")} api={resize} />
-      </div>
-      <div className="cg-hcell" style={{ width: cols.graph }}>
-        <span className="cg-hcontent">
-          <span className="cg-hlabel">{t("colGraph")}</span>
-          {hiddenLanes > 0 && (
-            <span className="cg-lanes-hidden" title={t("lanesHidden", { n: hiddenLanes })}>
-              +{hiddenLanes}
-            </span>
-          )}
-        </span>
-        <ColResizer col="graph" edge="right" label={t("colGraph")} api={resize} />
-      </div>
-      <div className="cg-hcell cg-hmsg">
-        <span className="cg-hlabel">{t("colMessage")}</span>
-      </div>
-      <div className="cg-hcell" style={{ width: cols.author }}>
-        <ColResizer col="author" edge="left" label={t("colAuthor")} api={resize} />
-        <span className="cg-hlabel">{t("colAuthor")}</span>
-      </div>
-      <div className="cg-hcell" style={{ width: cols.date }}>
-        <ColResizer col="date" edge="left" label={t("colDate")} api={resize} />
-        <span className="cg-hlabel">{t("colDate")}</span>
-      </div>
-      <div className="cg-hcell" style={{ width: cols.sha }}>
-        <ColResizer col="sha" edge="left" label={t("colSha")} api={resize} />
-        <span className="cg-hlabel">{t("colSha")}</span>
-      </div>
+    <div className="cg-header" style={{ paddingRight: scrollbarW }} onContextMenu={onMenu}>
+      {wtW > 0 && (
+        <div className="cg-hcell" style={{ width: wtW }}>
+          <span className="cg-hlabel">{wt("colWorktree")}</span>
+          <ColResizer col="worktree" edge="right" label={wt("colWorktree")} api={resize} />
+        </div>
+      )}
+      {cols.ref > 0 && (
+        <div className="cg-hcell" style={{ width: cols.ref }}>
+          <span className="cg-hlabel">{t("colRef")}</span>
+          <ColResizer col="ref" edge="right" label={t("colRef")} api={resize} />
+        </div>
+      )}
+      {cols.graph > 0 && (
+        <div className="cg-hcell" style={{ width: cols.graph }}>
+          <span className="cg-hcontent">
+            <span className="cg-hlabel">{t("colGraph")}</span>
+            {hiddenLanes > 0 && (
+              <span className="cg-lanes-hidden" title={t("lanesHidden", { n: hiddenLanes })}>
+                +{hiddenLanes}
+              </span>
+            )}
+          </span>
+          <ColResizer col="graph" edge="right" label={t("colGraph")} api={resize} />
+        </div>
+      )}
+      {noMessage ? (
+        <div className="cg-fill" />
+      ) : (
+        <div className="cg-hcell cg-hmsg">
+          <span className="cg-hlabel">{t("colMessage")}</span>
+        </div>
+      )}
+      {cols.author > 0 && (
+        <div className="cg-hcell" style={{ width: cols.author }}>
+          <ColResizer col="author" edge="left" label={t("colAuthor")} api={resize} />
+          <span className="cg-hlabel">{t("colAuthor")}</span>
+        </div>
+      )}
+      {cols.date > 0 && (
+        <div className="cg-hcell" style={{ width: cols.date }}>
+          <ColResizer col="date" edge="left" label={t("colDate")} api={resize} />
+          <span className="cg-hlabel">{t("colDate")}</span>
+        </div>
+      )}
+      {cols.sha > 0 && (
+        <div className="cg-hcell" style={{ width: cols.sha }}>
+          <ColResizer col="sha" edge="left" label={t("colSha")} api={resize} />
+          <span className="cg-hlabel">{t("colSha")}</span>
+        </div>
+      )}
+      <button
+        className="cg-colbtn"
+        style={{ right: scrollbarW + 4 }}
+        title={wt("colMenuButton")}
+        aria-label={wt("colMenuButton")}
+        aria-haspopup="menu"
+        onClick={onMenu}
+      >
+        <Columns3 size={14} />
+      </button>
     </div>
   );
 }
@@ -505,7 +649,7 @@ function Header({ cols, scrollbarW, hiddenLanes, resize }: { cols: Columns; scro
  * their right edge, columns right of it from their left edge. Pointer capture keeps the drag
  * alive when the pointer leaves the handle (or the window); double-click auto-fits the column.
  */
-function ColResizer({ col, edge, label, api }: { col: ColKey; edge: "left" | "right"; label: string; api: ResizeApi }) {
+function ColResizer({ col, edge, label, api }: { col: SizeCol; edge: "left" | "right"; label: string; api: ResizeApi }) {
   const t = useT(m);
   return (
     <div
@@ -532,7 +676,8 @@ function ColResizer({ col, edge, label, api }: { col: ColKey; edge: "left" | "ri
           const dx = ev.clientX - startX;
           if (!moved && dx === 0) return; // a click (or the first half of a double-click) changes nothing
           moved = true;
-          api.move(col, dragWidth(col, startW, dx, edge));
+          // (the worktree column has the same limits as the ref column)
+          api.move(col, dragWidth(col === "worktree" ? "ref" : col, startW, dx, edge));
         };
         const finish = () => {
           if (done) return;
@@ -589,4 +734,12 @@ function contentWidth(
   }
   const first = items.find((it) => it.kind === "commit");
   return textWidth(first?.kind === "commit" ? shortSha(first.commit.sha) : "0000000", cellFont(".cg-sha")) + PAD;
+}
+
+/** Content width of the WORKTREE column for double-click auto-fit: the widest folder name as a chip. */
+function worktreeContentWidth(body: HTMLElement | null, worktrees: WorktreeInfo[]): number {
+  const el = body?.querySelector(".cg-wt-name");
+  const font = el ? fontOf(el) : `600 12px ${cssVar("--font-ui") || "sans-serif"}`;
+  // chip: icon + gaps + padding + border; cell padding
+  return widestText(worktrees.map((w) => baseName(w.path)), font, 16 + 38);
 }

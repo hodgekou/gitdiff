@@ -1,6 +1,6 @@
 // Context-menu builders for sidebar items.
 import {
-  ArrowDownToLine, ArrowUpFromLine, Check, Copy, Eye, EyeOff, GitBranchPlus, GitMerge, Pencil, CloudDownload, Plus, Trash2, Link,
+  ArrowDownToLine, ArrowUpFromLine, Check, Copy, Eye, EyeOff, FolderGit2, GitBranchPlus, GitMerge, Pencil, CloudDownload, Plus, Trash2, Link,
 } from "lucide-react";
 import { git, type RefInfo, type StashInfo } from "../../api/git";
 import { useRepos } from "../../store/repo";
@@ -8,6 +8,8 @@ import { useSettings } from "../../store/settings";
 import * as ops from "../../store/ops";
 import type { MenuItem } from "../ui";
 import { m } from "../../i18n/locales/sidebar";
+import { m as wm } from "../../i18n/locales/worktree";
+import { addWorktree } from "../../store/worktreeOps";
 
 export const REF_MIME = "application/x-gitdiff-ref";
 
@@ -57,6 +59,13 @@ export function localMenu(root: string, ref: RefInfo, hidden: boolean): MenuItem
     },
     "sep",
     { label: m.t("newBranchHere"), icon: <GitBranchPlus size={16} />, onClick: () => void ops.createBranch(root, ref.name) },
+    {
+      label: wm.t("menuNewFromBranch", { name: ref.name }),
+      icon: <FolderGit2 size={16} />,
+      // a branch lives in one worktree at a time: this tab's (HEAD) or another one's
+      disabled: ref.isHead || (useRepos.getState().repos[root]?.state?.worktrees ?? []).some((w) => w.branch === ref.name && !w.prunable),
+      onClick: () => void addWorktree(root, { branch: ref }),
+    },
     { label: m.t("rename"), icon: <Pencil size={16} />, onClick: () => void ops.renameBranch(root, ref) },
     { label: m.t("setUpstream"), icon: <Link size={16} />, hint: ref.upstream ?? undefined, onClick: () => void ops.setUpstream(root, ref) },
     { label: m.t("delete"), icon: <Trash2 size={16} />, danger: true, disabled: ref.isHead, onClick: () => void ops.deleteBranch(root, ref) },

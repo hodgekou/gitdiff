@@ -36,6 +36,10 @@
   --ok-soft: rgba(22, 163, 74, 0.09);
   --warn: #b45309;
   --warn-soft: rgba(217, 119, 6, 0.10);
+  /* worktrees: unread dot, and the graph's worktree chips (green = on disk, grey = folder gone) */
+  --unread: #2563eb;
+  --wt-bg: #e3f6ea; --wt-border: #a9dcbb; --wt-fg: #166534; --wt-here-bg: #bfe9cf;
+  --wt-gone-bg: #eeeff3; --wt-gone-fg: #7a7f8c;
 
   /* title bar / toolbar ("chrome"): light in the light theme */
   --header-bg: #f7f7f9;
@@ -81,6 +85,9 @@
     --ok-soft: rgba(52, 211, 153, 0.12);
     --warn: #fbbf24;
     --warn-soft: rgba(251, 191, 36, 0.14);
+    --unread: #60a5fa;
+    --wt-bg: rgba(52, 211, 153, 0.13); --wt-border: rgba(52, 211, 153, 0.38); --wt-fg: #6ee7b7; --wt-here-bg: rgba(52, 211, 153, 0.27);
+    --wt-gone-bg: rgba(255, 255, 255, 0.045); --wt-gone-fg: #6f7584;
     --header-bg: #0b0d10;
     --header-bg-2: #0b0d10;
     --header-fg: #e7e8ec;
@@ -121,6 +128,9 @@
   --ok-soft: rgba(52, 211, 153, 0.12);
   --warn: #fbbf24;
   --warn-soft: rgba(251, 191, 36, 0.14);
+  --unread: #60a5fa;
+  --wt-bg: rgba(52, 211, 153, 0.13); --wt-border: rgba(52, 211, 153, 0.38); --wt-fg: #6ee7b7; --wt-here-bg: rgba(52, 211, 153, 0.27);
+  --wt-gone-bg: rgba(255, 255, 255, 0.045); --wt-gone-fg: #6f7584;
   --header-bg: #0b0d10;
   --header-bg-2: #0b0d10;
   --header-fg: #e7e8ec;
@@ -297,3 +307,12 @@ body.dragging-y, body.dragging-y * { cursor: row-resize !important; }
   *, *::before, *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; }
   .spin { animation-duration: 0.9s !important; }
 }
+
+/* ---------------------------------------------------------------- worktree signals (tabs, sidebar, graph)
+   Two separate signals: a count of files not committed yet, and a dot for changes since last looked at. */
+.wt-count {
+  flex: none; min-width: 18px; height: 16px; padding: 0 5px; border-radius: 8px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--warn-soft); color: var(--warn); font-size: 11px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
+}
+.wt-dot { flex: none; width: 8px; height: 8px; border-radius: 4px; background: var(--unread); }

@@ -12,6 +12,8 @@ import { accounts, ACCOUNT_MISMATCH, type ApplyResult, type BindRequest, type Re
 import { aliasConfirmed, applySummary, countApply, listPaths, fixRequest, identityLine, mismatchDetail } from "../lib/accountsView";
 import { loadAccounts, useAccounts } from "./accounts";
 import { m } from "../i18n/locales/ops";
+import { m as wm } from "../i18n/locales/worktree";
+import { baseName, branchOwner, samePath } from "../lib/worktree";
 import { common } from "../i18n/locales/common";
 
 const short = (sha: string) => sha.slice(0, 7);
@@ -278,6 +280,24 @@ export async function checkout(root: string, target: { ref?: RefInfo; sha?: stri
     return run(root, m.t("checkout"), () => act(root, { type: "checkoutRemote", remoteRef: ref.full, localName }), {
       success: m.t("checkedOutTracking", { local: localName, remote: ref.name }),
     });
+  }
+  if (ref?.kind === "local") {
+    // git refuses to check a branch out twice: offer the worktree that has it instead of its error
+    const owner = branchOwner(st(root)?.worktrees ?? [], ref.name);
+    if (owner) {
+      const s = repos();
+      const open = s.tabs.find((tab) => samePath(tab, owner.path));
+      const name = baseName(owner.path);
+      const go = await confirmDialog({
+        title: wm.t("occupiedTitle", { branch: ref.name }),
+        message: wm.t("occupiedMsg", { branch: ref.name, path: owner.path }),
+        okText: wm.t(open ? "occupiedGo" : "occupiedOpen", { name }),
+      });
+      if (!go) return false;
+      if (open) s.setActive(open);
+      else await s.openRepo(owner.path);
+      return true;
+    }
   }
   // local branch: its name (a full refs/heads/x would detach); tag: the full ref (a branch of the same
   // name would win otherwise); commit: the sha
@@ -1297,10 +1317,11 @@ export async function resolveWith(root: string, path: string, side: "ours" | "th
 
 // ---------------------------------------------------------------- tabs
 /** Close a tab; asks first while one of its ops is running or queued (it would finish unseen). */
-export async function closeTab(root: string) {
+/** `force`: no question even while an operation runs (the tab's directory is already gone). */
+export async function closeTab(root: string, force = false) {
   const d = repos().repos[root];
   if (!d) return;
-  if (isBusy(root)) {
+  if (!force && isBusy(root)) {
     const ok = await confirmDialog({
       title: m.t("closeTabTitle"),
       message: m.t("closeTabMsg", { name: d.info.name || basename(root), op: d.busy ?? m.t("queued") }),

@@ -38,6 +38,33 @@ pub struct RepoInfo {
     root: String,
     name: String,
     git_dir: String,
+    /// The git dir shared by every worktree of the repository: `git_dir` itself for a
+    /// normal repository, the main repository's `.git` for a linked worktree.
+    common_dir: String,
+    /// Root of the main worktree (None for a bare repository).
+    main_root: Option<String>,
+}
+
+/// One entry of `git worktree list` (`WorktreeInfo` in src/api/git.ts).
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeInfo {
+    /// Canonical when the directory exists, otherwise as git printed it.
+    path: String,
+    head: Option<String>,
+    /// Short branch name (`feat/x`); None when detached or bare.
+    branch: Option<String>,
+    detached: bool,
+    bare: bool,
+    locked: bool,
+    lock_reason: Option<String>,
+    /// The directory is gone: `git worktree prune` would drop the entry.
+    prunable: bool,
+    prunable_reason: Option<String>,
+    /// The first entry: the main worktree (or the bare repository).
+    is_main: bool,
+    /// This entry is the repository the list was read for.
+    is_current: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -89,6 +116,9 @@ pub struct RepoState {
     submodules: Vec<String>,
     user_name: Option<String>,
     user_email: Option<String>,
+    /// Every worktree of the repository, main first. Empty when there are no linked
+    /// worktrees (see `repo_state_sync`).
+    worktrees: Vec<WorktreeInfo>,
 }
 
 /// A commit of the graph (`Commit` in src/api/git.ts), borrowing every string from
@@ -346,6 +376,182 @@ fn git_dir(repo: &Path) -> PathBuf {
         .unwrap_or_else(|| repo.join(".git"))
 }
 
+/// Canonical, simplified form of a path that may not exist (then as given).
+fn canonical(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p)
+        .map(v::simplify)
+        .unwrap_or_else(|_| v::simplify(p.to_path_buf()))
+}
+
+/// The common git dir from what `git rev-parse --git-common-dir` printed in `repo`
+/// (relative to it for the main worktree, absolute for a linked one).
+fn resolve_common_dir(repo: &Path, printed: &str) -> PathBuf {
+    canonical(&repo.join(printed.trim_end_matches(['\n', '\r'])))
+}
+
+/// Undo git's C-style quoting (`"why\ntwo"`), which porcelain output without `-z`
+/// applies to values with special characters. Anything else is returned as is.
+fn unquote_c_style(s: &str) -> String {
+    let Some(inner) = s.strip_prefix('"').and_then(|r| r.strip_suffix('"')) else {
+        return s.to_string();
+    };
+    let b = inner.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'\\' || i + 1 == b.len() {
+            out.push(b[i]);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let octal = |c: u8| (b'0'..=b'7').contains(&c);
+        if octal(b[i]) {
+            let mut n = 0u32;
+            let mut len = 0;
+            while len < 3 && i < b.len() && octal(b[i]) {
+                n = n * 8 + u32::from(b[i] - b'0');
+                i += 1;
+                len += 1;
+            }
+            out.push(n as u8);
+            continue;
+        }
+        out.push(match b[i] {
+            b'a' => 0x07,
+            b'b' => 0x08,
+            b'f' => 0x0c,
+            b'n' => b'\n',
+            b'r' => b'\r',
+            b't' => b'\t',
+            b'v' => 0x0b,
+            c => c,
+        });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Parse `git worktree list --porcelain` (`nul`: with `-z`). Paths are as git printed
+/// them; `is_main` / `is_current` are left for `list_worktrees`.
+fn parse_worktrees(out: &str, nul: bool) -> Vec<WorktreeInfo> {
+    let mut res = Vec::new();
+    let mut cur: Option<WorktreeInfo> = None;
+    for line in out.split(if nul { '\0' } else { '\n' }) {
+        let line = if nul {
+            line
+        } else {
+            line.strip_suffix('\r').unwrap_or(line)
+        };
+        if line.is_empty() {
+            res.extend(cur.take());
+            continue;
+        }
+        let (key, val) = line.split_once(' ').unwrap_or((line, ""));
+        if key == "worktree" {
+            res.extend(cur.take());
+            cur = Some(WorktreeInfo {
+                path: val.to_string(),
+                ..Default::default()
+            });
+            continue;
+        }
+        let Some(w) = cur.as_mut() else { continue };
+        // Only the reasons are quoted (and only without `-z`).
+        let reason = || {
+            let text = if nul {
+                val.to_string()
+            } else {
+                unquote_c_style(val)
+            };
+            (!text.is_empty()).then_some(text)
+        };
+        match key {
+            "HEAD" => w.head = Some(val.to_string()),
+            "branch" => {
+                w.branch = Some(val.strip_prefix("refs/heads/").unwrap_or(val).to_string())
+            }
+            "detached" => w.detached = true,
+            "bare" => w.bare = true,
+            "locked" => {
+                w.locked = true;
+                w.lock_reason = reason();
+            }
+            "prunable" => {
+                w.prunable = true;
+                w.prunable_reason = reason();
+            }
+            _ => {}
+        }
+    }
+    res.extend(cur);
+    res
+}
+
+/// `git worktree list --porcelain -z` works (git >= 2.36). Cleared for good the first
+/// time `-z` fails and the plain form succeeds.
+static WORKTREE_LIST_Z: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Every worktree of the repository `repo` (a canonical root) belongs to, in git's
+/// order: the main worktree first, then the linked ones sorted by path.
+fn list_worktrees(repo: &Path) -> CmdResult<Vec<WorktreeInfo>> {
+    use std::sync::atomic::Ordering;
+    let z = WORKTREE_LIST_Z.load(Ordering::Relaxed).then(|| {
+        git::exec(repo, &["worktree", "list", "--porcelain", "-z"], None)
+            .ok()
+            .filter(|o| o.code == 0)
+    });
+    let mut list = match z.flatten() {
+        Some(out) => parse_worktrees(&out.stdout_str(), true),
+        None => {
+            let out = git::run(repo, &["worktree", "list", "--porcelain"])?;
+            WORKTREE_LIST_Z.store(false, Ordering::Relaxed);
+            parse_worktrees(&out, false)
+        }
+    };
+    for (i, w) in list.iter_mut().enumerate() {
+        let path = canonical(Path::new(&w.path));
+        w.is_main = i == 0;
+        w.is_current = path == repo;
+        w.path = path.to_string_lossy().into_owned();
+    }
+    Ok(list)
+}
+
+/// True if `<common>/worktrees` has entries, i.e. linked worktrees are registered
+/// (their directories may be gone: those are the prunable ones).
+fn has_linked_worktrees(common: &Path) -> bool {
+    std::fs::read_dir(common.join("worktrees")).is_ok_and(|mut d| d.next().is_some())
+}
+
+/// Root of the main worktree: next to the common dir when that is a `.git` directory.
+/// Otherwise (separate git dir, submodule, bare repository): `repo` itself when it is
+/// the main worktree (`gd`, its git dir, is the common dir), else what git lists first.
+/// None for a bare repository, and when git can only name the git dir (a linked
+/// worktree of a repository with a separate git dir and no `core.worktree`).
+fn main_root(repo: &Path, gd: &Path, common: &Path) -> Option<PathBuf> {
+    if common.file_name().is_some_and(|n| n == ".git") {
+        return common.parent().map(Path::to_path_buf);
+    }
+    let first = list_worktrees(repo).ok()?.into_iter().next()?;
+    if first.bare {
+        return None;
+    }
+    if canonical(gd) == common {
+        return Some(repo.to_path_buf());
+    }
+    let path = PathBuf::from(first.path);
+    if path != common {
+        return path.is_dir().then_some(path);
+    }
+    // git printed the git dir: `core.worktree` (set for submodules) says where the
+    // work tree is, relative to the git dir.
+    let gd_arg = format!("--git-dir={}", common.display());
+    let configured = git::try_run(common, &[&gd_arg, "config", "--get", "core.worktree"])?;
+    let root = canonical(&common.join(configured.trim_end_matches(['\n', '\r'])));
+    (root != common && root.is_dir()).then_some(root)
+}
+
 fn empty_tree(repo: &Path) -> Result<String, String> {
     git::run_stdin(repo, &["hash-object", "-t", "tree", "--stdin"], b"")
         .map(|s| s.trim().to_string())
@@ -426,6 +632,11 @@ pub async fn resolve_repo(path: String) -> CmdResult<RepoInfo> {
             .map(v::simplify)
             .unwrap_or(root);
         let gd = git_dir(&root);
+        let common = git::try_run(&root, &["rev-parse", "--git-common-dir"])
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| resolve_common_dir(&root, &s))
+            .unwrap_or_else(|| gd.clone());
+        let main_root = main_root(&root, &gd, &common);
         let name = root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -434,6 +645,8 @@ pub async fn resolve_repo(path: String) -> CmdResult<RepoInfo> {
             root: root.to_string_lossy().into_owned(),
             name,
             git_dir: gd.to_string_lossy().into_owned(),
+            common_dir: common.to_string_lossy().into_owned(),
+            main_root: main_root.map(|p| p.to_string_lossy().into_owned()),
         })
     })
     .await
@@ -793,14 +1006,21 @@ fn parse_config_info(out: &str) -> ConfigInfo {
 }
 
 /// `repo_state` without the thread hop. Typically 4 git processes (rev-parse,
-/// symbolic-ref, for-each-ref, config), plus one when there are stashes and one when
-/// there is a .gitmodules.
+/// symbolic-ref, for-each-ref, config), plus one when there are stashes, one when
+/// there is a .gitmodules and one when there are linked worktrees.
 fn repo_state_sync(repo: &Path) -> CmdResult<RepoState> {
-    // git dir and HEAD's commit in one process. With an unborn HEAD `--verify` fails
-    // after the git dir was printed.
+    // git dir, common dir and HEAD's commit in one process. With an unborn HEAD
+    // `--verify` fails after the directories were printed.
     let rp = git::exec(
         repo,
-        &["rev-parse", "--absolute-git-dir", "-q", "--verify", "HEAD"],
+        &[
+            "rev-parse",
+            "--absolute-git-dir",
+            "--git-common-dir",
+            "-q",
+            "--verify",
+            "HEAD",
+        ],
         None,
     )?;
     let rp_out = rp.stdout_str();
@@ -811,6 +1031,11 @@ fn repo_state_sync(repo: &Path) -> CmdResult<RepoState> {
         .filter(|l| !l.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| repo.join(".git"));
+    let common = rp_lines
+        .next()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| resolve_common_dir(repo, l))
+        .unwrap_or_else(|| gd.clone());
     let sha = rp_lines
         .next()
         .filter(|_| rp.code == 0)
@@ -901,6 +1126,16 @@ fn repo_state_sync(repo: &Path) -> CmdResult<RepoState> {
         Vec::new()
     };
 
+    // This runs on every refresh, and most repositories have no linked worktrees: git
+    // is only asked when the registry (`<common>/worktrees`) has entries. Without any
+    // the list is empty (not even the main worktree), which the frontend reads as "no
+    // linked worktrees".
+    let worktrees = if has_linked_worktrees(&common) {
+        list_worktrees(repo).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
     Ok(RepoState {
         head: HeadInfo {
             branch,
@@ -914,6 +1149,7 @@ fn repo_state_sync(repo: &Path) -> CmdResult<RepoState> {
         submodules,
         user_name: config.user_name,
         user_email: config.user_email,
+        worktrees,
     })
 }
 
@@ -1959,6 +2195,34 @@ pub enum Action {
         path: String,
         side: String,
     },
+    /// `git worktree add`: on the new branch `new_branch` created at `start`, detached
+    /// at `start` (`detach`), or on the existing local branch `start`.
+    WorktreeAdd {
+        path: String,
+        #[serde(default)]
+        new_branch: Option<String>,
+        start: String,
+        #[serde(default)]
+        detach: bool,
+        /// `path` is a registered worktree whose directory is gone: take its place
+        /// (`add -f`), leaving every other registration alone.
+        #[serde(default)]
+        replace_missing: bool,
+    },
+    WorktreeRemove {
+        path: String,
+        #[serde(default)]
+        force: bool,
+    },
+    WorktreeLock {
+        path: String,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    WorktreeUnlock {
+        path: String,
+    },
+    WorktreePrune {},
 }
 
 #[derive(Deserialize)]
@@ -2320,6 +2584,20 @@ fn conflict_stages(repo: &Path, path: &str) -> Result<Vec<u8>, String> {
         .collect())
 }
 
+/// The linked worktree at the user-supplied `path` among `list`. Only a path git itself
+/// lists (never the main worktree) reaches a `git worktree` argv.
+fn linked_worktree<'a>(list: &'a [WorktreeInfo], path: &str) -> CmdResult<&'a WorktreeInfo> {
+    let wanted = v::abs_path(path)?;
+    let w = list
+        .iter()
+        .find(|w| Path::new(&w.path) == wanted)
+        .ok_or_else(|| format!("不是该仓库的 worktree：{path}"))?;
+    if w.is_main {
+        return Err("不能对主 worktree 执行该操作".into());
+    }
+    Ok(w)
+}
+
 #[tauri::command]
 pub async fn action(repo: String, action: Action) -> CmdResult<String> {
     blocking(move || {
@@ -2618,6 +2896,88 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
                     git::run_verbose_literal(r, &["add", "--", &p])
                 }
             }
+            Action::WorktreeAdd { path, new_branch, start, detach, replace_missing } => {
+                let target = v::new_dir(&path)?;
+                let s = v::rev(&start)?;
+                let nb = new_branch.as_deref().map(|b| v::ref_name(r, b)).transpose()?;
+                let mut args = vec!["worktree", "add"];
+                if replace_missing {
+                    // `-f` also lets a branch be checked out twice: only for a path git
+                    // itself reports as registered and gone.
+                    let list = list_worktrees(r)?;
+                    if !linked_worktree(&list, &path)?.prunable {
+                        return Err(format!("该 worktree 的目录仍然存在：{path}"));
+                    }
+                    args.push("-f");
+                }
+                match (nb.as_deref(), detach) {
+                    (Some(_), true) => {
+                        return Err("不能同时指定新分支和 detached HEAD".into());
+                    }
+                    (Some(b), false) => args.extend(["-b", b]),
+                    (None, true) => args.push("--detach"),
+                    // Anything but a local branch would silently be checked out detached.
+                    (None, false) => {
+                        if branch_sha(r, &s).is_none() {
+                            return Err(format!("本地分支 {s} 不存在"));
+                        }
+                    }
+                }
+                let t = target.to_string_lossy();
+                args.extend(["--", &t, &s]);
+                git::run_verbose(r, &args)?;
+                Ok(canonical(&target).to_string_lossy().into_owned())
+            }
+            Action::WorktreeRemove { path, force } => {
+                let list = list_worktrees(r)?;
+                let w = linked_worktree(&list, &path)?;
+                // Removing the worktree we were opened in: git must not run inside the
+                // directory it deletes, so it runs in the main worktree instead.
+                let cwd = if r.starts_with(&w.path) {
+                    Path::new(&list[0].path)
+                } else {
+                    r.as_path()
+                };
+                let mut args = vec!["worktree", "remove"];
+                if force {
+                    args.push("--force");
+                }
+                args.extend(["--", &w.path]);
+                git::run_verbose(cwd, &args)
+            }
+            Action::WorktreeLock { path, reason } => {
+                let list = list_worktrees(r)?;
+                let w = linked_worktree(&list, &path)?;
+                let reason = reason
+                    .map(|m| m.trim().to_string())
+                    .filter(|m| !m.is_empty())
+                    .map(|m| v::message(&m))
+                    .transpose()?;
+                if reason.as_deref().is_some_and(|m| m.len() > 4096) {
+                    return Err("锁定原因过长".into());
+                }
+                let mut args = vec!["worktree", "lock"];
+                if let Some(m) = reason.as_deref() {
+                    args.extend(["--reason", m]);
+                }
+                args.extend(["--", &w.path]);
+                git::run_verbose(r, &args)
+            }
+            Action::WorktreeUnlock { path } => {
+                let list = list_worktrees(r)?;
+                let w = linked_worktree(&list, &path)?;
+                git::run_verbose(r, &["worktree", "unlock", "--", &w.path])
+            }
+            // What was pruned, one line each; empty when there was nothing to prune.
+            Action::WorktreePrune {} => {
+                let out = git::exec(r, &["worktree", "prune", "-v"], None)?;
+                if out.code != 0 {
+                    return Err(out.message());
+                }
+                Ok(format!("{}\n{}", out.stderr.trim(), out.stdout_str().trim())
+                    .trim()
+                    .to_string())
+            }
         }
     })
     .await
@@ -2894,6 +3254,58 @@ mod tests {
     }
 
     #[test]
+    fn parses_worktree_porcelain() {
+        let z = "worktree /r/main\0HEAD aaa\0branch refs/heads/main\0\0\
+                 worktree /r/wt one\0HEAD bbb\0branch refs/heads/feat/x\0\
+                 prunable gitdir file points to non-existent location\0\0\
+                 worktree /r/wt2\0HEAD ccc\0detached\0locked why\ntwo\0\0\
+                 worktree /r/wt3\0HEAD ddd\0detached\0locked\0\0\
+                 worktree /r/bare.git\0bare\0\0";
+        let plain = "worktree /r/main\nHEAD aaa\nbranch refs/heads/main\n\n\
+                     worktree /r/wt one\nHEAD bbb\nbranch refs/heads/feat/x\n\
+                     prunable gitdir file points to non-existent location\n\n\
+                     worktree /r/wt2\nHEAD ccc\ndetached\nlocked \"why\\ntwo\"\n\n\
+                     worktree /r/wt3\r\nHEAD ddd\r\ndetached\r\nlocked\r\n\r\n\
+                     worktree /r/bare.git\nbare\n\n";
+        for (out, nul) in [(z, true), (plain, false)] {
+            let w = parse_worktrees(out, nul);
+            assert_eq!(w.len(), 5, "nul={nul}");
+            assert_eq!(w[0].path, "/r/main");
+            assert_eq!(w[0].head.as_deref(), Some("aaa"));
+            assert_eq!(w[0].branch.as_deref(), Some("main"));
+            assert!(!w[0].detached && !w[0].bare && !w[0].locked && !w[0].prunable);
+            assert_eq!(w[1].path, "/r/wt one");
+            assert_eq!(w[1].branch.as_deref(), Some("feat/x"));
+            assert!(w[1].prunable && !w[1].locked);
+            assert_eq!(
+                w[1].prunable_reason.as_deref(),
+                Some("gitdir file points to non-existent location")
+            );
+            assert!(w[2].detached && w[2].locked && w[2].branch.is_none());
+            assert_eq!(w[2].lock_reason.as_deref(), Some("why\ntwo"));
+            assert!(w[3].locked && w[3].lock_reason.is_none());
+            assert_eq!(w[3].path, "/r/wt3");
+            assert!(w[4].bare && w[4].head.is_none() && w[4].branch.is_none());
+        }
+        assert!(parse_worktrees("", true).is_empty());
+        assert!(parse_worktrees("", false).is_empty());
+        // No trailing separator.
+        assert_eq!(parse_worktrees("worktree /a\nHEAD x", false).len(), 1);
+        assert_eq!(unquote_c_style(r#""a\tb \"q\" \\ \344\270\255""#), "a\tb \"q\" \\ 中");
+        assert_eq!(unquote_c_style("plain reason"), "plain reason");
+        assert_eq!(unquote_c_style("\"open"), "\"open");
+        let json = serde_json::to_value(&parse_worktrees(z, true)[2]).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "path": "/r/wt2", "head": "ccc", "branch": null, "detached": true,
+                "bare": false, "locked": true, "lockReason": "why\ntwo", "prunable": false,
+                "prunableReason": null, "isMain": false, "isCurrent": false
+            })
+        );
+    }
+
+    #[test]
     fn parses_name_status() {
         let out = "M\0a.txt\0R087\0old.go\0new.go\0D\0gone.rs\0";
         let r = parse_name_status_z(out);
@@ -3010,6 +3422,7 @@ mod tests {
             submodules,
             user_name,
             user_email,
+            worktrees: Vec::new(),
         }
     }
 
