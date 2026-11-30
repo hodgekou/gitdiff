@@ -1,5 +1,6 @@
 //! Links to this project's GitHub repository, its sibling projects and the author profile
-//! (macOS app menu, and Settings ▸ About through the `open_link` command).
+//! (macOS app menu, and Settings ▸ About and the in-app menu through the `open_link`
+//! command).
 //!
 //! The catalog is `src/lib/products.json`, embedded at compile time and shared with the
 //! frontend (`src/lib/products.ts`), so names and addresses exist in one place. The
@@ -73,7 +74,7 @@ pub fn catalog() -> Option<&'static Catalog> {
 }
 
 /// Open a catalog link in the default browser.
-pub fn open(app: &AppHandle, id: &str) -> Result<(), String> {
+pub fn open<R: tauri::Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), String> {
     let url = catalog()
         .and_then(|c| c.url(id))
         .ok_or_else(|| format!("unknown link: {id}"))?;
@@ -101,10 +102,23 @@ mod tests {
     }
 
     #[test]
-    fn siblings_exclude_this_app() {
+    fn siblings_are_the_other_projects_with_their_exact_addresses() {
         let c = catalog().unwrap();
-        let names: Vec<&str> = c.siblings().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["Doorman", "Keyfari", "weread2notion-AI"]);
+        let siblings: Vec<(&str, &str)> = c
+            .siblings()
+            .map(|p| (p.name.as_str(), p.url.as_str()))
+            .collect();
+        assert_eq!(
+            siblings,
+            [
+                ("Doorman", "https://github.com/hodgekou/doorman"),
+                ("Keyfari", "https://github.com/hodgekou/keyfari"),
+                (
+                    "weread2notion-AI",
+                    "https://github.com/hodgekou/weread2notion-AI"
+                ),
+            ]
+        );
     }
 
     #[test]

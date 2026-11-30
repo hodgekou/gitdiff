@@ -9,6 +9,18 @@ test("this app is GitDiff and is not one of its own siblings", () => {
   assert.equal(SELF.url, "https://github.com/hodgekou/gitdiff");
   assert.equal(SIBLINGS.length, PRODUCTS.length - 1);
   assert.ok(!SIBLINGS.some((p) => p.id === SELF.id));
+});
+
+test("the catalog holds exactly these names and addresses", () => {
+  assert.deepEqual(
+    PRODUCTS.map((p) => [p.name, p.url]),
+    [
+      ["Doorman", "https://github.com/hodgekou/doorman"],
+      ["Keyfari", "https://github.com/hodgekou/keyfari"],
+      ["GitDiff", "https://github.com/hodgekou/gitdiff"],
+      ["weread2notion-AI", "https://github.com/hodgekou/weread2notion-AI"],
+    ],
+  );
   assert.deepEqual(SIBLINGS.map((p) => p.name), ["Doorman", "Keyfari", "weread2notion-AI"]);
 });
 
