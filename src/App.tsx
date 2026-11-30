@@ -150,7 +150,8 @@ function useBoot() {
         if (action === "undo" || action === "redo") routeUndo(action, true);
         // "Check for Updates…" in the app menu: show the result where the install button is
         else if (action === "check-update") {
-          openSettings();
+          // (asked for by name: Settings may already be open on another page)
+          openSettings("general");
           void checkForUpdates();
         }
         // "About GitDiff" in the app menu: the About page has the version and the repository link

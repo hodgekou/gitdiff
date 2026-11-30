@@ -7,7 +7,7 @@ export type SettingsPage = (typeof SETTINGS_PAGES)[number];
 const isPage = (v: string): v is SettingsPage => (SETTINGS_PAGES as readonly string[]).includes(v);
 
 /**
- * Page to show for an `openSettings(section)` request. Sections ("editors", "accounts", "about") share
+ * Page to show for an `openSettings(section)` request. Sections ("general", "editors", "accounts", "about") share
  * their page's id; anything unknown or missing opens the first page.
  */
 export function pageForSection(section: string | null | undefined): SettingsPage {

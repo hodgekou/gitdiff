@@ -210,7 +210,7 @@ const NAV = SETTINGS_PAGES.map((id) => ({ id, ...NAV_META[id] }));
 
 export default function SettingsDialog({ onClose }: { onClose: () => void }) {
   const t = useT(m);
-  // openSettings("editors" | "accounts" | "about") selects that page; a later request while open switches to it
+  // openSettings("general" | "editors" | "accounts" | "about") selects that page; a later request while open switches to it
   // (`request` changes on every request, so asking for the same page again after moving away works)
   const section = useOverlay((s) => s.section);
   const request = useOverlay((s) => s.request);
