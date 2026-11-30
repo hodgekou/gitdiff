@@ -90,12 +90,13 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/scripts/install.ps1", [ref]$tokens, [ref]$errors)
           if ($errors.Count) { $errors | ForEach-Object { Write-Error "$($_.Extent.StartLineNumber): $($_.Message)" }; exit 1 }
 
-  # Non-tag runs (push to main, PRs, manual dispatch on a branch): build the
-  # installers and upload them as workflow artifacts. Read-only token.
+  # Manual dispatch on a branch only: build the installers and upload them as workflow
+  # artifacts, to try packaging before a release. Pull requests and pushes to main run
+  # the checks only; `v*` tags build in the release job below. Read-only token.
   build:
     name: build (${{ matrix.name }})
     needs: check
-    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    if: ${{ github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/v') }}
     permissions:
       contents: read
     strategy:
