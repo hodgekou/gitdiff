@@ -1013,8 +1013,7 @@ fn is_app_managed_value(val: &str) -> bool {
     GITHUB_PREFIXES.contains(&val)
         || parse_remote_url(val).is_some_and(|u| is_github_host(&u.host))
         || (val.ends_with('/')
-            && parse_remote_url(&format!("{val}repo"))
-                .is_some_and(|u| is_github_host(&u.host)))
+            && parse_remote_url(&format!("{val}repo")).is_some_and(|u| is_github_host(&u.host)))
 }
 
 fn unset_exact(repo: &Repo, key: &str, value: &str) -> Result<(), String> {
@@ -1052,7 +1051,9 @@ fn remove_app_rules(repo: &Repo, aliases: &[&str]) -> Result<(), String> {
             .iter()
             .filter(|a| !a.eq_ignore_ascii_case(GITHUB) && valid_alias(a))
             .any(|a| base.starts_with(&format!("git@{a}:")));
-        if ours && is_app_managed_value(&val) && !pairs.iter().any(|(pk, pv)| pk == &k && pv == &val)
+        if ours
+            && is_app_managed_value(&val)
+            && !pairs.iter().any(|(pk, pv)| pk == &k && pv == &val)
         {
             pairs.push((k, val));
         }
