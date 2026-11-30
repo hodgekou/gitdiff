@@ -90,8 +90,8 @@ The version lives only in `package.json`; `tauri.conf.json` reads it with `"vers
    git tag v0.2.0 && git push origin v0.2.0
    ```
 
-3. The workflow checks that the tag, `package.json` and `CHANGELOG.md` agree, creates a **draft** release whose notes are the changelog section plus the install instructions (`scripts/release-notes.sh 0.2.0` prints them), uploads the installers from both platforms and then `SHA256SUMS.txt`.
-4. Check the draft: the assets are `GitDiff_<version>_universal.dmg`, `GitDiff_<version>_universal.app.tar.gz`, `GitDiff_<version>_x64-setup.exe`, `GitDiff_<version>_x64_en-US.msi` and `SHA256SUMS.txt`. Then publish it.
+3. The workflow checks that the tag, `package.json` and `CHANGELOG.md` agree, creates a **draft** release whose notes are the changelog section plus the install instructions (`scripts/release-notes.sh 0.2.0` prints them), uploads the installers from both platforms, then `latest.json` for the in-app updater and `SHA256SUMS.txt`.
+4. Check the draft: the assets are `GitDiff_<version>_universal.dmg`, `GitDiff_<version>_universal.app.tar.gz`, `GitDiff_<version>_x64-setup.exe`, `GitDiff_<version>_x64_en-US.msi`, a `.sig` for each update bundle, `latest.json` and `SHA256SUMS.txt`. Then publish it.
 
 The install scripts only see published releases (`/releases/latest`, or `/releases/tags/<tag>` with `GITDIFF_VERSION`), pick the installer by its name pattern (`*_universal.dmg`, `*_x64-setup.exe`) and refuse to install without a matching line in `SHA256SUMS.txt`. Keep those names when changing the bundle configuration; the **checksums** job fails when the `.dmg` or the setup program is missing.
 
@@ -110,6 +110,21 @@ env -i HOME="$tmp/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
 ```
 
 `release.json` needs a `tag_name` and `assets` whose `browser_download_url` start with `https://github.com/hodgekou/gitdiff/releases/download/`.
+
+### In-app updates
+
+Settings → General → **Check for updates** reads `latest.json` from the latest published release (`plugins.updater.endpoints` in `src-tauri/tauri.conf.json`), downloads the macOS `.app.tar.gz` or the Windows setup program it names, and installs it only if its signature matches `plugins.updater.pubkey`.
+
+The release job builds with `--config src-tauri/tauri.release.conf.json`, which makes the Tauri CLI write the update bundle and a `.sig` next to each bundle. That needs the private half of the update key in these repository secrets; the release build fails without it:
+
+| Secret | Contents |
+| --- | --- |
+| `TAURI_SIGNING_PRIVATE_KEY` | The private key written by `npm run tauri signer generate` |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Its password; leave unset for a key without one |
+
+Keep the key: an app can only install updates signed with the key whose public half it was built with, so after losing it every user has to reinstall by hand. Other builds (`npm run tauri build`, the CI build job) make no update artifacts and need no key.
+
+The **checksums** job writes `latest.json` with `scripts/updater-manifest.sh` once both platforms have uploaded, and fails when an update bundle or its `.sig` is missing. The updater only sees a release after it is published, because the endpoint is `/releases/latest/download/latest.json`.
 
 ### Apple signing and notarization (optional)
 

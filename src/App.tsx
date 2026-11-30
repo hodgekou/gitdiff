@@ -21,7 +21,8 @@ import StatusBar from "./components/StatusBar";
 import Welcome from "./components/Welcome";
 import BindDialogHost from "./components/BindDialog";
 import { loadAccounts } from "./store/accounts";
-import { routeUndo, useShortcuts } from "./components/shortcuts";
+import { openSettings, routeUndo, useShortcuts } from "./components/shortcuts";
+import { checkForUpdates } from "./store/updates";
 import { resolveLocale, setLocale } from "./i18n";
 import { m } from "./i18n/locales/chrome";
 
@@ -141,6 +142,11 @@ function useBoot() {
       // macOS Edit menu (⌘Z / ⌘⇧Z are taken by the native menu, the page never sees the keydown).
       subscribe<string>("menu-action", (action) => {
         if (action === "undo" || action === "redo") routeUndo(action, true);
+        // "Check for Updates…" in the app menu: show the result where the install button is
+        else if (action === "check-update") {
+          openSettings();
+          void checkForUpdates();
+        }
       }),
       // unload the heavy data of tabs left inactive for long (one interval for all tabs)
       startTabSweep(),

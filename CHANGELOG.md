@@ -4,6 +4,10 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- Check for updates inside the app: Settings → General shows the current version and a **Check for updates** button, and the macOS app menu has **Check for Updates…**. When a newer release exists, **Download and restart** installs it. Downloads are verified with the project's update signing key before they are installed. Versions up to 0.1.1 have no updater, so install this version once with the install script.
+
 ## [0.1.1] - 2026-11-29
 
 ### Added

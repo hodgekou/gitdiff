@@ -9,6 +9,7 @@ mod git;
 #[cfg(test)]
 mod integration_tests;
 mod pty;
+mod updater;
 mod validate;
 mod watcher;
 
@@ -62,10 +63,11 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder.menu(build_menu).on_menu_event(|app, event| {
         // Custom Undo/Redo items: the frontend decides between text undo in a focused
-        // input and git undo/redo.
+        // input and git undo/redo. "Check for Updates…" opens Settings and checks there.
         let action = match event.id().as_ref() {
             MENU_UNDO => "undo",
             MENU_REDO => "redo",
+            MENU_CHECK_UPDATE => "check-update",
             _ => return,
         };
         let _ = app.emit("menu-action", action);
@@ -74,6 +76,7 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(pty::PtyState::default())
         .manage(watcher::WatchState::default())
         .invoke_handler(tauri::generate_handler![
@@ -122,6 +125,8 @@ pub fn run() {
             accounts::accounts_apply_default,
             accounts::accounts_unbind,
             accounts::accounts_suggest,
+            updater::update_check,
+            updater::update_install,
         ])
         .run(tauri::generate_context!())
         .expect("error while running GitDiff");
@@ -131,6 +136,8 @@ pub fn run() {
 const MENU_UNDO: &str = "app-undo";
 #[cfg(target_os = "macos")]
 const MENU_REDO: &str = "app-redo";
+#[cfg(target_os = "macos")]
+const MENU_CHECK_UPDATE: &str = "app-check-update";
 
 /// Custom app menu (macOS). The default macOS menu binds ⌘W to "Close Window", which
 /// would close the app instead of the current repo tab, and ⌘Z/⌘⇧Z to the native text
@@ -147,6 +154,13 @@ fn build_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<tau
         true,
         &[
             &PredefinedMenuItem::about(app, None, None)?,
+            &MenuItem::with_id(
+                app,
+                MENU_CHECK_UPDATE,
+                "Check for Updates…",
+                true,
+                None::<&str>,
+            )?,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::hide(app, None)?,
             &PredefinedMenuItem::hide_others(app, None)?,
