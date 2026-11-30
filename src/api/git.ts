@@ -1,7 +1,33 @@
 // Typed wrappers around the Rust commands in src-tauri/src/commands.rs.
 import { invoke, Channel } from "@tauri-apps/api/core";
 
-export interface RepoInfo { root: string; name: string; gitDir: string }
+export interface RepoInfo {
+  root: string;
+  name: string;
+  gitDir: string;
+  /** shared git dir: equals `gitDir` for a normal repo, the main repo's `.git` for a linked worktree */
+  commonDir?: string;
+  /** root of the main worktree, when it can be determined */
+  mainRoot?: string | null;
+}
+
+/** One entry of `git worktree list` (RepoState.worktrees). */
+export interface WorktreeInfo {
+  path: string;
+  head: string | null;
+  /** short branch name, null when detached / bare */
+  branch: string | null;
+  detached: boolean;
+  bare: boolean;
+  locked: boolean;
+  lockReason: string | null;
+  /** the directory is gone but git still has it registered */
+  prunable: boolean;
+  prunableReason: string | null;
+  isMain: boolean;
+  /** this entry is the repo the state was read for */
+  isCurrent: boolean;
+}
 
 export type RefKind = "local" | "remote" | "tag";
 export interface RefInfo {
@@ -31,6 +57,8 @@ export interface RepoState {
   remotes: string[];
   operation: Operation | null;
   submodules: string[];
+  /** every worktree of the repository, main first; empty when it has no linked worktrees */
+  worktrees?: WorktreeInfo[];
   userName: string | null;
   userEmail: string | null;
 }
@@ -174,7 +202,13 @@ export type Action =
   | { type: "abort"; op: Operation }
   | { type: "continue"; op: Operation }
   | { type: "skip"; op: Operation }
-  | { type: "resolveWith"; path: string; side: "ours" | "theirs" };
+  | { type: "resolveWith"; path: string; side: "ours" | "theirs" }
+  /** newBranch set: create it at `start`; else `start` is an existing local branch, or any rev with `detach`. Returns the new path. */
+  | { type: "worktreeAdd"; path: string; newBranch: string | null; start: string; detach: boolean; replaceMissing?: boolean }
+  | { type: "worktreeRemove"; path: string; force: boolean }
+  | { type: "worktreeLock"; path: string; reason: string | null }
+  | { type: "worktreeUnlock"; path: string }
+  | { type: "worktreePrune" };
 
 export const git = {
   resolveRepo: (path: string) => invoke<RepoInfo>("resolve_repo", { path }),

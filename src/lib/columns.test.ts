@@ -94,3 +94,40 @@ test("dragging and auto-fitting clamp widths and avoid the auto sentinel", () =>
   assert.equal(autoFitWidth("graph", 448), 448);
   assert.equal(autoFitWidth("graph", 10), MIN_COL);
 });
+
+test("hidden columns take no width and free it for the others", () => {
+  const user = cols({ graph: 260 });
+  const out = fit({ user, width: 2000, hidden: ["author", "sha"] });
+  assert.equal(out.author, 0);
+  assert.equal(out.sha, 0);
+  assert.equal(out.ref, 170);
+  // narrow window: the hidden columns' width is not counted against the message minimum
+  const narrow = cols({ graph: 118 });
+  const all = fit({ user: narrow, width: 170 + 118 + 100 + 124 + 68 + MIN_MESSAGE - 150 });
+  const less = fit({ user: narrow, width: 170 + 118 + 100 + 124 + 68 + MIN_MESSAGE - 150, hidden: ["author", "sha"] });
+  assert.ok(all.ref < 170 || all.date < 124, "everything shown: something has to give");
+  assert.deepEqual({ ref: less.ref, date: less.date }, { ref: 170, date: 124 });
+});
+
+test("reserved width (the worktree column) counts against the message minimum", () => {
+  const user = cols({ graph: 118 });
+  const width = 170 + 118 + 100 + 124 + 68 + MIN_MESSAGE;
+  assert.deepEqual(fit({ user, width }), user);
+  const out = fit({ user, width, reserved: 150 });
+  assert.equal(sum(out), sum(user) - 150);
+});
+
+test("a hidden message column needs no minimum", () => {
+  const user = cols({ graph: 118 });
+  const width = 170 + 118 + 100 + 124 + 68;
+  assert.deepEqual(fit({ user, width, noMessage: true }), user);
+});
+
+test("settle never persists a hidden column's zero width", () => {
+  const user = cols({ graph: 260, ref: 300 });
+  const base = baseColumns(user, LANES5.graphNeeded, LANES5.graphCompressed);
+  const fitted = fit({ user, width: 2000, hidden: ["author"], active: "ref" });
+  const stored = settleColumns(user, fitted, base, "ref", ["author"]);
+  assert.equal(stored.author, 100);
+  assert.equal(stored.ref, 300);
+});

@@ -9,6 +9,8 @@ import { hashJson } from "../lib/hash";
 import { createLimiter } from "../lib/limit";
 import { refSignature, statusKey } from "../lib/refSignature";
 import { pickUnload } from "../lib/unloadPolicy";
+import { familyKey, insertNearFamily } from "../lib/worktree";
+import { clearFresh, clearUnread, forgetUnread, markUnread } from "./unread";
 
 /** What the center pane shows. */
 export type CenterView = { kind: "graph" } | { kind: "diff"; target: DiffTarget };
@@ -136,7 +138,7 @@ export const useRepos = create<RepoStore>((set, get) => ({
     const root = info.root;
     if (!get().repos[root]) {
       // Trust gate: nothing else may run git in a repo before this (its config / hooks can run programs).
-      const trust = await ensureTrusted(root);
+      const trust = await ensureTrusted(root, info.mainRoot ?? null);
       if (trust !== "ok") return { error: trust };
     }
     if (!get().repos[root]) {
@@ -148,7 +150,8 @@ export const useRepos = create<RepoStore>((set, get) => ({
         logLimit: settings().logLimit,
         loading: false,
         loaded: false,
-        selection: { kind: "wip" },
+        // reopened in this session: back to the commit it was left on (see closedScenes)
+        selection: takeClosedScene(root) ?? { kind: "wip" },
         center: { kind: "graph" },
         terminalOpen: false,
         busy: null,
@@ -164,7 +167,13 @@ export const useRepos = create<RepoStore>((set, get) => ({
       if (!activate) stale.set(root, allStale());
       git.watchRepo(root, info.gitDir).catch(() => {});
     }
-    const tabs = get().tabs.includes(root) ? get().tabs : insertOrdered(get().tabs, root, bootOrder);
+    // Startup restore keeps the saved order; a tab opened later goes next to its repository's other
+    // worktrees (see insertNearFamily), so one repository's tabs stay together.
+    const tabs = get().tabs.includes(root)
+      ? get().tabs
+      : opts.boot
+        ? insertOrdered(get().tabs, root, bootOrder)
+        : insertNearFamily(get().tabs, root, get().active, familyOf);
     const missing = get().missing.filter((m) => m !== root && m !== path);
     set({ tabs, missing, ...(activate ? switchPatch(get(), root) : {}) });
     settings().addRecent(root);
@@ -182,6 +191,8 @@ export const useRepos = create<RepoStore>((set, get) => ({
   },
 
   closeTab: (root) => {
+    rememberClosedScene(root, get().repos[root]);
+    forgetUnread(root);
     forgetRefresh(root);
     const tabs = get().tabs.filter((t) => t !== root);
     const repos = { ...get().repos };
@@ -327,6 +338,8 @@ export const useRepos = create<RepoStore>((set, get) => ({
   select: (root, sel, scroll = false) => {
     const r = get().repos[root];
     if (!r) return;
+    // looking at the working tree is what the "new changes" entry asks for
+    if (sel?.kind === "wip") clearFresh(root);
     get().patch(root, { selection: sel, scrollToken: scroll ? r.scrollToken + 1 : r.scrollToken });
   },
   openDiff: (root, target) => get().patch(root, { center: { kind: "diff", target } }),
@@ -375,6 +388,34 @@ function persistTabs() {
   useSettings.getState().set({ openTabs: [...tabs, ...missing.filter((m) => !tabs.includes(m))], activeTab: active });
 }
 
+/** Which repository an open tab belongs to (tabs of one repository's worktrees share it). */
+const familyOf = (root: string) => {
+  const info = useRepos.getState().repos[root]?.info;
+  return info ? familyKey(info) : root;
+};
+
+/**
+ * What a tab was showing when it was closed, for this app session only: closing a tab to make room
+ * must not cost the place you were at. Only the selection is kept here; the graph remembers its own
+ * scroll position per repo, and the terminal's shell ends with the tab.
+ */
+const closedScenes = new Map<string, Selection>();
+const MAX_CLOSED_SCENES = 200;
+function rememberClosedScene(root: string, r: RepoData | undefined) {
+  if (!r?.selection || r.selection.kind === "wip") {
+    closedScenes.delete(root);
+    return;
+  }
+  closedScenes.delete(root);
+  closedScenes.set(root, r.selection);
+  if (closedScenes.size > MAX_CLOSED_SCENES) closedScenes.delete(closedScenes.keys().next().value as string);
+}
+function takeClosedScene(root: string): Selection | undefined {
+  const sel = closedScenes.get(root);
+  closedScenes.delete(root);
+  return sel;
+}
+
 /** In-flight trust checks per root (a repo opened twice at once asks once). */
 const trustChecks = new Map<string, Promise<"ok" | "declined" | "check">>();
 
@@ -382,7 +423,7 @@ const trustChecks = new Map<string, Promise<"ok" | "declined" | "check">>();
  * The repo's own config / hooks can make git run arbitrary programs (core.fsmonitor, hooks, filters…).
  * Ask before running anything else in a repo that does, unless the user already trusted it.
  */
-function ensureTrusted(root: string): Promise<"ok" | "declined" | "check"> {
+function ensureTrusted(root: string, mainRoot: string | null = null): Promise<"ok" | "declined" | "check"> {
   const running = trustChecks.get(root);
   if (running) return running;
   const p = (async (): Promise<"ok" | "declined" | "check"> => {
@@ -395,6 +436,17 @@ function ensureTrusted(root: string): Promise<"ok" | "declined" | "check"> {
     }
     if (!Array.isArray(reasons) || reasons.length === 0) return "ok";
     if (settings().trustedRepos.includes(root)) return "ok";
+    // A linked worktree shares its repository's config and hooks. When the main worktree is trusted and
+    // would run exactly the same programs, the user has already agreed to them: don't ask once per
+    // worktree. Anything that differs (e.g. a per-worktree config) still asks.
+    if (mainRoot && mainRoot !== root && settings().trustedRepos.includes(mainRoot)) {
+      try {
+        const mainReasons = await git.trustCheck(mainRoot);
+        if (Array.isArray(mainReasons) && mainReasons.length === reasons.length && reasons.every((r) => mainReasons.includes(r))) return "ok";
+      } catch {
+        /* cannot compare: ask */
+      }
+    }
     const ok = await confirmDialog({
       title: m.t("trustTitle"),
       message: m.t("trustMsg", { root, reasons: reasons.map((r) => `• ${r}`).join("\n") }),
@@ -478,6 +530,8 @@ const bindingSeq: Record<string, number> = {};
 
 /** Drop refresh bookkeeping of a closed tab (in-flight responses are then ignored). */
 function forgetRefresh(root: string) {
+  window.clearTimeout(countTimers[root]);
+  delete countTimers[root];
   flights.delete(root);
   delete bindingSeq[root];
   valueHashes.delete(root);
@@ -604,6 +658,9 @@ function switchPatch(s: { active: string | null; repos: Record<string, RepoData>
   }
   if (next) {
     inactiveSince.delete(next);
+    clearUnread(next);
+    // already on the working tree: there is nothing left to point at
+    if (repos[next]?.selection?.kind === "wip") clearFresh(next);
     const n = repos[next];
     if (n && !n.loaded && !n.loading) repos = { ...repos, [next]: { ...n, loading: true } };
   }
@@ -705,23 +762,55 @@ function quietDelay(root: string, refs: boolean, worktree: boolean): number {
 
 // ---------------------------------------------------------------- live refresh
 const refreshTimers: Record<string, number> = {};
-const pending: Record<string, { refs: boolean; worktree: boolean }> = {};
+const pending: Record<string, { refs: boolean; worktree: boolean; files: boolean }> = {};
+
+/**
+ * Files of a tab that is not on screen changed: flag it (tab dot + "new changes" entry). Not for
+ * changes the app made itself there (an op still running or just finished in that tab).
+ */
+function noteBackgroundChange(root: string, files: boolean) {
+  if (!files) return;
+  const r = useRepos.getState().repos[root];
+  if (!r || r.busy || quietDelay(root, false, true) > 0) return;
+  markUnread(root);
+}
+/** Long enough that a burst of writes (an agent editing, a build) costs one `git status`. */
+const BACKGROUND_COUNT_DELAY = 1500;
+const countTimers: Record<string, number> = {};
+/**
+ * Keep the uncommitted-files count of a loaded, inactive tab current: the dot next to it says
+ * "something changed", so a count from before that change would contradict it. Status only (one
+ * read-only git process, behind the background limit); everything else still waits for activation.
+ */
+function scheduleBackgroundCount(root: string) {
+  window.clearTimeout(countTimers[root]);
+  countTimers[root] = window.setTimeout(() => {
+    delete countTimers[root];
+    const s = useRepos.getState();
+    const r = s.repos[root];
+    if (!r || s.active === root || !holdsData(r)) return;
+    void backgroundLimit.run(() => useRepos.getState().refreshStatus(root));
+  }, BACKGROUND_COUNT_DELAY);
+}
+
 /**
  * Coalesce refresh requests coming from the fs watcher (debounce; the refreshes themselves are single-flight).
  * Only the active tab re-reads anything: an inactive one is just marked stale (no git process) and catches
  * up when activated. A refs-only event (e.g. FETCH_HEAD) re-reads the status only if HEAD moved, and the
  * log only if a ref / HEAD / stash changed.
  */
-export function scheduleRefresh(root: string, refs: boolean, worktree: boolean) {
+export function scheduleRefresh(root: string, refs: boolean, worktree: boolean, files = worktree) {
   const s0 = useRepos.getState();
   if (!s0.repos[root]) return;
   if (!refs && !worktree) return;
   if (s0.active !== root) {
+    noteBackgroundChange(root, files);
     markStale(root, { state: refs, binding: refs, status: worktree });
+    if (files) scheduleBackgroundCount(root);
     return;
   }
-  const p = pending[root] ?? { refs: false, worktree: false };
-  const next = { refs: p.refs || refs, worktree: p.worktree || worktree };
+  const p = pending[root] ?? { refs: false, worktree: false, files: false };
+  const next = { refs: p.refs || refs, worktree: p.worktree || worktree, files: p.files || files };
   pending[root] = next;
   window.clearTimeout(refreshTimers[root]);
   refreshTimers[root] = window.setTimeout(async () => {
@@ -732,6 +821,7 @@ export function scheduleRefresh(root: string, refs: boolean, worktree: boolean) 
     if (!what || !s.repos[root]) return;
     if (s.active !== root) {
       // switched away during the debounce
+      noteBackgroundChange(root, what.files);
       markStale(root, { state: what.refs, binding: what.refs, status: what.worktree });
       return;
     }

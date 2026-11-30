@@ -142,8 +142,9 @@ function useBoot() {
     void boot();
     const subs = [
       subscribe<string>("open-path", (path) => void useRepos.getState().openRepo(path)),
-      subscribe<{ repo: string; refs: boolean; worktree: boolean }>("repo-changed", (p) =>
-        scheduleRefresh(p.repo, p.refs, p.worktree),
+      // `files`: a real (unignored) file changed, as opposed to only the index (see store/unread.ts)
+      subscribe<{ repo: string; refs: boolean; worktree: boolean; files?: boolean }>("repo-changed", (p) =>
+        scheduleRefresh(p.repo, p.refs, p.worktree, p.files),
       ),
       // macOS Edit menu (⌘Z / ⌘⇧Z are taken by the native menu, the page never sees the keydown).
       subscribe<string>("menu-action", (action) => {

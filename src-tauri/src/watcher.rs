@@ -44,6 +44,18 @@ pub(crate) struct RepoChanged {
     repo: String,
     refs: bool,
     worktree: bool,
+    /// A path in the work tree that git doesn't ignore was created / edited / deleted.
+    /// False when `worktree` is only set because the index, sparse-checkout or
+    /// info/exclude changed.
+    files: bool,
+}
+
+/// What one batch of events amounts to (the flags of `RepoChanged`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Changes {
+    refs: bool,
+    worktree: bool,
+    files: bool,
 }
 
 /// Receives change notifications (the `repo-changed` event in the app).
@@ -364,6 +376,43 @@ enum Class {
     IgnoreRules,
     /// A working-tree path: matters unless ignored.
     Worktree,
+    /// The worktree registry (`<common>/worktrees/<name>`, its `gitdir` and `locked`
+    /// files): a worktree may have been added, removed, moved, locked or unlocked.
+    /// Counts as a ref change if `registry_snapshot` really differs.
+    Registry,
+}
+
+/// True for the registry paths inside a common git dir (`rel` relative to it).
+fn is_registry_path(rel: &str) -> bool {
+    let mut parts = rel.split('/');
+    parts.next() == Some("worktrees")
+        && matches!(
+            (parts.next(), parts.next(), parts.next()),
+            (None, ..) | (Some(_), None, _) | (Some(_), Some("gitdir" | "locked"), None)
+        )
+}
+
+/// The registered linked worktrees: (name, locked, contents of `gitdir`), sorted.
+/// Comparing snapshots keeps directory events that some platforms report whenever a
+/// file inside `worktrees/<name>` is replaced (another worktree's index) from counting
+/// as changes.
+fn registry_snapshot(dir: &Path) -> Vec<(String, bool, Vec<u8>)> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<_> = rd
+        .filter_map(Result::ok)
+        .map(|e| {
+            let p = e.path();
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                p.join("locked").exists(),
+                std::fs::read(p.join("gitdir")).unwrap_or_default(),
+            )
+        })
+        .collect();
+    entries.sort();
+    entries
 }
 
 /// Classify a path inside a git dir (`rel` relative to it). `shared`: the common dir of
@@ -371,6 +420,9 @@ enum Class {
 /// index, ... and other worktrees' git dirs under worktrees/ don't).
 fn classify_git_path(rel: &str, shared: bool) -> Class {
     let under = |dir: &str| rel == dir || rel.starts_with(&format!("{dir}/"));
+    if is_registry_path(rel) {
+        return Class::Registry;
+    }
     if rel.is_empty() || rel.ends_with(".lock") {
         return Class::Noise;
     }
@@ -410,6 +462,10 @@ fn classify(path: &Path, root: &Path, git_dir: &Path, common_dir: Option<&Path>)
     };
     // The worktree's own git dir first: it lies inside the common dir.
     if let Some(rel) = rel(git_dir) {
+        // A linked worktree's git dir is its own registry entry.
+        if common_dir.is_some() && matches!(rel.as_str(), "" | "gitdir" | "locked") {
+            return Class::Registry;
+        }
         return classify_git_path(&rel, false);
     }
     if let Some(rel) = common_dir.and_then(rel) {
@@ -464,6 +520,9 @@ struct Handler {
     root: PathBuf,
     git_dir: PathBuf,
     common: Option<PathBuf>,
+    /// `<common dir>/worktrees` and its last `registry_snapshot`.
+    registry_dir: PathBuf,
+    registry: Vec<(String, bool, Vec<u8>)>,
     mode: Mode,
     cache: IgnoreCache,
     top: TopLevel,
@@ -482,36 +541,45 @@ impl Handler {
                 if self.mode == Mode::Selective {
                     self.sync_top_level();
                 }
-                self.send(true, true);
+                self.registry = registry_snapshot(&self.registry_dir);
+                // Nobody knows what changed: files may have.
+                self.send(Changes {
+                    refs: true,
+                    worktree: true,
+                    files: true,
+                });
                 return;
             }
             // Non-exhaustive enum / watcher errors.
             _ => return,
         };
         let paths: Vec<PathBuf> = events.into_iter().map(|e| e.path).collect();
-        let (refs, worktree) = self.process(&paths);
-        if refs || worktree {
-            self.send(refs, worktree);
+        let changes = self.process(&paths);
+        if changes.refs || changes.worktree {
+            self.send(changes);
         }
     }
 
-    fn send(&self, refs: bool, worktree: bool) {
+    fn send(&self, c: Changes) {
         (self.emit)(RepoChanged {
             repo: self.key.clone(),
-            refs,
-            worktree,
+            refs: c.refs,
+            worktree: c.worktree,
+            files: c.files,
         });
     }
 
-    /// (refs changed, working tree / index changed) for one batch.
-    fn process(&mut self, paths: &[PathBuf]) -> (bool, bool) {
+    /// What one batch changed: refs, working tree / index, unignored files.
+    fn process(&mut self, paths: &[PathBuf]) -> Changes {
         let (mut refs, mut worktree, mut rules, mut index) = (false, false, false, false);
+        let mut registry = false;
         let mut candidates: Vec<String> = Vec::new();
         let mut top_changes: Vec<&Path> = Vec::new();
         for p in paths {
             match classify(p, &self.root, &self.git_dir, self.common.as_deref()) {
                 Class::Noise => {}
                 Class::Refs => refs = true,
+                Class::Registry => registry = true,
                 Class::Config => {
                     refs = true;
                     rules = true;
@@ -549,12 +617,26 @@ impl Handler {
                 self.update_top_level(&top_changes);
             }
         }
-        if !worktree && !candidates.is_empty() {
+        if registry {
+            let now = registry_snapshot(&self.registry_dir);
+            if now != self.registry {
+                self.registry = now;
+                refs = true;
+            }
+        }
+        // Also asked when the index already made this a work-tree change: `files` tells
+        // real file changes from index refreshes.
+        let mut files = false;
+        if !candidates.is_empty() {
             candidates.sort();
             candidates.dedup();
-            worktree = self.cache.any_unignored(&self.root, &candidates);
+            files = self.cache.any_unignored(&self.root, &candidates);
         }
-        (refs, worktree)
+        Changes {
+            refs,
+            worktree: worktree || files,
+            files,
+        }
     }
 
     /// Run `f` on the watcher (None before the debouncer was registered or after the
@@ -656,11 +738,14 @@ pub(crate) fn start(
     let tops = top_level_dirs(&root);
     let excluded = cache.excluded_dirs(&root, &tops);
     let slot = Arc::new(OnceLock::new());
+    let registry_dir = common.as_deref().unwrap_or(&git_dir).join("worktrees");
     let mut handler = Handler {
         key,
         root: root.clone(),
         git_dir: git_dir.clone(),
         common: common.clone(),
+        registry: registry_snapshot(&registry_dir),
+        registry_dir,
         mode,
         cache,
         top: TopLevel::default(),
@@ -689,8 +774,10 @@ pub(crate) fn start(
             w.push((git_dir.clone(), RecursiveMode::Recursive));
         }
         // Linked worktree: shared refs live in the common dir. Not recursively over all
-        // of it (objects/, other worktrees' git dirs under worktrees/): its top level
-        // (packed-refs, config), refs/ recursively, the stash reflog and info/exclude.
+        // of it (objects/): its top level (packed-refs, config), refs/ recursively, the
+        // stash reflog, info/exclude and the worktree registry (worktrees/: recursive
+        // for the `locked` files; other worktrees' own state there is classified as
+        // noise). The main worktree sees the registry through its git dir.
         if let Some(common) = common.as_deref() {
             if !common.starts_with(&root) || mode == Mode::Selective {
                 w.push((common.to_path_buf(), RecursiveMode::NonRecursive));
@@ -699,6 +786,7 @@ pub(crate) fn start(
                     ("reftable", RecursiveMode::Recursive),
                     ("logs/refs", RecursiveMode::NonRecursive),
                     ("info", RecursiveMode::NonRecursive),
+                    ("worktrees", RecursiveMode::Recursive),
                 ] {
                     let p = common.join(sub);
                     if p.is_dir() {
@@ -867,6 +955,17 @@ mod tests {
             };
             assert_eq!(c(&path), Noise, "{p}");
         }
+        // The worktree registry, seen from the main worktree.
+        for p in [
+            "worktrees",
+            "worktrees/wt1",
+            "worktrees/wt1/locked",
+            "worktrees/wt1/gitdir",
+        ] {
+            assert_eq!(c(&format!("/r/.git/{p}")), Registry, "{p}");
+        }
+        assert_eq!(c("/r/.git/worktrees/wt1/index"), Noise);
+        assert_eq!(c("/r/.git/locked"), Noise);
         assert_eq!(c("/r/src/a.rs"), Worktree);
         assert_eq!(c("/r/.gitignore"), Worktree);
         assert_eq!(c("/elsewhere/x"), Noise);
@@ -893,7 +992,17 @@ mod tests {
         assert_eq!(c("/main/.git/worktrees/wt1/rebase-merge/done"), Refs);
         assert_eq!(c("/main/.git/worktrees/wt1/ORIG_HEAD"), Noise);
         assert_eq!(c("/main/.git/worktrees/wt1/logs/HEAD"), Noise);
-        assert_eq!(c("/main/.git/worktrees/wt1"), Noise);
+        // The registry: this worktree's own entry and the others'.
+        assert_eq!(c("/main/.git/worktrees/wt1"), Registry);
+        assert_eq!(c("/main/.git/worktrees/wt1/locked"), Registry);
+        assert_eq!(c("/main/.git/worktrees/wt1/gitdir"), Registry);
+        assert_eq!(c("/main/.git/worktrees"), Registry);
+        assert_eq!(c("/main/.git/worktrees/wt2"), Registry);
+        assert_eq!(c("/main/.git/worktrees/wt2/locked"), Registry);
+        assert_eq!(c("/main/.git/worktrees/wt2/gitdir"), Registry);
+        assert_eq!(c("/main/.git/worktrees/wt2/gitdir.lock"), Noise);
+        assert_eq!(c("/main/.git/worktrees/wt2/logs/HEAD"), Noise);
+        assert_eq!(c("/main/.git/worktreesx"), Noise);
         // Shared refs in the common dir.
         assert_eq!(c("/main/.git/refs/heads/feat/x"), Refs);
         assert_eq!(c("/main/.git/refs/tags/v1"), Refs);
@@ -1067,7 +1176,21 @@ mod tests {
 
             std::fs::write(dir.join("src/a.rs"), "b").unwrap();
             let ev = wait("source edit").expect("source edit reported");
-            assert!(ev.worktree && !ev.refs, "{ev:?}");
+            assert!(ev.worktree && ev.files && !ev.refs, "{ev:?}");
+            while rx.recv_timeout(Duration::from_millis(500)).is_ok() {}
+
+            // Only the index changes (what a `git status` / `git add` of another tool
+            // does): a work-tree change without file changes.
+            let index = std::fs::read(gd.join("index")).unwrap();
+            std::fs::write(gd.join("index"), &index).unwrap();
+            let ev = wait("index only").expect("index change reported");
+            assert!(ev.worktree && !ev.files && !ev.refs, "{ev:?}");
+            // The index together with an ignored file: still no file change.
+            std::fs::write(dir.join("node_modules/pkg/late.js"), "x").unwrap();
+            std::fs::write(gd.join("index"), &index).unwrap();
+            let ev = wait("index + ignored file").expect("index change reported");
+            assert!(ev.worktree && !ev.files, "{ev:?}");
+            while rx.recv_timeout(Duration::from_millis(500)).is_ok() {}
 
             git(&dir, &["branch", "feature"]);
             let ev = wait("branch").expect("branch reported");
@@ -1081,9 +1204,178 @@ mod tests {
             while rx.try_recv().is_ok() {}
             std::fs::write(dir.join("lib/b.rs"), "b").unwrap();
             let ev = wait("file in new dir").expect("file in new top-level dir reported");
-            assert!(ev.worktree, "{ev:?}");
+            assert!(ev.worktree && ev.files, "{ev:?}");
             drop(watch);
             let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// `process` on its own: `files` only for unignored work-tree paths, whatever else
+    /// is in the batch.
+    #[test]
+    fn files_flag_tells_file_changes_from_index_changes() {
+        let dir = temp_dir("files-flag");
+        git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join(".gitignore"), "build/\n").unwrap();
+        std::fs::create_dir_all(dir.join("build")).unwrap();
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "init"]);
+        let gd = dir.join(".git");
+        let registry_dir = gd.join("worktrees");
+        let mut h = Handler {
+            key: "k".into(),
+            root: dir.clone(),
+            git_dir: gd.clone(),
+            common: None,
+            registry: registry_snapshot(&registry_dir),
+            registry_dir,
+            mode: Mode::Recursive,
+            cache: IgnoreCache::default(),
+            top: TopLevel::default(),
+            debouncer: Arc::new(OnceLock::new()),
+            emit: Box::new(|_| {}),
+        };
+        let ch = |refs, worktree, files| Changes {
+            refs,
+            worktree,
+            files,
+        };
+        let (file, ignored) = (dir.join("a.txt"), dir.join("build/out.o"));
+        let (index, head) = (gd.join("index"), gd.join("refs/heads/main"));
+        assert_eq!(
+            h.process(std::slice::from_ref(&file)),
+            ch(false, true, true)
+        );
+        assert_eq!(
+            h.process(std::slice::from_ref(&index)),
+            ch(false, true, false)
+        );
+        assert_eq!(
+            h.process(&[gd.join("info/exclude")]),
+            ch(false, true, false)
+        );
+        assert_eq!(
+            h.process(std::slice::from_ref(&ignored)),
+            ch(false, false, false)
+        );
+        assert_eq!(
+            h.process(&[index.clone(), ignored.clone()]),
+            ch(false, true, false)
+        );
+        assert_eq!(
+            h.process(&[index.clone(), file.clone()]),
+            ch(false, true, true)
+        );
+        assert_eq!(
+            h.process(&[head.clone(), index, ignored]),
+            ch(true, true, false)
+        );
+        assert_eq!(h.process(&[head]), ch(true, false, false));
+        assert_eq!(h.process(&[dir.join("gone.txt")]), ch(false, true, true));
+        let json = serde_json::to_value(RepoChanged {
+            repo: "k".into(),
+            refs: true,
+            worktree: false,
+            files: false,
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"repo": "k", "refs": true, "worktree": false, "files": false})
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Adding, locking, unlocking and removing a worktree (none of which touches a
+    /// ref here) reaches every open worktree of the family as a ref change, whichever
+    /// worktree the command ran in; another worktree's own index does not.
+    #[test]
+    fn worktree_registry_changes_reach_the_whole_family() {
+        use std::sync::mpsc;
+        let modes: &[Mode] = if cfg!(windows) {
+            &[DEFAULT_MODE]
+        } else {
+            &[Mode::Recursive, Mode::Selective]
+        };
+        for &mode in modes {
+            let base = temp_dir(&format!("family-{mode:?}"));
+            let main = base.join("main");
+            std::fs::create_dir_all(&main).unwrap();
+            git(&main, &["init", "-q"]);
+            std::fs::write(main.join("a.txt"), "a").unwrap();
+            git(&main, &["add", "-A"]);
+            git(&main, &["commit", "-qm", "init"]);
+            git(&main, &["worktree", "add", "-q", "--detach", "../wt1"]);
+            let wt1 = base.join("wt1");
+            let main_gd = main.join(".git");
+            let wt1_gd = main_gd.join("worktrees").join("wt1");
+            let watch = |key: &str, root: &Path, gd: &Path| {
+                let (tx, rx) = mpsc::channel::<RepoChanged>();
+                let tx = Mutex::new(tx);
+                let emit: Emit = Box::new(move |e| {
+                    let _ = tx.lock().unwrap().send(e);
+                });
+                let common = common_dir(root, gd);
+                let w = start(
+                    key.into(),
+                    root.to_path_buf(),
+                    gd.to_path_buf(),
+                    common,
+                    mode,
+                    emit,
+                )
+                .unwrap();
+                (w, rx)
+            };
+            let (w_main, rx_main) = watch("main", &main, &main_gd);
+            let (w_wt1, rx_wt1) = watch("wt1", &wt1, &wt1_gd);
+            std::thread::sleep(Duration::from_millis(800));
+            let drain = || {
+                while rx_main.recv_timeout(Duration::from_millis(600)).is_ok() {}
+                while rx_wt1.try_recv().is_ok() {}
+            };
+            drain();
+            // True if a ref change arrives within the timeout.
+            let refs = |rx: &mpsc::Receiver<RepoChanged>, secs: u64| {
+                let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+                loop {
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    match rx.recv_timeout(left) {
+                        Ok(ev) if ev.refs => return true,
+                        Ok(_) => {}
+                        Err(_) => return false,
+                    }
+                }
+            };
+            let both = |what: &str| {
+                assert!(refs(&rx_main, 5), "{mode:?} {what}: main not notified");
+                assert!(refs(&rx_wt1, 5), "{mode:?} {what}: wt1 not notified");
+                drain();
+            };
+
+            git(&wt1, &["worktree", "add", "-q", "--detach", "../wt2"]);
+            both("add from wt1");
+            let wt2 = base.join("wt2");
+            git(&main, &["worktree", "lock", "../wt2"]);
+            both("lock wt2 from main");
+            git(&wt2, &["worktree", "lock", "../wt1"]);
+            both("lock wt1 from wt2");
+            git(&wt1, &["worktree", "unlock", "../wt2"]);
+            both("unlock wt2 from wt1");
+            git(&main, &["worktree", "unlock", "../wt1"]);
+            both("unlock wt1 from main");
+
+            // wt2's index is its own business.
+            std::fs::write(wt2.join("b.txt"), "b").unwrap();
+            git(&wt2, &["add", "-A"]);
+            assert!(!refs(&rx_main, 2), "{mode:?}: wt2 index woke main");
+            assert!(!refs(&rx_wt1, 1), "{mode:?}: wt2 index woke wt1");
+
+            git(&main, &["worktree", "remove", "--force", "../wt2"]);
+            both("remove from main");
+            drop((w_main, w_wt1));
+            let _ = std::fs::remove_dir_all(&base);
         }
     }
 }

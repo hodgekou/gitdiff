@@ -1,6 +1,6 @@
 // Context menus for graph rows and ref pills.
 import {
-  Archive, ArrowDownToLine, Check, Cherry, Copy, EyeOff, GitBranch, GitMerge, GitPullRequestArrow,
+  Archive, ArrowDownToLine, Check, Cherry, Copy, EyeOff, FolderGit2, GitBranch, GitMerge, GitPullRequestArrow,
   Pencil, RotateCcw, Tag, Trash2, Undo2, Upload,
 } from "lucide-react";
 import type { RefInfo } from "../../api/git";
@@ -11,6 +11,8 @@ import { settings } from "../../store/settings";
 import type { MenuItem } from "../ui";
 import { groupRefsList, type GraphItem, type RefGroup } from "./model";
 import { m } from "../../i18n/locales/graph";
+import { m as wm } from "../../i18n/locales/worktree";
+import { addWorktree } from "../../store/worktreeOps";
 
 const t = m.t;
 
@@ -127,6 +129,7 @@ export function rowMenu(root: string, item: GraphItem, groups: RefGroup[]): Menu
   return [
     { label: t("checkoutCommit"), icon: <Check size={I} />, onClick: () => ops.checkout(root, { sha: c.sha }) },
     { label: t("createBranchHere"), icon: <GitBranch size={I} />, onClick: () => ops.createBranch(root, c.sha) },
+    { label: wm.t("menuNewFromCommit"), icon: <FolderGit2 size={I} />, onClick: () => void addWorktree(root, { sha: c.sha }) },
     { label: t("createTag"), icon: <Tag size={I} />, onClick: () => ops.createTag(root, c.sha) },
     { label: t("createAnnotatedTag"), icon: <Tag size={I} />, onClick: () => ops.createTag(root, c.sha, true) },
     "sep",

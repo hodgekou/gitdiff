@@ -20,6 +20,69 @@ pub fn dir(p: &str) -> Result<PathBuf, String> {
     Ok(simplify(canon))
 }
 
+/// An absolute path that need not exist (a worktree git still lists although its
+/// directory is gone, or one about to be created). Being absolute it can never be
+/// parsed as an option. No `..`; the part that exists is canonicalized (so `/tmp/x`
+/// and `/private/tmp/x` compare equal), the rest is kept as given.
+pub fn abs_path(p: &str) -> Result<PathBuf, String> {
+    if p.is_empty() || p.contains('\0') || p.len() > 4096 {
+        return Err("无效的路径".into());
+    }
+    let pb = PathBuf::from(p);
+    if !pb.is_absolute() {
+        return Err(format!("需要绝对路径：{p}"));
+    }
+    if pb.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(format!("非法的路径：{p}"));
+    }
+    // Drops `.` components and repeated separators.
+    let pb: PathBuf = pb.components().collect();
+    let mut missing = Vec::new();
+    let mut cur = pb.as_path();
+    loop {
+        if let Ok(canon) = std::fs::canonicalize(cur) {
+            let mut out = simplify(canon);
+            out.extend(missing.iter().rev());
+            return Ok(out);
+        }
+        match (cur.parent(), cur.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name);
+                cur = parent;
+            }
+            _ => return Ok(pb.clone()),
+        }
+    }
+}
+
+/// Target of a directory git is about to create (`git worktree add <path>`): an
+/// `abs_path` without control characters that is not a file and not a non-empty
+/// directory.
+pub fn new_dir(p: &str) -> Result<PathBuf, String> {
+    if p.chars().any(|c| c.is_control()) {
+        return Err("无效的路径".into());
+    }
+    let path = abs_path(p)?;
+    if path.file_name().is_none() {
+        return Err(format!("非法的路径：{p}"));
+    }
+    match std::fs::symlink_metadata(&path) {
+        Err(_) => Ok(path),
+        Ok(m) if m.is_dir() => {
+            let empty = std::fs::read_dir(&path)
+                .map_err(|e| format!("{p}: {e}"))?
+                .next()
+                .is_none();
+            if empty {
+                Ok(path)
+            } else {
+                Err(format!("目标目录已存在且不为空：{}", path.display()))
+            }
+        }
+        Ok(_) => Err(format!("目标路径已存在且不是目录：{}", path.display())),
+    }
+}
+
 /// Strip the Windows verbatim prefix that canonicalize produces: `\\?\C:\x` becomes
 /// `C:\x` and `\\?\UNC\server\share\x` (network shares, mapped drives) becomes
 /// `\\server\share\x`, so paths compare equal to what git and the user see.
@@ -228,6 +291,44 @@ mod tests {
         assert!(rel_path("a/../../b").is_err());
         assert!(rel_path("/etc/passwd").is_err());
         assert!(rel_path("").is_err());
+    }
+
+    #[test]
+    fn absolute_paths_and_new_directories() {
+        let base = std::env::temp_dir().join(format!("gitdiff-validate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("full")).unwrap();
+        std::fs::create_dir_all(base.join("empty")).unwrap();
+        std::fs::write(base.join("full/f"), "x").unwrap();
+        let canon = dir(&base.to_string_lossy()).unwrap();
+        let at = |rel: &str| base.join(rel).to_string_lossy().into_owned();
+
+        for bad in ["", "rel/path", "-b", "--force", "./x", "a\0b"] {
+            assert!(abs_path(bad).is_err(), "{bad:?}");
+            assert!(new_dir(bad).is_err(), "{bad:?}");
+        }
+        assert!(abs_path(&at("a/../b")).is_err());
+        // Existing part canonicalized, missing part kept; `.` dropped.
+        assert_eq!(abs_path(&at("full")).unwrap(), canon.join("full"));
+        assert_eq!(
+            abs_path(&at("no/such dir")).unwrap(),
+            canon.join("no/such dir")
+        );
+        assert_eq!(abs_path(&at("./no/./x")).unwrap(), canon.join("no/x"));
+
+        assert_eq!(new_dir(&at("new wt")).unwrap(), canon.join("new wt"));
+        assert_eq!(
+            new_dir(&at("deep/er/wt")).unwrap(),
+            canon.join("deep/er/wt")
+        );
+        assert_eq!(new_dir(&at("empty")).unwrap(), canon.join("empty"));
+        assert!(new_dir(&at("full")).is_err());
+        assert!(new_dir(&at("full/f")).is_err());
+        assert!(new_dir(&at("a\nb")).is_err());
+        assert!(new_dir(&at("../x")).is_err());
+        #[cfg(unix)]
+        assert!(new_dir("/").is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

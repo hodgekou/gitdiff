@@ -45,6 +45,12 @@ export interface FitInput {
   graphCompressed: number;
   /** column currently being dragged (never narrowed automatically) */
   active?: ColKey | null;
+  /** hidden columns: they take no width (and are never persisted, see settleColumns) */
+  hidden?: readonly ColKey[];
+  /** fixed width taken by columns outside `Columns` (the WORKTREE column) */
+  reserved?: number;
+  /** the flexible message column is hidden: it needs no minimum */
+  noMessage?: boolean;
 }
 
 /** Graph width in auto mode: all lanes, up to the cap (beyond it only as far as compressed lanes need). */
@@ -77,29 +83,32 @@ const SHRINK: [ColKey, number][] = [
 ];
 
 /** Effective column widths for the viewport. */
-export function fitColumns({ user, width, graphNeeded, graphCompressed, active = null }: FitInput): Columns {
+export function fitColumns({ user, width, graphNeeded, graphCompressed, active = null, hidden = [], reserved = 0, noMessage = false }: FitInput): Columns {
   const out = baseColumns(user, graphNeeded, graphCompressed);
-  const deficit = () => out.ref + out.graph + out.author + out.date + out.sha + MIN_MESSAGE - width;
+  for (const k of hidden) out[k] = 0;
+  const deficit = () => out.ref + out.graph + out.author + out.date + out.sha + reserved + (noMessage ? 0 : MIN_MESSAGE) - width;
   for (const [k, min] of SHRINK) {
     const d = deficit();
     if (d <= 0) return out;
-    if (k === active || out[k] <= min) continue;
+    if (k === active || out[k] <= min) continue; // (a hidden column is 0 wide: nothing to give)
     out[k] = Math.max(min, out[k] - d);
   }
   // Everything else is at its minimum: the dragged column stops growing here.
   const d = deficit();
-  if (active && d > 0) out[active] = Math.max(MIN_COL, out[active] - d);
+  if (active && d > 0 && !hidden.includes(active)) out[active] = Math.max(MIN_COL, out[active] - d);
   return out;
 }
 
 /**
  * Widths to persist when a drag ends: the dragged column's effective width, plus every column the
  * fit narrowed, so the released layout is exactly the one shown during the drag. Columns the fit
- * didn't touch keep their stored value (in particular an auto graph stays auto).
+ * didn't touch keep their stored value (in particular an auto graph stays auto), and so do hidden
+ * columns (their 0 is not a width the user chose).
  */
-export function settleColumns(user: Columns, fitted: Columns, base: Columns, active: ColKey): Columns {
+export function settleColumns(user: Columns, fitted: Columns, base: Columns, active: ColKey, hidden: readonly ColKey[] = []): Columns {
   const out = { ...user };
   for (const k of Object.keys(out) as ColKey[]) {
+    if (hidden.includes(k)) continue;
     if (k === active || fitted[k] < base[k]) out[k] = avoidAuto(k, fitted[k]);
   }
   return out;

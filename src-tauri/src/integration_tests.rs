@@ -2252,3 +2252,439 @@ fn state_exposes_tag_object_date_and_lightweight_commit_date() {
     assert!(get("refs/heads/main").get("tagCreatedAt").is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `<tmp>/main` (a repository with one commit on `main`) inside a fresh directory where
+/// linked worktrees can be created as siblings. Returns (base, main).
+fn worktree_family(name: &str) -> (PathBuf, PathBuf) {
+    let base = std::env::temp_dir().join(format!("gitdiff-it-{}-{}", name, std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("main")).unwrap();
+    let base = crate::validate::simplify(std::fs::canonicalize(&base).unwrap());
+    let main = base.join("main");
+    sh(&main, &["init", "-q", "-b", "main"]);
+    sh(&main, &["config", "core.autocrlf", "false"]);
+    sh(&main, &["config", "user.name", "Tester"]);
+    sh(&main, &["config", "user.email", "t@example.com"]);
+    sh(&main, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(main.join("a.txt"), "a\n").unwrap();
+    commit_all(&main, "init");
+    (base, main)
+}
+
+fn commit_all_empty(dir: &Path) {
+    sh(dir, &["commit", "-q", "--allow-empty", "-m", "empty"]);
+}
+
+fn worktrees(r: &str) -> Vec<serde_json::Value> {
+    state_json(r)["worktrees"].as_array().unwrap().clone()
+}
+
+fn repo_info(path: &Path) -> serde_json::Value {
+    serde_json::to_value(block(resolve_repo(s(path))).unwrap()).unwrap()
+}
+
+#[test]
+fn worktree_list_reports_every_kind_of_entry() {
+    let (base, main) = worktree_family("wt-list");
+    let r = s(&main);
+    // No linked worktrees: nothing listed, and no git process spent on it.
+    assert!(worktrees(&r).is_empty());
+    assert!(!main.join(".git/worktrees").exists());
+
+    let spaced = base.join("wt with space");
+    let detached = base.join("wt-detached");
+    let locked = base.join("wt-locked");
+    let gone = base.join("wt-gone");
+    sh(
+        &main,
+        &["worktree", "add", "-q", "-b", "feat/x", &s(&spaced)],
+    );
+    sh(&main, &["worktree", "add", "-q", "--detach", &s(&detached)]);
+    sh(
+        &main,
+        &["worktree", "add", "-q", "-b", "locked", &s(&locked)],
+    );
+    sh(
+        &main,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "on a usb \"stick\"",
+            &s(&locked),
+        ],
+    );
+    sh(&main, &["worktree", "add", "-q", "-b", "gone", &s(&gone)]);
+    std::fs::remove_dir_all(&gone).unwrap();
+    let head = sh(&main, &["rev-parse", "HEAD"]).trim().to_string();
+
+    let list = worktrees(&r);
+    assert_eq!(list.len(), 5, "{list:?}");
+    let paths: Vec<&str> = list.iter().map(|w| w["path"].as_str().unwrap()).collect();
+    // git's order: the main worktree, then the linked ones by path.
+    assert_eq!(
+        paths,
+        [s(&main), s(&spaced), s(&detached), s(&gone), s(&locked)]
+    );
+    for (i, w) in list.iter().enumerate() {
+        assert_eq!(w["head"], head.as_str(), "{w}");
+        assert_eq!(w["isMain"], i == 0, "{w}");
+        assert_eq!(w["isCurrent"], i == 0, "{w}");
+        assert_eq!(w["bare"], false, "{w}");
+        assert_eq!(w["detached"], i == 2, "{w}");
+        assert_eq!(w["prunable"], i == 3, "{w}");
+        assert_eq!(w["locked"], i == 4, "{w}");
+    }
+    assert_eq!(list[0]["branch"], "main");
+    assert_eq!(list[1]["branch"], "feat/x");
+    assert!(list[2]["branch"].is_null());
+    assert_eq!(list[3]["branch"], "gone");
+    assert!(list[3]["prunableReason"]
+        .as_str()
+        .is_some_and(|x| !x.is_empty()));
+    assert_eq!(list[4]["lockReason"], "on a usb \"stick\"");
+    assert!(list[0]["lockReason"].is_null() && list[0]["prunableReason"].is_null());
+
+    // The same family read from a linked worktree: only `isCurrent` moves.
+    let from_linked = worktrees(&s(&spaced));
+    assert_eq!(from_linked.len(), 5);
+    for (i, w) in from_linked.iter().enumerate() {
+        assert_eq!(w["path"], list[i]["path"]);
+        assert_eq!(w["isMain"], i == 0);
+        assert_eq!(w["isCurrent"], i == 1);
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn repo_info_knows_the_common_dir_and_main_root() {
+    let (base, main) = worktree_family("wt-info");
+    let wt = base.join("linked wt");
+    sh(&main, &["worktree", "add", "-q", "-b", "side", &s(&wt)]);
+
+    let info = repo_info(&main);
+    assert_eq!(info["root"], s(&main));
+    // (the git dir is as git prints it: forward slashes on Windows)
+    assert_eq!(
+        Path::new(info["gitDir"].as_str().unwrap()),
+        main.join(".git")
+    );
+    assert_eq!(info["commonDir"], s(&main.join(".git")));
+    assert_eq!(info["mainRoot"], s(&main));
+
+    let info = repo_info(&wt);
+    assert_eq!(info["root"], s(&wt));
+    // (git derives the registry name from the directory name.)
+    assert_eq!(
+        Path::new(info["gitDir"].as_str().unwrap()),
+        main.join(".git/worktrees/linked-wt")
+    );
+    assert_eq!(info["commonDir"], s(&main.join(".git")));
+    assert_eq!(info["mainRoot"], s(&main));
+
+    // A sub directory of the linked worktree resolves the same way.
+    std::fs::create_dir_all(wt.join("sub")).unwrap();
+    let info = repo_info(&wt.join("sub"));
+    assert_eq!(info["root"], s(&wt));
+    assert_eq!(info["commonDir"], s(&main.join(".git")));
+
+    // Separate git dir: the common dir isn't `<root>/.git`, git names the main root.
+    let sep = base.join("sep");
+    let sep_git = base.join("sep-git-dir");
+    std::fs::create_dir_all(&sep).unwrap();
+    sh(&sep, &["init", "-q", "--separate-git-dir", &s(&sep_git)]);
+    let info = repo_info(&sep);
+    assert_eq!(info["commonDir"], s(&sep_git));
+    assert_eq!(info["mainRoot"], s(&sep));
+    // ... which a linked worktree of it can only do when `core.worktree` is set
+    // (`git worktree list` prints the git dir as the main worktree).
+    commit_all_empty(&sep);
+    let sep_wt = base.join("sep-wt");
+    sh(&sep, &["worktree", "add", "-q", "--detach", &s(&sep_wt)]);
+    let info = repo_info(&sep_wt);
+    assert_eq!(info["commonDir"], s(&sep_git));
+    assert!(info["mainRoot"].is_null(), "{info}");
+    sh(&sep, &["config", "core.worktree", &s(&sep)]);
+    assert_eq!(repo_info(&sep_wt)["mainRoot"], s(&sep));
+    assert_eq!(repo_info(&sep)["mainRoot"], s(&sep));
+
+    // Worktree of a bare repository: there is no main worktree.
+    let bare = base.join("bare.git");
+    sh(&base, &["clone", "-q", "--bare", &s(&main), &s(&bare)]);
+    let bare_wt = base.join("bare-wt");
+    sh(&bare, &["worktree", "add", "-q", &s(&bare_wt), "main"]);
+    let info = repo_info(&bare_wt);
+    assert_eq!(info["commonDir"], s(&bare));
+    assert!(info["mainRoot"].is_null(), "{info}");
+    let list = worktrees(&s(&bare_wt));
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["bare"], true);
+    assert_eq!(list[0]["isMain"], true);
+    assert_eq!(list[1]["isCurrent"], true);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn worktree_recreate_replaces_only_the_missing_one() {
+    let (base, main) = worktree_family("wt-recreate");
+    let r = s(&main);
+    let (a, b, c) = (base.join("a"), base.join("b"), base.join("c"));
+    sh(&main, &["worktree", "add", "-q", "-b", "a", &s(&a)]);
+    sh(&main, &["worktree", "add", "-q", "-b", "b", &s(&b)]);
+    sh(&main, &["worktree", "add", "-q", "-b", "c", &s(&c)]);
+    std::fs::remove_dir_all(&a).unwrap();
+    std::fs::remove_dir_all(&b).unwrap();
+    let recreate = |path: &Path, branch: &str| {
+        act(
+            &r,
+            serde_json::json!({
+                "type": "worktreeAdd", "path": s(path), "newBranch": null,
+                "start": branch, "detach": false, "replaceMissing": true
+            }),
+        )
+    };
+
+    // A directory that is still there is never replaced.
+    assert!(recreate(&c, "c").is_err());
+    // Not a worktree of this repository at all.
+    assert!(recreate(&base.join("nope"), "a").is_err());
+
+    assert_eq!(recreate(&a, "a").unwrap(), s(&a));
+    assert_eq!(sh(&a, &["symbolic-ref", "--short", "HEAD"]).trim(), "a");
+    // The other missing worktree keeps its registration.
+    let list = worktrees(&r);
+    assert_eq!(list.len(), 4);
+    let of = |p: &Path| list.iter().find(|w| w["path"] == s(p)).unwrap().clone();
+    assert_eq!(of(&a)["prunable"], false);
+    assert_eq!(of(&b)["prunable"], true);
+    assert_eq!(of(&b)["branch"], "b");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn worktree_add_in_three_modes() {
+    let (base, main) = worktree_family("wt-add");
+    let r = s(&main);
+    sh(&main, &["branch", "existing"]);
+    sh(&main, &["tag", "v1"]);
+    let head = sh(&main, &["rev-parse", "HEAD"]).trim().to_string();
+    let add = |path: &Path, new_branch: Option<&str>, start: &str, detach: bool| {
+        act(
+            &r,
+            serde_json::json!({
+                "type": "worktreeAdd", "path": s(path), "newBranch": new_branch,
+                "start": start, "detach": detach
+            }),
+        )
+    };
+
+    // New branch, in a directory with a space whose parent doesn't exist yet.
+    let a = base.join("deep dir").join("new branch");
+    assert_eq!(add(&a, Some("feat/new"), "HEAD", false).unwrap(), s(&a));
+    assert_eq!(
+        sh(&a, &["symbolic-ref", "--short", "HEAD"]).trim(),
+        "feat/new"
+    );
+    // Existing local branch, into an existing empty directory.
+    let b = base.join("existing");
+    std::fs::create_dir_all(&b).unwrap();
+    assert_eq!(add(&b, None, "existing", false).unwrap(), s(&b));
+    assert_eq!(
+        sh(&b, &["symbolic-ref", "--short", "HEAD"]).trim(),
+        "existing"
+    );
+    // Detached.
+    let c = base.join("detached");
+    assert_eq!(add(&c, None, "v1", true).unwrap(), s(&c));
+    assert_ne!(sh_code(&c, &["symbolic-ref", "-q", "HEAD"]), 0);
+    assert_eq!(sh(&c, &["rev-parse", "HEAD"]).trim(), head);
+
+    let list = worktrees(&r);
+    let got: Vec<(String, Option<&str>, bool)> = list
+        .iter()
+        .map(|w| {
+            (
+                w["path"].as_str().unwrap().to_string(),
+                w["branch"].as_str(),
+                w["detached"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (s(&main), Some("main"), false),
+            (s(&a), Some("feat/new"), false),
+            (s(&c), None, true),
+            (s(&b), Some("existing"), false),
+        ]
+    );
+
+    // Refused before git runs.
+    let n = list.len();
+    let fresh = base.join("fresh");
+    assert!(
+        add(&a, Some("other"), "HEAD", false).is_err(),
+        "non-empty dir"
+    );
+    assert!(
+        add(&main.join("a.txt"), Some("other"), "HEAD", false).is_err(),
+        "a file"
+    );
+    assert!(add(Path::new("relative/wt"), Some("other"), "HEAD", false).is_err());
+    assert!(add(Path::new("--force"), Some("other"), "HEAD", false).is_err());
+    assert!(add(Path::new("-b"), None, "existing", true).is_err());
+    assert!(add(&base.join("x/../y"), Some("other"), "HEAD", false).is_err());
+    assert!(
+        add(&fresh, Some("other"), "--detach", false).is_err(),
+        "option-like start"
+    );
+    assert!(
+        add(&fresh, Some("-f"), "HEAD", false).is_err(),
+        "option-like branch"
+    );
+    assert!(add(&fresh, Some("bad name"), "HEAD", false).is_err());
+    assert!(
+        add(&fresh, Some("other"), "HEAD", true).is_err(),
+        "branch + detach"
+    );
+    // Not a local branch: would silently detach.
+    assert!(add(&fresh, None, "v1", false).is_err());
+    assert!(add(&fresh, None, "HEAD", false).is_err());
+    assert!(add(&fresh, None, "nope", false).is_err());
+    // git's own refusals surface: branch exists / is checked out elsewhere.
+    assert!(add(&fresh, Some("existing"), "HEAD", false).is_err());
+    assert!(add(&fresh, None, "existing", false).is_err());
+    assert!(!fresh.exists());
+    assert_eq!(worktrees(&r).len(), n);
+    assert_eq!(sh(&main, &["branch", "--list", "other"]).trim(), "");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn worktree_remove_lock_unlock_prune() {
+    let (base, main) = worktree_family("wt-remove");
+    let r = s(&main);
+    let wt = |name: &str| base.join(name);
+    for name in ["clean", "dirty", "self", "lock me", "gone"] {
+        sh(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                name.replace(' ', "-").as_str(),
+                &s(&wt(name)),
+            ],
+        );
+    }
+    let remove = |repo: &str, path: &Path, force: bool| {
+        act(
+            repo,
+            serde_json::json!({"type": "worktreeRemove", "path": s(path), "force": force}),
+        )
+    };
+    let listed = |path: &Path| {
+        worktrees(&r)
+            .into_iter()
+            .find(|w| w["path"] == s(path).as_str())
+    };
+
+    // Clean: removed, its branch stays.
+    remove(&r, &wt("clean"), false).unwrap();
+    assert!(!wt("clean").exists() && listed(&wt("clean")).is_none());
+    assert_eq!(sh(&main, &["branch", "--list", "clean"]).trim(), "clean");
+
+    // Dirty: git refuses unless forced.
+    std::fs::write(wt("dirty").join("a.txt"), "changed\n").unwrap();
+    std::fs::write(wt("dirty").join("new.txt"), "new\n").unwrap();
+    let err = remove(&r, &wt("dirty"), false).unwrap_err();
+    assert!(err.contains("--force"), "{err}");
+    assert!(wt("dirty").join("new.txt").exists() && listed(&wt("dirty")).is_some());
+    remove(&r, &wt("dirty"), true).unwrap();
+    assert!(!wt("dirty").exists() && listed(&wt("dirty")).is_none());
+
+    // The main worktree is never removed, from wherever it is asked, forced or not.
+    for repo in [&r, &s(&wt("self"))] {
+        assert!(remove(repo, &main, false).is_err());
+        assert!(remove(repo, &main, true).is_err());
+    }
+    assert!(main.join("a.txt").exists());
+    // Only worktrees git lists: other directories, relative and option-like paths.
+    assert!(remove(&r, &base, true).is_err());
+    assert!(remove(&r, &main.join(".git"), true).is_err());
+    assert!(remove(&r, Path::new("self"), true).is_err());
+    assert!(remove(&r, Path::new("--force"), true).is_err());
+    assert!(remove(&r, &base.join("main/../self"), true).is_err());
+    assert!(wt("self").exists());
+
+    // Lock (with and without a reason) / unlock; a locked worktree isn't removed.
+    let lock = |path: &Path, reason: Option<&str>| {
+        act(
+            &s(&wt("self")),
+            serde_json::json!({"type": "worktreeLock", "path": s(path), "reason": reason}),
+        )
+    };
+    let unlock = |path: &Path| {
+        act(
+            &r,
+            serde_json::json!({"type": "worktreeUnlock", "path": s(path)}),
+        )
+    };
+    lock(&wt("lock me"), Some("  --reason looks like an option  ")).unwrap();
+    let w = listed(&wt("lock me")).unwrap();
+    assert_eq!(w["locked"], true);
+    assert_eq!(w["lockReason"], "--reason looks like an option");
+    assert!(lock(&wt("lock me"), None).is_err(), "already locked");
+    assert!(remove(&r, &wt("lock me"), false).is_err());
+    assert!(
+        remove(&r, &wt("lock me"), true).is_err(),
+        "single --force keeps locks"
+    );
+    assert!(wt("lock me").exists());
+    unlock(&wt("lock me")).unwrap();
+    assert_eq!(listed(&wt("lock me")).unwrap()["locked"], false);
+    assert!(unlock(&wt("lock me")).is_err(), "not locked");
+    lock(&wt("lock me"), None).unwrap();
+    let w = listed(&wt("lock me")).unwrap();
+    assert!(w["locked"] == true && w["lockReason"].is_null(), "{w}");
+    unlock(&wt("lock me")).unwrap();
+    assert!(lock(&main, None).is_err() && unlock(&main).is_err());
+    assert!(lock(&base, None).is_err() && unlock(&base).is_err());
+    assert!(lock(Path::new("--reason"), None).is_err());
+
+    // Removing the worktree the command was sent to (the active tab).
+    let me = s(&wt("self"));
+    std::fs::write(wt("self").join("junk.txt"), "x").unwrap();
+    assert!(remove(&me, &wt("self"), false).is_err());
+    remove(&me, &wt("self"), true).unwrap();
+    assert!(!wt("self").exists() && listed(&wt("self")).is_none());
+    assert!(main.join("a.txt").exists());
+
+    // Prune drops the entry of a deleted directory and says so.
+    std::fs::remove_dir_all(wt("gone")).unwrap();
+    assert_eq!(listed(&wt("gone")).unwrap()["prunable"], true);
+    let out = act(&r, serde_json::json!({"type": "worktreePrune"})).unwrap();
+    assert!(out.contains("gone"), "{out}");
+    assert!(listed(&wt("gone")).is_none());
+    assert_eq!(
+        act(&r, serde_json::json!({"type": "worktreePrune"})).unwrap(),
+        ""
+    );
+    // A prunable entry can also be removed directly.
+    sh(
+        &main,
+        &["worktree", "add", "-q", "--detach", &s(&wt("gone2"))],
+    );
+    std::fs::remove_dir_all(wt("gone2")).unwrap();
+    remove(&r, &wt("gone2"), false).unwrap();
+    assert!(listed(&wt("gone2")).is_none());
+
+    let left: Vec<String> = worktrees(&r)
+        .iter()
+        .map(|w| w["path"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(left, [s(&main), s(&wt("lock me"))]);
+    let _ = std::fs::remove_dir_all(&base);
+}

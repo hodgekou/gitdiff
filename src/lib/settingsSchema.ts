@@ -5,6 +5,7 @@
 import type { CustomEditor } from "../api/editors";
 import { m } from "../i18n/locales/lib.ts";
 import { validateBind } from "./accountsView.ts";
+import { cleanHiddenColumns, type GraphColumn } from "./worktree.ts";
 
 export type Theme = "system" | "light" | "dark";
 /** UI language: follow the OS, or a fixed locale. */
@@ -40,6 +41,10 @@ export interface Settings {
   pullMode: PullMode;
   fileListMode: "path" | "tree";
   columns: Columns;
+  /** width of the graph's WORKTREE column (shown only while the repository has linked worktrees) */
+  worktreeWidth: number;
+  /** graph columns the user hid (header menu); never all of them */
+  hiddenColumns: GraphColumn[];
   sidebarWidth: number;
   sidebarCollapsed: boolean;
   rightWidth: number;
@@ -79,6 +84,8 @@ export const DEFAULTS: Settings = {
   pullMode: "ff-only",
   fileListMode: "path",
   columns: { ref: 170, graph: 200, author: 100, date: 124, sha: 68 },
+  worktreeWidth: 150,
+  hiddenColumns: [],
   sidebarWidth: 260,
   sidebarCollapsed: false,
   rightWidth: 380,
@@ -224,6 +231,8 @@ export function migrateSettings(raw: unknown): Settings {
       date: num(c.date, d.columns.date, 40, 2000),
       sha: num(c.sha, d.columns.sha, 40, 2000),
     },
+    worktreeWidth: num(p.worktreeWidth, d.worktreeWidth, 40, 2000),
+    hiddenColumns: cleanHiddenColumns(p.hiddenColumns),
     sidebarWidth: num(p.sidebarWidth, d.sidebarWidth, 180, 520),
     sidebarCollapsed: bool(p.sidebarCollapsed, d.sidebarCollapsed),
     rightWidth: num(p.rightWidth, d.rightWidth, 280, 720),
