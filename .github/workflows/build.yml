@@ -293,13 +293,20 @@ jobs:
             fi
           done
 
+      # tauri.release.conf.json turns on the in-app updater's artifacts (the macOS
+      # .app.tar.gz, and a .sig per bundle), which need the updater signing key; see
+      # "In-app updates" in CONTRIBUTING.md. Other builds make no updater artifacts and
+      # need no key.
       - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          args: ${{ matrix.args }}
+          args: ${{ matrix.args }} --config src-tauri/tauri.release.conf.json
           releaseId: ${{ needs.create-release.outputs.release-id }}
-          # No auto-updater: don't upload (and race on) latest.json.
+          # latest.json is written by the checksums job, after both platforms have
+          # uploaded: here the two jobs would race on it.
           uploadUpdaterJson: false
 
       # Ad-hoc signature (bundle.macOS.signingIdentity "-") must be valid, or Apple
@@ -333,6 +340,11 @@ jobs:
     permissions:
       contents: write # read the draft's assets, upload SHA256SUMS.txt
     steps:
+      # for scripts/updater-manifest.sh
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: download release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -360,6 +372,22 @@ jobs:
               exit 1
             fi
           done
+
+      # The manifest the in-app updater reads from the latest release. Written before
+      # the checksums so SHA256SUMS.txt covers it too.
+      - name: write and upload latest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          DIR: ${{ runner.temp }}/assets
+        run: |
+          rm -f "$DIR/latest.json"
+          scripts/updater-manifest.sh "${TAG#v}" "$DIR" \
+            "https://github.com/$GH_REPO/releases/download/$TAG" > "$RUNNER_TEMP/latest.json"
+          cat "$RUNNER_TEMP/latest.json"
+          cp "$RUNNER_TEMP/latest.json" "$DIR/latest.json"
+          gh release upload "$TAG" "$DIR/latest.json" --clobber
 
       - name: write and upload SHA256SUMS.txt
         env:

@@ -2,7 +2,7 @@
 // Mounted once (by TabBar) via <Overlays />. Strings: src/i18n/locales/settings.ts.
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
-  Code, FolderGit2, FolderOpen, Keyboard, LoaderCircle, Monitor, Moon, Palette, Pencil, Plus, RefreshCw, RotateCcw,
+  Code, Download, FolderGit2, FolderOpen, Keyboard, LoaderCircle, Monitor, Moon, Palette, Pencil, Plus, RefreshCw, RotateCcw,
   Settings2, ShieldCheck, SquareTerminal, Sun, Terminal, Trash2, UserRound, X, type LucideIcon,
 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -13,6 +13,7 @@ import { SHORTCUTS, ZOOM_MAX, ZOOM_MIN, formatKeys, isMac, setZoom, useOverlay }
 import { confirmDialog, toast, trapTab } from "./ui";
 import { installCli } from "../store/ops";
 import { detectEditors, useEditors } from "../store/editors";
+import { checkForUpdates, installUpdate, loadAppVersion, useUpdates } from "../store/updates";
 import { editorOptions } from "../lib/editorChoice";
 import { CUSTOM_PREFIX, DEFAULT_EDITOR_ARGS, customEditorProblem } from "../lib/settingsSchema";
 import { SETTINGS_PAGES, pageForSection, parseBoundedInt, tabKeyTarget, type SettingsPage } from "../lib/settingsNav";
@@ -335,7 +336,42 @@ function GeneralPage() {
           <NumberField id="set-loglimit" value={logLimit} min={100} max={100000} unit={t("unitCommits")} onCommit={(n) => set({ logLimit: n })} />
         </Row>
       </Group>
+      <UpdateGroup />
     </>
+  );
+}
+
+/** Current version, "Check for updates", and download + restart once a newer release is found. */
+function UpdateGroup() {
+  const t = useT(m);
+  const { current, phase, update, percent, error } = useUpdates();
+  useEffect(() => {
+    void loadAppVersion();
+  }, []);
+  const status =
+    phase === "checking" ? t("updateChecking")
+    : phase === "latest" ? t("updateLatest")
+    : phase === "available" ? t("updateAvailable", { version: update?.version ?? "" })
+    : phase === "installing" ? (percent === null ? t("updateDownloading") : t("updateDownloadingPct", { percent }))
+    : phase === "error" ? t("updateFailed", { error: error ?? "" })
+    : t("updateDesc");
+  const working = phase === "checking" || phase === "installing";
+  return (
+    <Group title={t("groupUpdates")}>
+      <Row label={current ? t("updateVersion", { version: current }) : t("updateVersionUnknown")} desc={status}>
+        {phase === "available" || phase === "installing" ? (
+          <button className="btn btn-sm btn-primary" disabled={working} onClick={() => void installUpdate()}>
+            {working ? <LoaderCircle size={15} className="spin" aria-hidden /> : <Download size={15} aria-hidden />}
+            {t("updateInstall")}
+          </button>
+        ) : (
+          <button className="btn btn-sm" disabled={working} onClick={() => void checkForUpdates()}>
+            {working ? <LoaderCircle size={15} className="spin" aria-hidden /> : <RefreshCw size={15} aria-hidden />}
+            {t("updateCheck")}
+          </button>
+        )}
+      </Row>
+    </Group>
   );
 }
 
