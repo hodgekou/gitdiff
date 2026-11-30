@@ -18,11 +18,11 @@
 //! generic rules, bind adds an owner-scoped rule (`url."git@<alias>:<owner>/".insteadOf
 //! <remote-url-up-to-owner>/`), which is longer and therefore wins.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -799,8 +799,12 @@ struct Repo<'a> {
 }
 
 impl Repo<'_> {
+    fn exec(&self, args: &[&str]) -> Result<git::Output, String> {
+        git::exec_env(self.dir, args, None, git::Pathspec::Default, self.env)
+    }
+
     fn run(&self, args: &[&str]) -> Result<String, String> {
-        let o = git::exec_env(self.dir, args, None, git::Pathspec::Default, self.env)?;
+        let o = self.exec(args)?;
         if o.code == 0 {
             Ok(o.stdout_str())
         } else {
@@ -969,10 +973,72 @@ fn url_key(base: &str) -> String {
     format!("url.{base}.insteadof")
 }
 
-/// Remove the insteadOf rules this app added for `aliases` (`url."git@<alias>:…".insteadOf`).
+/// Escape `s` for git's ERE `--unset-all <key> <value-pattern>` so only exact literal
+/// values are removed.
+fn exact_value_regex(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('^');
+    for c in s.chars() {
+        if matches!(
+            c,
+            '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '\\'
+        ) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('$');
+    out
+}
+
+/// Per-config-file in-process mutex so concurrent bind / unbind / apply_default calls on
+/// the same repository family never interleave their `git config --local` steps.
+fn config_lock(repo: &Repo) -> std::sync::Arc<Mutex<()>> {
+    use std::sync::Arc;
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let key = repo
+        .local_config_path()
+        .map(|p| std::fs::canonicalize(&p).unwrap_or(p))
+        .unwrap_or_else(|| repo.dir.to_path_buf());
+    let mut map = LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.entry(key)
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+fn is_app_managed_value(val: &str) -> bool {
+    GITHUB_PREFIXES.contains(&val)
+        || parse_remote_url(val).is_some_and(|u| is_github_host(&u.host))
+}
+
+fn unset_exact(repo: &Repo, key: &str, value: &str) -> Result<(), String> {
+    let pat = exact_value_regex(value);
+    let o = repo.exec(&["config", "--local", "--unset-all", key, &pat])?;
+    // Exit 5 = key/value not found (already absent).
+    if o.code == 0 || o.code == 5 {
+        Ok(())
+    } else {
+        Err(o.message())
+    }
+}
+
+fn unset_local_key(repo: &Repo, key: &str) -> Result<(), String> {
+    let o = repo.exec(&["config", "--local", "--unset-all", key])?;
+    if o.code == 0 || o.code == 5 {
+        Ok(())
+    } else {
+        Err(o.message())
+    }
+}
+
+/// Remove only the GitHub insteadOf rules this app manages for `aliases`
+/// (`url."git@<alias>:…".insteadOf`), leaving any unrelated user-authored values intact.
 fn remove_app_rules(repo: &Repo, aliases: &[&str]) -> Result<(), String> {
-    let mut keys: Vec<String> = Vec::new();
-    for (k, _) in repo.config_list(true) {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for (k, val) in repo.config_list(true) {
         let Some(base) = k
             .strip_prefix("url.")
             .and_then(|r| r.strip_suffix(".insteadof"))
@@ -983,12 +1049,13 @@ fn remove_app_rules(repo: &Repo, aliases: &[&str]) -> Result<(), String> {
             .iter()
             .filter(|a| !a.eq_ignore_ascii_case(GITHUB) && valid_alias(a))
             .any(|a| base.starts_with(&format!("git@{a}:")));
-        if ours && !keys.contains(&k) {
-            keys.push(k);
+        if ours && is_app_managed_value(&val) && !pairs.iter().any(|(pk, pv)| pk == &k && pv == &val)
+        {
+            pairs.push((k, val));
         }
     }
-    for k in keys {
-        repo.run(&["config", "--local", "--unset-all", &k])?;
+    for (k, val) in pairs {
+        unset_exact(repo, &k, &val)?;
     }
     Ok(())
 }
@@ -997,8 +1064,14 @@ fn has_local_value(list: &[(String, String)], key: &str, value: &str) -> bool {
     list.iter().any(|(k, val)| k == key && val == value)
 }
 
-/// Write the binding (inputs already validated).
+/// Write the binding (inputs already validated). Acquires the per-config-file lock.
 fn apply_binding(repo: &Repo, req: &BindRequest) -> Result<(), String> {
+    let lock = config_lock(repo);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    apply_binding_unlocked(repo, req)
+}
+
+fn apply_binding_unlocked(repo: &Repo, req: &BindRequest) -> Result<(), String> {
     let old = repo.local("gitdiff.sshalias");
     let mut stale: Vec<&str> = vec![req.alias.as_str()];
     if let Some(o) = old.as_deref() {
@@ -1022,14 +1095,16 @@ fn apply_binding(repo: &Repo, req: &BindRequest) -> Result<(), String> {
     for p in GITHUB_PREFIXES {
         repo.run(&["config", "--local", "--add", &key, p])?;
     }
-    // Remotes a higher-priority rule (e.g. a global insteadOf) still sends elsewhere get
-    // an owner-scoped, longer rule.
-    for (name, raw) in repo.remotes() {
+    // Remotes a higher-priority rule (e.g. a global insteadOf / pushInsteadOf) still sends
+    // elsewhere get an owner-scoped, longer rule (covering both fetch url and pushurl).
+    for (name, raw) in repo.remote_urls() {
         let Some(u) = parse_remote_url(&raw).filter(|u| is_github_host(&u.host)) else {
             continue;
         };
-        let eff = repo.effective_url(&name).unwrap_or_default();
-        if eff.starts_with(&base) {
+        let all_match = repo
+            .effective_urls(&name)
+            .is_some_and(|urls| urls.iter().all(|eff| eff.starts_with(&base)));
+        if all_match {
             continue;
         }
         let scoped = url_key(&format!("{base}{}/", u.owner));
@@ -1057,6 +1132,17 @@ fn read_binding(repo: &Repo, known_aliases: &[String]) -> Option<RepoBinding> {
         (Some(u), Some(e)) if !u.eq_ignore_ascii_case(e) => {
             problems.push(format!("user.email（{u}）与绑定账号的邮箱（{e}）不一致"))
         }
+        (Some(_), Some(e)) => {
+            // Detect worktree-specific override (extensions.worktreeConfig = true) that
+            // would cause commit_guard to reject commits despite matching local config.
+            if let Some(eff) = repo.get(&["config", "--get", "user.email"]) {
+                if !eff.eq_ignore_ascii_case(e) {
+                    problems.push(format!(
+                        "当前工作树生效的 user.email（{eff}）覆盖了绑定账号的邮箱（{e}）"
+                    ));
+                }
+            }
+        }
         _ => {}
     }
     if expected.is_none() {
@@ -1073,22 +1159,36 @@ fn read_binding(repo: &Repo, known_aliases: &[String]) -> Option<RepoBinding> {
                 problems.push(format!("缺少 insteadOf 规则：{p} → {base}"));
             }
         }
-        for (name, raw) in repo.remotes() {
+        let mut checked_github: Vec<String> = Vec::new();
+        for (name, raw) in repo.remote_urls() {
             let Some(u) = parse_remote_url(&raw) else {
                 continue;
             };
             if is_github_host(&u.host) {
-                let eff = repo.effective_url(&name).unwrap_or_default();
-                if !eff.starts_with(&base) {
+                if checked_github.contains(&name) {
+                    continue;
+                }
+                checked_github.push(name.clone());
+                let effs = repo.effective_urls(&name).unwrap_or_default();
+                if let Some(bad) = effs.iter().find(|eff| !eff.starts_with(&base)) {
+                    let safe = crate::commands::redact_credentials(bad);
                     problems.push(format!(
-                        "远程 {name} 实际使用 {eff}，没有经过 {base}（可能被其他 insteadOf 规则覆盖），请重新绑定"
+                        "远程 {name} 实际使用 {safe}，没有经过 {base}（可能被其他 insteadOf / pushInsteadOf 规则覆盖），请重新绑定"
                     ));
+                } else if effs.is_empty() {
+                    let eff = repo.effective_url(&name).unwrap_or_default();
+                    if !eff.starts_with(&base) {
+                        let safe = crate::commands::redact_credentials(&eff);
+                        problems.push(format!(
+                            "远程 {name} 实际使用 {safe}，没有经过 {base}（可能被其他 insteadOf 规则覆盖），请重新绑定"
+                        ));
+                    }
                 }
             } else if u.host != alias && known_aliases.iter().any(|a| a == &u.host) {
-                problems.push(format!(
-                    "远程 {name} 使用 git@{}:，不会使用绑定的 {base}",
-                    u.host
-                ));
+                let msg = format!("远程 {name} 使用 git@{}:，不会使用绑定的 {base}", u.host);
+                if !problems.contains(&msg) {
+                    problems.push(msg);
+                }
             }
         }
     }
@@ -1104,14 +1204,13 @@ fn read_binding(repo: &Repo, known_aliases: &[String]) -> Option<RepoBinding> {
 }
 
 fn unbind_repo(repo: &Repo) -> Result<(), String> {
+    let lock = config_lock(repo);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(alias) = repo.local("gitdiff.sshalias") {
         remove_app_rules(repo, &[alias.as_str()])?;
     }
-    if repo.local("gitdiff.account").is_some()
-        || repo.local("gitdiff.email").is_some()
-        || repo.local("gitdiff.sshalias").is_some()
-    {
-        repo.run(&["config", "--local", "--remove-section", "gitdiff"])?;
+    for k in ["gitdiff.account", "gitdiff.sshalias", "gitdiff.email"] {
+        unset_local_key(repo, k)?;
     }
     Ok(())
 }
@@ -1245,7 +1344,8 @@ fn off_account_remotes(repo: &Repo, req: &BindRequest, report: &AccountsReport) 
         match repo.effective_urls(&name) {
             Some(urls) => {
                 if let Some(bad) = urls.iter().find(|u| !runs_as_account(u)) {
-                    out.push(format!("{name} → {bad}"));
+                    let safe = crate::commands::redact_credentials(bad);
+                    out.push(format!("{name} → {safe}"));
                 }
             }
             None => out.push(format!("{name} → ?")),
@@ -1319,24 +1419,55 @@ fn apply_default(
             );
         }
     }
-    // The rules decide the effective URLs, so the check needs them written: keep the
-    // config file as it is now and put it back if the transport is not the account's.
-    let Some(config) = repo.local_config_path() else {
-        return (
-            ApplyStatus::Error,
-            Some("找不到仓库的 git 配置文件".to_string()),
-        );
-    };
-    let before = match std::fs::read(&config) {
-        Ok(b) => b,
-        Err(e) => {
-            return (
-                ApplyStatus::Error,
-                Some(format!("{}: {e}", config.display())),
-            )
-        }
-    };
-    let failure = match apply_binding(repo, req) {
+    // Hold the per-config-file lock across check + apply + rollback. Roll back through
+    // `git config --local` (never raw `fs::write`) so git's own `.git/config.lock` is
+    // respected and unrelated concurrent writes / comments / permissions stay intact.
+    let lock = config_lock(repo);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+
+    let tracked_keys = [
+        "gitdiff.account",
+        "gitdiff.sshalias",
+        "gitdiff.email",
+        "user.name",
+        "user.email",
+    ];
+    let old_alias = repo.local("gitdiff.sshalias");
+    let prev_list = repo.config_list(true);
+    let prev_scalars: Vec<(&str, Vec<String>)> = tracked_keys
+        .iter()
+        .map(|&k| {
+            let vals = prev_list
+                .iter()
+                .filter(|(ck, _)| ck == k)
+                .map(|(_, v)| v.clone())
+                .collect();
+            (k, vals)
+        })
+        .collect();
+    let mut tracked_aliases: Vec<&str> = vec![req.alias.as_str()];
+    if let Some(o) = old_alias.as_deref() {
+        tracked_aliases.push(o);
+    }
+    let prev_rules: Vec<(String, String)> = prev_list
+        .iter()
+        .filter(|(k, val)| {
+            let Some(base) = k
+                .strip_prefix("url.")
+                .and_then(|r| r.strip_suffix(".insteadof"))
+            else {
+                return false;
+            };
+            let ours = tracked_aliases
+                .iter()
+                .filter(|a| !a.eq_ignore_ascii_case(GITHUB) && valid_alias(a))
+                .any(|a| base.starts_with(&format!("git@{a}:")));
+            ours && is_app_managed_value(val)
+        })
+        .cloned()
+        .collect();
+
+    let failure = match apply_binding_unlocked(repo, req) {
         Err(e) => Some(e),
         Ok(()) => {
             let off = off_account_remotes(repo, req, report);
@@ -1352,8 +1483,27 @@ fn apply_default(
     match failure {
         None => (ApplyStatus::Applied, None),
         Some(mut why) => {
-            if let Err(e) = std::fs::write(&config, &before) {
-                why = format!("{why}；恢复 {} 失败：{e}", config.display());
+            let mut rollback_err: Option<String> = None;
+            if let Err(e) = remove_app_rules(repo, &tracked_aliases) {
+                rollback_err = Some(e);
+            }
+            for (k, vals) in &prev_scalars {
+                if let Err(e) = unset_local_key(repo, k) {
+                    rollback_err.get_or_insert(e);
+                }
+                for val in vals {
+                    if let Err(e) = repo.run(&["config", "--local", "--add", k, val]) {
+                        rollback_err.get_or_insert(e);
+                    }
+                }
+            }
+            for (k, val) in &prev_rules {
+                if let Err(e) = repo.run(&["config", "--local", "--add", k, val]) {
+                    rollback_err.get_or_insert(e);
+                }
+            }
+            if let Some(e) = rollback_err {
+                why = format!("{why}；回滚配置失败：{e}");
             }
             (ApplyStatus::Error, Some(why))
         }
@@ -1496,6 +1646,9 @@ pub async fn accounts_bind(repo: String, req: BindRequest) -> CmdResult<RepoBind
             dir: &dir,
             env: &[],
         };
+        if !r.is_toplevel() {
+            return Err("不是 git 仓库的根目录".into());
+        }
         apply_binding(&r, &req)?;
         read_binding(&r, &known_aliases()).ok_or_else(|| "绑定失败".to_string())
     })
@@ -1557,10 +1710,14 @@ pub async fn accounts_apply_default(
 pub async fn accounts_unbind(repo: String) -> CmdResult<()> {
     blocking(move || {
         let dir = v::dir(&repo)?;
-        unbind_repo(&Repo {
+        let r = Repo {
             dir: &dir,
             env: &[],
-        })
+        };
+        if !r.is_toplevel() {
+            return Err("不是 git 仓库的根目录".into());
+        }
+        unbind_repo(&r)
     })
     .await
 }

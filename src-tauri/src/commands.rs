@@ -688,7 +688,7 @@ pub async fn clone_repo(url: String, parent: String, name: String) -> CmdResult<
         if target.exists() {
             return Err(format!("目标目录已存在：{}", target.display()));
         }
-        git::run_verbose(&parent, &["clone", "--", &url, &name])?;
+        redact_result(git::run_verbose(&parent, &["clone", "--", &url, &name]))?;
         Ok(target.to_string_lossy().into_owned())
     })
     .await
@@ -774,7 +774,9 @@ pub(crate) fn redact_credentials(text: &str) -> String {
         let (head, tail) = rest.split_at(i + 3);
         out.push_str(head);
         let end = tail
-            .find(|c: char| c == '/' || c == '\'' || c == '"' || c.is_whitespace())
+            .find(|c: char| {
+                matches!(c, '/' | '?' | '#' | '\'' | '"' | ')' | '>' | '`') || c.is_whitespace()
+            })
             .unwrap_or(tail.len());
         let authority = &tail[..end];
         match authority.rfind('@') {
@@ -788,6 +790,11 @@ pub(crate) fn redact_credentials(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+fn redact_result(res: Result<String, String>) -> Result<String, String> {
+    res.map(|s| redact_credentials(&s))
+        .map_err(|e| redact_credentials(&e))
 }
 
 #[tauri::command]
@@ -1538,27 +1545,41 @@ pub async fn file_content(repo: String, rev: Option<String>, path: String) -> Cm
         const MAX: usize = 10 * 1024 * 1024;
         let bytes = match rev.as_deref() {
             None => {
+                use std::io::Read as _;
                 let full = repo.join(&path);
                 let canon = std::fs::canonicalize(&full).map_err(|e| e.to_string())?;
-                if !v::simplify(canon).starts_with(&repo) {
+                if !v::simplify(canon.clone()).starts_with(&repo) {
                     return Err("文件不在仓库内".into());
                 }
-                let meta = std::fs::metadata(&full).map_err(|e| e.to_string())?;
-                if meta.len() as usize > MAX {
+                let file = std::fs::File::open(&canon).map_err(|e| e.to_string())?;
+                let meta = file.metadata().map_err(|e| e.to_string())?;
+                if !meta.is_file() {
+                    return Err("只能读取普通文件".into());
+                }
+                if meta.len() > MAX as u64 {
                     return Err("文件过大".into());
                 }
-                std::fs::read(&full).map_err(|e| e.to_string())?
+                let mut buf = Vec::with_capacity((meta.len() as usize).min(MAX));
+                file.take((MAX + 1) as u64)
+                    .read_to_end(&mut buf)
+                    .map_err(|e| e.to_string())?;
+                buf
             }
             Some(r) => {
                 let spec = if r == ":" {
-                    format!(":{path}")
+                    format!(":0:{path}")
                 } else {
                     format!("{}:{path}", v::rev(r)?)
                 };
-                // Read at most MAX bytes: a huge blob is never read into memory (and no
-                // separate `cat-file -s` process is needed to check its size first).
-                let o =
-                    git::exec_capped(&repo, &["show", &spec], git::Pathspec::Default, &[], MAX)?;
+                // Read at most MAX bytes of a blob (never a directory tree): a huge blob
+                // is never read into memory.
+                let o = git::exec_capped(
+                    &repo,
+                    &["cat-file", "blob", &spec],
+                    git::Pathspec::Default,
+                    &[],
+                    MAX,
+                )?;
                 if o.truncated {
                     return Err("文件过大".into());
                 }
@@ -1860,39 +1881,87 @@ pub async fn discard(
     .await
 }
 
+/// Per-repository-family lock so concurrent worktree tabs never race on `refs/stash`
+/// during `discard_all`.
+fn discard_family_lock(repo: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let key = git::try_run(repo, &["rev-parse", "--git-common-dir"])
+        .map(|s| resolve_common_dir(repo, &s))
+        .unwrap_or_else(|| repo.to_path_buf());
+    let mut map = LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.entry(key)
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+/// Find a recent stash entry whose commit subject contains `nonce`, returning its
+/// `(index, full_sha)` so we never snapshot or drop a stash created by another writer.
+fn find_stash_by_nonce(repo: &Path, nonce: &str) -> Option<(usize, String)> {
+    let out = git::try_run(
+        repo,
+        &["stash", "list", "-n", "10", "--format=%H%x00%s"],
+    )?;
+    for (idx, line) in out.lines().enumerate() {
+        let Some((sha, subj)) = line.split_once('\0') else {
+            continue;
+        };
+        if subj.contains(nonce) {
+            return Some((idx, sha.trim().to_string()));
+        }
+    }
+    None
+}
+
 /// Discard ALL local changes (staged, unstaged, untracked) in an undoable way: the
 /// changes are first saved as a stash commit whose sha is returned, then dropped.
 #[tauri::command]
 pub async fn discard_all(repo: String) -> CmdResult<Option<String>> {
     blocking(move || {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NONCE_SEQ: AtomicU64 = AtomicU64::new(1);
+
         let repo = v::dir(&repo)?;
         if !head_exists(&repo) {
             return Err("首次提交前无法丢弃全部改动（git stash 需要至少一个提交）".into());
         }
+        let family_lock = discard_family_lock(&repo);
+        let _guard = family_lock.lock().unwrap_or_else(|e| e.into_inner());
+
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nonce = format!("gitdiff-discard-{ts}-{seq}");
+        let msg = format!("GitDiff: discarded changes ({nonce})");
+
         let before = git::try_run(&repo, &["rev-parse", "-q", "--verify", "refs/stash"]);
         git::run(
             &repo,
-            &[
-                "stash",
-                "push",
-                "--include-untracked",
-                "-q",
-                "-m",
-                "GitDiff: discarded changes",
-            ],
+            &["stash", "push", "--include-untracked", "-q", "-m", &msg],
         )?;
         let after = git::try_run(&repo, &["rev-parse", "-q", "--verify", "refs/stash"]);
         if after.is_none() || after == before {
             return Ok(None);
         }
-        let sha = after.unwrap_or_default().trim().to_string();
+        let Some((idx, sha)) = find_stash_by_nonce(&repo, &nonce) else {
+            return Err("stash 列表已变化，未能确认临时 stash，已保留以防误删".into());
+        };
         // Keep the snapshot reachable (gc must not prune it, and a failed undo must not
         // lose it) under a ref the UI never lists.
         keep_discard_snapshot(&repo, &sha)?;
-        // Only drop the entry we just created.
+        // Only drop if stash@{0} is still the exact entry we created; otherwise leave it
+        // intact rather than risking dropping an external writer's stash.
+        if idx != 0 {
+            return Err("stash 列表已变化，已保留临时 stash 以防误删".into());
+        }
         let top = git::try_run(&repo, &["rev-parse", "-q", "--verify", "stash@{0}"]);
         if top.as_deref().map(str::trim) != Some(sha.as_str()) {
-            return Err("stash 列表已变化，未删除临时 stash".into());
+            return Err("stash 列表已变化，已保留临时 stash 以防误删".into());
         }
         git::run(&repo, &["stash", "drop", "-q", "stash@{0}"])?;
         Ok(Some(sha))
@@ -2331,6 +2400,7 @@ fn config_runs_program(key: &str, value: &str) -> Option<&'static str> {
         ("credential", _, "helper") => "Fetch / Pull / Push 时运行",
         ("remote", true, "uploadpack" | "receivepack" | "vcs") => "Fetch / Pull / Push 时运行",
         ("gpg", _, "program") => "签名或校验签名时运行",
+        ("gpg", true, "defaultkeycommand") => "SSH 签名时运行",
         ("uploadpack", false, "packobjectshook") => "Fetch 时运行",
         ("submodule", true, "update") if value.trim_start().starts_with('!') => "更新子模块时运行",
         _ => return None,
@@ -2345,6 +2415,7 @@ fn runs_on_fetch(key: &str) -> bool {
         "core.sshcommand"
             | "core.gitproxy"
             | "core.askpass"
+            | "core.hookspath"
             | "core.alternaterefscommand"
             | "credential.helper"
             | "uploadpack.packobjectshook"
@@ -2374,10 +2445,10 @@ fn truncate(s: &str, max: usize) -> String {
 
 /// Settings in the repository's *own* config (scope local / worktree, includes count)
 /// and hooks in its hooks directory that would make git start a program. Only runs
-/// `git config` / `git rev-parse`.
-fn trust_reasons(repo: &Path) -> Vec<TrustReason> {
+/// `git config` / `git rev-parse`. Fails closed if the config cannot be read.
+fn trust_reasons(repo: &Path) -> Result<Vec<TrustReason>, String> {
     let mut res = Vec::new();
-    let out = git::try_run(repo, &["config", "--list", "--show-scope", "-z"]).unwrap_or_default();
+    let out = git::run(repo, &["config", "--list", "--show-scope", "-z"])?;
     // `-z --show-scope`: `scope\0key\nvalue\0` per entry (no `\n` when there's no value).
     let mut it = out.split('\0');
     while let (Some(scope), Some(entry)) = (it.next(), it.next()) {
@@ -2400,7 +2471,7 @@ fn trust_reasons(repo: &Path) -> Vec<TrustReason> {
         }
     }
     res.extend(hook_reasons(repo));
-    res
+    Ok(res)
 }
 
 /// Executable hooks in the effective hooks directory (honours core.hooksPath) when that
@@ -2472,8 +2543,8 @@ fn hook_reasons(repo: &Path) -> Vec<TrustReason> {
 }
 
 /// The first reason a background `git fetch` would run a program from the repo's config.
-fn fetch_runs_program(repo: &Path) -> Option<String> {
-    trust_reasons(repo)
+fn fetch_runs_program(repo: &Path) -> Result<Option<String>, String> {
+    Ok(trust_reasons(repo)?
         .into_iter()
         .find(|r| {
             if r.hook {
@@ -2488,7 +2559,7 @@ fn fetch_runs_program(repo: &Path) -> Option<String> {
             } else {
                 r.key
             }
-        })
+        }))
 }
 
 /// Reasons this repository's own config / hooks would make GitDiff's automatic or
@@ -2498,7 +2569,7 @@ fn fetch_runs_program(repo: &Path) -> Option<String> {
 pub async fn trust_check(repo: String) -> CmdResult<Vec<String>> {
     blocking(move || {
         let repo = v::dir(&repo)?;
-        Ok(trust_reasons(&repo).into_iter().map(|r| r.text).collect())
+        Ok(trust_reasons(&repo)?.into_iter().map(|r| r.text).collect())
     })
     .await
 }
@@ -2654,7 +2725,10 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
                 let rm = v::remote(&remote)?;
                 let n = v::refspec_part(&name)?;
                 // Full ref: a same-named tag must not be deleted instead.
-                git::run_verbose(r, &["push", &rm, "--delete", &format!("refs/heads/{n}")])
+                redact_result(git::run_verbose(
+                    r,
+                    &["push", &rm, "--delete", &format!("refs/heads/{n}")],
+                ))
             }
             Action::RenameBranch { old, new } => {
                 let o = v::rev(&old)?;
@@ -2746,12 +2820,15 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
             Action::PushTag { remote, name } => {
                 let rm = v::remote(&remote)?;
                 let n = v::refspec_part(&name)?;
-                git::run_verbose(r, &["push", &rm, &format!("refs/tags/{n}")])
+                redact_result(git::run_verbose(r, &["push", &rm, &format!("refs/tags/{n}")]))
             }
             Action::DeleteRemoteTag { remote, name } => {
                 let rm = v::remote(&remote)?;
                 let n = v::refspec_part(&name)?;
-                git::run_verbose(r, &["push", &rm, "--delete", &format!("refs/tags/{n}")])
+                redact_result(git::run_verbose(
+                    r,
+                    &["push", &rm, "--delete", &format!("refs/tags/{n}")],
+                ))
             }
             Action::StashPush { message, include_untracked } => {
                 let mut args = vec!["stash", "push"];
@@ -2815,10 +2892,19 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
             }
             Action::Fetch { remote, prune, background } => {
                 if background {
-                    if let Some(key) = fetch_runs_program(r) {
-                        return Err(format!(
-                            "{FETCH_SKIPPED}该仓库自身配置了 {key}，会在 Fetch 时运行外部程序，已跳过自动 Fetch。手动 Fetch 不受影响。"
-                        ));
+                    match fetch_runs_program(r) {
+                        Ok(Some(key)) => {
+                            return Err(format!(
+                                "{FETCH_SKIPPED}该仓库自身配置了 {key}，会在 Fetch 时运行外部程序，已跳过自动 Fetch。手动 Fetch 不受影响。"
+                            ));
+                        }
+                        Err(e) => {
+                            return Err(format!(
+                                "{FETCH_SKIPPED}无法检查仓库安全配置（{}），已跳过自动 Fetch。手动 Fetch 不受影响。",
+                                redact_credentials(&e)
+                            ));
+                        }
+                        Ok(None) => {}
                     }
                 }
                 let mut args = vec!["fetch"];
@@ -2836,7 +2922,7 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
                 }
                 // No `--tags`: it makes fetch fail when a remote tag moved; tags that
                 // point into fetched history are still followed automatically.
-                git::run_verbose(r, &args)
+                redact_result(git::run_verbose(r, &args))
             }
             Action::Pull { mode } => {
                 let mut args = vec!["pull", "--no-edit"];
@@ -2846,7 +2932,7 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
                     "merge" => args.push("--no-rebase"),
                     _ => {}
                 }
-                git::run_verbose(r, &args)
+                redact_result(git::run_verbose(r, &args))
             }
             Action::Push { remote, local_branch, remote_branch, set_upstream, force, lease } => {
                 let rm = v::remote(&remote)?;
@@ -2870,7 +2956,7 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
                 }
                 args.push(&rm);
                 args.push(&refspec);
-                git::run_verbose(r, &args)
+                redact_result(git::run_verbose(r, &args))
             }
             Action::Abort { op } => match op_name(&op)? {
                 "bisect" => git::run_verbose(r, &["bisect", "reset"]),
@@ -2892,7 +2978,11 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
             },
             Action::ResolveWith { path, side } => {
                 let p = v::rel_path(&path)?;
-                let theirs = side == "theirs";
+                let theirs = match side.as_str() {
+                    "ours" => false,
+                    "theirs" => true,
+                    _ => return Err(format!("无效的冲突解决方向：{side}")),
+                };
                 let stages = conflict_stages(r, &p)?;
                 if stages.is_empty() {
                     return Err(format!("{p} 没有冲突"));
@@ -3225,6 +3315,7 @@ mod tests {
         assert!(config_runs_program("credential.https://a.b/c.helper", "x").is_some());
         assert!(config_runs_program("credential.username", "x").is_none());
         assert!(config_runs_program("gpg.program", "x").is_some());
+        assert!(config_runs_program("gpg.ssh.defaultKeyCommand", "x").is_some());
         assert!(config_runs_program("gpg.format", "ssh").is_none());
         assert!(config_runs_program("core.fsmonitor", "x").is_none());
         assert!(config_runs_program("remote.a.b.uploadpack", "x").is_some());
@@ -3236,8 +3327,17 @@ mod tests {
         assert!(config_runs_program("gitdiff.sshalias", "gh-work").is_none());
         assert!(config_runs_program("gitdiff.email", "a@b.c").is_none());
         assert!(!runs_on_fetch("url.git@gh-work:.insteadof"));
+        assert!(runs_on_fetch("core.hooksPath"));
         assert!(runs_on_fetch("remote.origin.uploadpack"));
         assert!(!runs_on_fetch("diff.x.textconv"));
+        assert_eq!(
+            redact_credentials("https://host?email=a@b"),
+            "https://host?email=a@b"
+        );
+        assert_eq!(
+            redact_credentials("https://user:tok@host/org/repo.git?x=a@b"),
+            "https://***@host/org/repo.git?x=a@b"
+        );
     }
 
     #[test]

@@ -30,6 +30,8 @@ import { useRepos, useStatusTick, type DiffTarget } from "../store/repo";
 import { useSettings, type DiffLayout, type DiffMode, type DiffRange } from "../store/settings";
 import { DIFF_CONTEXT_CHOICES } from "../lib/settingsSchema";
 import { resolveWith, stageFiles, unstageFiles } from "../store/ops";
+import { willDeleteFile } from "../lib/conflictPlan";
+import { m as pm } from "../i18n/locales/panel";
 import { confirmDialog, showMenu, toast, type MenuItem } from "./ui";
 import { openInEditor, useChosenEditor } from "../store/editors";
 import { editorIcon, editorPickItems } from "./editorMenu";
@@ -249,6 +251,17 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
 
   // conflict resolution (one git command at a time; the ops queue serializes anyway)
   const resolve = async (side: "ours" | "theirs") => {
+    if (conflict && willDeleteFile(conflict.xy, side)) {
+      const sides = conflictSides(operation);
+      const sideName = side === "ours" ? sides.ours : sides.theirs;
+      const ok = await confirmDialog({
+        title: pm.t("resolveConfirmTitle"),
+        message: pm.t("resolveConfirmDeleteOne", { side: sideName, path: target.path }),
+        okText: t("deleteFile"),
+        danger: true,
+      });
+      if (!ok) return;
+    }
     setActing(true);
     try {
       await resolveWith(root, target.path, side);
@@ -260,15 +273,25 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
     setActing(true);
     try {
       let left = 0;
-      try {
-        left = conflictRegions(splitLines(await git.fileContent(root, null, target.path))).starts.length;
-      } catch {
-        // deleted in the working tree / unreadable: nothing to check
+      let readFailed = false;
+      if (conflict?.xy !== "DD") {
+        try {
+          left = conflictRegions(splitLines(await git.fileContent(root, null, target.path))).starts.length;
+        } catch {
+          readFailed = !conflict || !/D/.test(conflict.xy);
+        }
       }
       if (left > 0) {
         const ok = await confirmDialog({
           title: t("markResolved"),
           message: t("markResolvedConfirm", { path: target.path, n: left }),
+          okText: t("markResolved"),
+        });
+        if (!ok) return;
+      } else if (readFailed) {
+        const ok = await confirmDialog({
+          title: t("markResolved"),
+          message: pm.t("markResolvedUnchecked", { path: target.path }),
           okText: t("markResolved"),
         });
         if (!ok) return;

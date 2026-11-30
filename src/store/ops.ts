@@ -168,7 +168,7 @@ export async function cancelNetwork(root: string) {
 /** Actions that create commits or talk to the remote: the account they run as must be settled first. */
 const IDENTITY_ACTIONS: ReadonlySet<Action["type"]> = new Set<Action["type"]>([
   "merge", "rebase", "cherryPick", "revert", "continue", "skip", "stashPush", "createTag",
-  "pull", "push", "pushTag", "deleteRemoteBranch", "deleteRemoteTag",
+  "fetch", "pull", "push", "pushTag", "deleteRemoteBranch", "deleteRemoteTag",
 ]);
 const act = async (root: string, a: Action) => {
   if (IDENTITY_ACTIONS.has(a.type)) await settleDefaultAccount(root);

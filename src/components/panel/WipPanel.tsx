@@ -1,18 +1,23 @@
 // Working-directory panel: unstaged / staged / conflicted files + commit box.
 import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, Trash2, Plus, Minus, Undo2, Check, AlertTriangle } from "lucide-react";
-import type { FileChange } from "../../api/git";
+import { git, type FileChange } from "../../api/git";
 import { useRepos, type DiffTarget } from "../../store/repo";
 import * as ops from "../../store/ops";
+import { conflictRegions } from "../../lib/diff";
+import { planConflictResolution, shouldConfirmResolution } from "../../lib/conflictPlan";
 import { opAbortLabel, opCanContinue, opCanSkip, opLabel } from "../../lib/operation";
 import { shortSha } from "../../lib/format";
 import { withOldPaths } from "../../lib/paths";
-import { showMenu, type MenuItem } from "../ui";
+import { confirmDialog, showMenu, type MenuItem } from "../ui";
+import { conflictSides, describeConflict } from "../diff/ConflictView";
+import { splitLines } from "../diff/FileView";
 import FileList, { PathTreeToggle, type FileRow } from "./FileList";
 import CommitBox from "./CommitBox";
 import { fileItems, ignoreMenu } from "./fileMenu";
 import { useT } from "../../i18n";
 import { m } from "../../i18n/locales/panel";
+import { m as dm } from "../../i18n/locales/diff";
 
 type Section = "unstaged" | "staged" | "conflicted";
 interface ConflictRow extends FileRow {
@@ -83,7 +88,10 @@ export default function WipPanel({ root }: { root: string }) {
   const open = (source: "unstaged" | "staged") => (f: FileChange) =>
     openDiff(root, { source, path: f.path, oldPath: f.oldPath, status: f.status });
 
-  const paths = (fs: FileRow[]) => [...new Set(fs.map((f) => f.path))];
+  useT(dm); // subscribe to locale changes for conflictSides / describeConflict
+  const op = state?.operation ?? null;
+  const sides = conflictSides(op);
+
   // Renames / copies: both sides, or half of the rename stays staged (old path as a deletion).
   const stage = (fs: FileRow[]) => {
     if (fs.length) void ops.stageFiles(root, withOldPaths(fs));
@@ -92,11 +100,65 @@ export default function WipPanel({ root }: { root: string }) {
     if (fs.length) void ops.unstageFiles(root, withOldPaths(fs));
   };
   const discard = (fs: FileChange[]) => ops.discardFiles(root, fs);
-  // One git command at a time: parallel checkouts race for .git/index.lock.
-  const resolveAll = async (fs: FileRow[], side: "ours" | "theirs") => {
-    for (const p of paths(fs)) {
-      if (!(await ops.resolveWith(root, p, side))) break;
+  // Confirm before deleting files (`git rm`) or batch-overwriting multiple conflicts.
+  const resolveAll = async (fs: ConflictRow[], side: "ours" | "theirs") => {
+    if (!fs.length) return;
+    const plan = planConflictResolution(fs, side);
+    if (shouldConfirmResolution(plan)) {
+      const sideName = side === "ours" ? sides.ours : sides.theirs;
+      const msg =
+        plan.items.length === 1 && plan.deletePaths.length === 1
+          ? t("resolveConfirmDeleteOne", { side: sideName, path: plan.deletePaths[0] })
+          : t("resolveConfirmBatch", {
+              side: sideName,
+              overwrite: plan.overwritePaths.length,
+              del: plan.deletePaths.length,
+            });
+      const ok = await confirmDialog({
+        title: t("resolveConfirmTitle"),
+        message: msg,
+        okText: sideName,
+        danger: plan.deletePaths.length > 0,
+      });
+      if (!ok) return;
     }
+    for (const item of plan.items) {
+      if (!(await ops.resolveWith(root, item.path, item.side))) break;
+    }
+  };
+  const markResolvedAll = async (fs: ConflictRow[]) => {
+    if (!fs.length) return;
+    let withMarkers = 0;
+    let firstMarkerPath = "";
+    let firstUncheckedPath = "";
+    for (const f of fs) {
+      if (f.xy === "DD") continue;
+      try {
+        const left = conflictRegions(splitLines(await git.fileContent(root, null, f.path))).starts.length;
+        if (left > 0) {
+          withMarkers++;
+          if (!firstMarkerPath) firstMarkerPath = f.path;
+        }
+      } catch {
+        if (!/D/.test(f.xy) && !firstUncheckedPath) firstUncheckedPath = f.path;
+      }
+    }
+    if (withMarkers > 0) {
+      const ok = await confirmDialog({
+        title: t("markResolved"),
+        message: t("markResolvedMarkersBatch", { n: withMarkers, path: firstMarkerPath }),
+        okText: t("markResolved"),
+      });
+      if (!ok) return;
+    } else if (firstUncheckedPath) {
+      const ok = await confirmDialog({
+        title: t("markResolved"),
+        message: t("markResolvedUnchecked", { path: firstUncheckedPath }),
+        okText: t("markResolved"),
+      });
+      if (!ok) return;
+    }
+    void ops.stageFiles(root, fs.map((f) => f.path));
   };
   // Empty path list = everything (the backend's fast path; long lists can exceed the Windows command line
   // limit). Not while a merge / rebase / … is in progress: "stage everything" would also mark the
@@ -137,10 +199,13 @@ export default function WipPanel({ root }: { root: string }) {
   };
 
   const conflictMenu = (e: MouseEvent, f: ConflictRow) => {
+    const desc = describeConflict(f.xy, sides);
     const items: MenuItem[] = [
-      { label: t("useOursFull"), onClick: () => ops.resolveWith(root, f.path, "ours") },
-      { label: t("useTheirsFull"), onClick: () => ops.resolveWith(root, f.path, "theirs") },
-      { label: t("markResolvedStage"), icon: <Check size={16} />, onClick: () => ops.stageFiles(root, [f.path]) },
+      ...desc.actions.map((a) => ({
+        label: a.label,
+        onClick: () => void resolveAll([f], a.side),
+      })),
+      { label: t("markResolvedStage"), icon: <Check size={16} />, onClick: () => void markResolvedAll([f]) },
       "sep",
       { label: t("viewDiff"), onClick: () => openDiff(root, { source: "unstaged", path: f.path, status: "U" }) },
       "sep",
@@ -149,7 +214,6 @@ export default function WipPanel({ root }: { root: string }) {
     showMenu(e, items);
   };
 
-  const op = state?.operation ?? null;
   const branch = state?.head.branch;
   const headSha = state?.head.sha;
   // Unborn HEAD (sha null): discard-all is `git stash push`, which needs a commit.
@@ -233,9 +297,9 @@ export default function WipPanel({ root }: { root: string }) {
                   onOpen={(f) => openDiff(root, { source: "unstaged", path: f.path, status: "U" })}
                   onContextMenu={(e, f) => conflictMenu(e, f)}
                   actions={[
-                    { label: t("useOurs"), kind: "neutral", title: "git checkout --ours", run: (fs) => void resolveAll(fs, "ours") },
-                    { label: t("useTheirs"), kind: "neutral", title: "git checkout --theirs", run: (fs) => void resolveAll(fs, "theirs") },
-                    { label: t("markResolved"), title: t("stageThisFile"), run: (fs) => stage(fs) },
+                    { label: sides.ours, kind: "neutral", title: dm.t("useSideTip", { flag: "ours", side: sides.ours }), run: (fs) => void resolveAll(fs, "ours") },
+                    { label: sides.theirs, kind: "neutral", title: dm.t("useSideTip", { flag: "theirs", side: sides.theirs }), run: (fs) => void resolveAll(fs, "theirs") },
+                    { label: t("markResolved"), title: t("stageThisFile"), run: (fs) => void markResolvedAll(fs) },
                   ]}
                 />
               </div>
