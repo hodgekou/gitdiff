@@ -4,6 +4,8 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-11-30
+
 ### Added
 
 - Check for updates inside the app: Settings → General shows the current version and a **Check for updates** button, and the macOS app menu has **Check for Updates…**. When a newer release exists, **Download and restart** installs it. Downloads are verified with the project's update signing key before they are installed. Versions up to 0.1.1 have no updater, so install this version once with the install script.
@@ -50,6 +52,7 @@ The first release, for macOS (universal, Apple silicon and Intel) and Windows (x
 - A trust prompt before running git in a repository whose own configuration would start programs.
 - One-line install scripts for macOS (`scripts/install.sh`) and Windows (`scripts/install.ps1`) that check each download against the release's `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/hodgekou/gitdiff/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/hodgekou/gitdiff/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/hodgekou/gitdiff/releases/tag/v0.1.0
