@@ -56,6 +56,7 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
             arg(a, "repo")?,
             arg(a, "path")?,
             arg(a, "limit")?,
+            arg::<Option<String>>(a, "rev").ok().flatten(),
         ))),
         "head_message" => val(block_on(c::head_message(arg(a, "repo")?))),
         "stage" => val(block_on(c::stage(arg(a, "repo")?, arg(a, "paths")?))),

@@ -102,7 +102,10 @@ pub struct PrLocalDiff {
 /// Parse a GitHub (or GitHub SSH alias) remote URL into `(host, owner, repo)`.
 pub fn parse_github_remote(url: &str) -> Option<(String, String, String)> {
     let trimmed = url.trim().trim_end_matches('/');
-    let (host, path) = if let Some(rest) = trimmed.strip_prefix("https://").or_else(|| trimmed.strip_prefix("http://")) {
+    let (host, path) = if let Some(rest) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+    {
         let rest = rest.split('@').last()?;
         let (h, p) = rest.split_once('/')?;
         (h.to_string(), p)
@@ -259,7 +262,11 @@ fn map_gh_pr(g: GhPr) -> PullRequest {
     }
     let reviewers = rev_order
         .into_iter()
-        .filter_map(|login| rev_map.remove(&login).map(|state| PrReviewer { login, state }))
+        .filter_map(|login| {
+            rev_map
+                .remove(&login)
+                .map(|state| PrReviewer { login, state })
+        })
         .collect();
 
     let mut checks = Vec::new();
@@ -305,7 +312,10 @@ fn map_gh_pr(g: GhPr) -> PullRequest {
         title: g.title,
         state,
         is_draft: g.is_draft,
-        author: g.author.and_then(|a| a.login).unwrap_or_else(|| "unknown".into()),
+        author: g
+            .author
+            .and_then(|a| a.login)
+            .unwrap_or_else(|| "unknown".into()),
         head_ref: g.head_ref_name,
         base_ref: g.base_ref_name,
         head_sha: g.head_ref_oid,
@@ -564,11 +574,27 @@ pub async fn pr_commit_files(repo: String, sha: String) -> CmdResult<Vec<PrFileC
         let sha = v::sha(&sha)?;
         let ns = git::run(
             &repo_dir,
-            &["diff-tree", "--no-commit-id", "-r", "-M", "-z", "--name-status", &sha],
+            &[
+                "diff-tree",
+                "--no-commit-id",
+                "-r",
+                "-M",
+                "-z",
+                "--name-status",
+                &sha,
+            ],
         )?;
         let num = git::run(
             &repo_dir,
-            &["diff-tree", "--no-commit-id", "-r", "-M", "-z", "--numstat", &sha],
+            &[
+                "diff-tree",
+                "--no-commit-id",
+                "-r",
+                "-M",
+                "-z",
+                "--numstat",
+                &sha,
+            ],
         )?;
         Ok(parse_pr_files(&ns, &num))
     })
@@ -604,7 +630,7 @@ mod tests {
     #[test]
     fn parse_pr_files_combines_status_and_numstat() {
         let ns = "M\0a.go\0A\0b_test.go\0R100\0old.go\0new.go\0";
-        let num = "10\t2\ta.go\025\t0\tb_test.go\03\t1\t\0old.go\0new.go\0";
+        let num = "10\t2\ta.go\x0025\t0\tb_test.go\x003\t1\t\x00old.go\x00new.go\x00";
         let files = parse_pr_files(ns, num);
         assert_eq!(files.len(), 3);
         assert_eq!(files[0].path, "a.go");
