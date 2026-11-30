@@ -4,6 +4,15 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-30
+
+### Fixed
+
+- Harden repository trust checks to fail closed when config cannot be read, tighten credential redaction in error messages, and cap blob reads to prevent loading oversized blobs into memory.
+- Serialize GitHub account config updates per repository family, remove only app-managed `insteadOf` rules (including owner-scoped GitHub prefixes) during cleanup, and roll back via `git config --local` if binding verification fails.
+- Guard discard-all stash snapshots with a per-repository-family lock and nonce matching so concurrent worktree tabs or external writers never drop an unrelated stash.
+- Ask for confirmation before conflict resolutions that delete files or overwrite multiple files at once, and when a conflicted file cannot be read to verify remaining conflict markers.
+
 ## [0.2.0] - 2026-11-30
 
 ### Added
@@ -70,7 +79,8 @@ The first release, for macOS (universal, Apple silicon and Intel) and Windows (x
 - A trust prompt before running git in a repository whose own configuration would start programs.
 - One-line install scripts for macOS (`scripts/install.sh`) and Windows (`scripts/install.ps1`) that check each download against the release's `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/hodgekou/gitdiff/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/hodgekou/gitdiff/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/hodgekou/gitdiff/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/hodgekou/gitdiff/compare/v0.1.0...v0.1.1
