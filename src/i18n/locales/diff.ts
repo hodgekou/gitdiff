@@ -5,6 +5,7 @@ import { defineMessages } from "..";
 export const m = defineMessages({
   "zh-CN": {
     noFile: "没有选择文件",
+    jumpToChange: "跳转到第 {n} 处改动",
     loading: "加载中…",
     close: "关闭",
     closeTip: "关闭 (Esc)",
@@ -163,6 +164,7 @@ export const m = defineMessages({
   },
   en: {
     noFile: "No file selected",
+    jumpToChange: "Jump to change {n}",
     loading: "Loading…",
     close: "Close",
     closeTip: "Close (Esc)",

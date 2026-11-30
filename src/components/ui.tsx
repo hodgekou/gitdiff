@@ -3,6 +3,7 @@
 // component or operation can use them without prop drilling.
 import { create } from "zustand";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { ChevronRight, X } from "lucide-react";
 import { isImeKey } from "../lib/keys";
 import { useT } from "../i18n";
@@ -84,7 +85,7 @@ const enabledItems = (menu: HTMLElement) =>
  * One menu level. Keyboard: ↑/↓ move, Enter/Space activate, → opens a submenu, ← (in a submenu) goes back,
  * Esc closes everything. Hover and keyboard share the same focus, so the highlight never splits in two.
  */
-function MenuList({ items, x, y, autoFocusFirst, onBack }: { items: MenuItem[]; x: number; y: number; autoFocusFirst?: boolean; onBack?: () => void }) {
+function MenuList({ items, x, y, anchorLeft, autoFocusFirst, onBack }: { items: MenuItem[]; x: number; y: number; anchorLeft?: number; autoFocusFirst?: boolean; onBack?: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ x, y });
   const [open, setOpen] = useState<number | null>(null);
@@ -94,11 +95,12 @@ function MenuList({ items, x, y, autoFocusFirst, onBack }: { items: MenuItem[]; 
     const el = ref.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
+    const left = anchorLeft !== undefined && x + r.width > window.innerWidth - 4 ? anchorLeft - r.width : x;
     setPos({
-      x: Math.max(4, Math.min(x, window.innerWidth - r.width - 4)),
+      x: Math.max(4, Math.min(left, window.innerWidth - r.width - 4)),
       y: Math.max(4, Math.min(y, window.innerHeight - r.height - 4)),
     });
-  }, [x, y]);
+  }, [x, y, anchorLeft]);
   // The root menu takes focus (keys reach it, not the graph behind); a submenu only when opened by keyboard
   // (a hover-opened one must not steal focus from the hovered parent item).
   const isRoot = !onBack;
@@ -201,14 +203,21 @@ function MenuList({ items, x, y, autoFocusFirst, onBack }: { items: MenuItem[]; 
 
 function SubMenu({ items, focusFirst, onBack }: { items: MenuItem[]; focusFirst: boolean; onBack: () => void }) {
   const anchor = useRef<HTMLSpanElement>(null);
-  const [pt, setPt] = useState<{ x: number; y: number } | null>(null);
+  const [pt, setPt] = useState<{ x: number; y: number; left: number } | null>(null);
   useLayoutEffect(() => {
     const parent = anchor.current?.parentElement;
     if (!parent) return;
     const r = parent.getBoundingClientRect();
-    setPt({ x: r.right - 2, y: r.top - 4 });
+    setPt({ x: r.right - 2, y: r.top - 4, left: r.left + 2 });
   }, []);
-  return <span ref={anchor}>{pt && <MenuList items={items} x={pt.x} y={pt.y} autoFocusFirst={focusFirst} onBack={onBack} />}</span>;
+  return (
+    <span ref={anchor}>
+      {pt && createPortal(
+        <MenuList items={items} x={pt.x} y={pt.y} anchorLeft={pt.left} autoFocusFirst={focusFirst} onBack={onBack} />,
+        document.body,
+      )}
+    </span>
+  );
 }
 
 function ContextMenu() {

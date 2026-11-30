@@ -73,6 +73,10 @@ function groupRefs(state: RepoState | null): Groups {
       if (!r.name.endsWith("/HEAD")) g.remote.push(r);
     } else g.tags.push(r);
   }
+  g.tags.sort((a, b) => {
+    const byDate = (b.tagCreatedAt ?? -Infinity) - (a.tagCreatedAt ?? -Infinity);
+    return byDate || a.name.localeCompare(b.name);
+  });
   return g;
 }
 
@@ -295,11 +299,10 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
     }
     return out;
   }, [remoteOpen, state, g, remote, needle, filtered, folderOpen]);
-  const tagRows = useMemo(() => {
-    const out: SbRow[] = [];
-    if (tagsOpen) flattenTree(buildTree(tags, (r) => r.name), 0, "tags", folderOpen, out);
-    return out;
-  }, [tagsOpen, tags, folderOpen]);
+  const tagRows = useMemo<SbRow[]>(
+    () => tagsOpen ? tags.map((ref) => ({ kind: "ref", key: ref.full, ref, label: ref.name, depth: 0 })) : [],
+    [tagsOpen, tags],
+  );
 
   const renderRow = (row: SbRow) => {
     if (row.kind === "ref") {

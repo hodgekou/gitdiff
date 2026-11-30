@@ -4,7 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useRepos } from "../store/repo";
 import { useSettings, type Theme } from "../store/settings";
 import { shortSha } from "../lib/format";
-import { formatKeys, openShortcutHelp, setZoom } from "./shortcuts";
+import { formatKeys, openShortcutHelp } from "./shortcuts";
 import { useT } from "../i18n";
 import { m } from "../i18n/locales/chrome";
 import "../styles/toolbar.css";
@@ -45,14 +45,13 @@ export default function StatusBar() {
         <span className="faint">GitDiff</span>
       )}
       <span className="spacer" />
-      <button
-        className="stb-btn"
-        title={t("statusZoomReset", { zoomIn: formatKeys(["mod", "="]), zoomOut: formatKeys(["mod", "-"]) })}
-        onClick={() => setZoom(1)}
+      <span
+        className="stb-zoom"
+        title={t("statusZoomShortcuts", { zoomIn: formatKeys(["mod", "+"]), zoomOut: formatKeys(["mod", "-"]) })}
       >
-        <ZoomIn size={15} />
+        <ZoomIn size={15} aria-hidden />
         {Math.round(zoom * 100)}%
-      </button>
+      </span>
       <button className="stb-btn" title={t("statusTheme", { theme: t(THEME_LABEL[theme]) })} onClick={() => set({ theme: NEXT_THEME[theme] })}>
         <ThemeIcon size={15} />
         {t(THEME_LABEL[theme])}

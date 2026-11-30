@@ -329,6 +329,11 @@ function DiffRows({
     [rows, file],
   );
   const starts = useMemo(() => changeStarts(isChange, rows.length), [isChange, rows.length]);
+  const changeOffsets = useMemo(() => starts.map((start) => offsets[start]), [starts, offsets]);
+  const changes = useMemo(() => ({
+    offsets: changeOffsets,
+    label: (index: number) => t("jumpToChange", { n: index + 1 }),
+  }), [changeOffsets, t]);
 
   // ---- navigation
   /** latest line selection (staging), read when "open in editor" asks for the current line */
@@ -553,6 +558,7 @@ function DiffRows({
       offsets={offsets}
       count={rows.length}
       handle={handle}
+      changes={changes}
       className={`dv-body dv-layout-${layout} dv-range-${range}${showWs ? " dv-showws" : ""}`}
     >
       {({ first, last, offsetY }) => {

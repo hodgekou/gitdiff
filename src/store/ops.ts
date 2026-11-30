@@ -136,8 +136,8 @@ export async function run(root: string, label: string, fn: () => Promise<unknown
     if (entry && !opts.history) pushUndo(root, entry);
   }
   // Refresh outside the lock: a burst of quick ops (stage, stage, stage…) coalesces into one refresh.
-  // The fs watcher reports this op's own writes right after: refreshAfterWrite drops that echo (the
-  // log is re-read only if a ref / HEAD / stash moved). "status" ops leave ref events to the watcher.
+  // The watcher coalesces events during this refresh and rechecks them after the quiet window.
+  // "status" ops leave ref events to the watcher.
   const r = repos();
   if (r.repos[root]) {
     const statusOnly = opts.refresh === "status";
@@ -556,15 +556,23 @@ export async function reset(root: string, sha: string, mode: "soft" | "mixed" | 
     danger: mode === "hard",
   });
   if (!ok) return false;
-  return run(root, m.t("reset"), () => act(root, { type: "reset", target: sha, mode, guard: prev ? at(prev) : null }), {
+  let index: { before: string; after: string } | null = null;
+  const saveIndex = mode === "mixed" && !!prev;
+  return run(root, m.t("reset"), async () => {
+    const result = await act(root, { type: "reset", target: sha, mode, guard: prev ? at(prev) : null, saveIndex });
+    if (saveIndex) index = JSON.parse(result);
+  }, {
     success: m.t("resetDone", { branch, sha: short(sha) }),
     undo: prev
       ? {
           label: m.t("resetUndo", { mode, sha: short(sha) }),
-          // same mode back: soft restores HEAD only, mixed also the index (a soft undo of a mixed reset
-          // would leave the target's tree staged), hard (as --keep) also the working tree
-          undo: () => act(root, { type: "reset", target: prev, mode: again, guard: at(sha) }),
-          redo: () => act(root, { type: "reset", target: sha, mode: again, guard: at(prev) }),
+          undo: () => act(root, {
+            type: "reset", target: prev, mode: again, guard: at(sha),
+            expectIndex: index?.after, restoreIndex: index?.before,
+          }),
+          redo: () => act(root, {
+            type: "reset", target: sha, mode: again, guard: at(prev), expectIndex: index?.before,
+          }),
         }
       : undefined,
   });
@@ -842,6 +850,7 @@ function remoteNameError(name: string, taken: string[]): string | null {
 /** Same rules as the backend (`validate::clone_url`). */
 function remoteUrlError(url: string): string | null {
   if (!url) return m.t("remoteUrlRequired");
+  if (url.includes("://***@")) return m.t("remoteRedactedUrl");
   const ok =
     url.length <= 2048 && !url.startsWith("-") && !url.includes("::") && !/[\s\x00-\x1f\x7f]/.test(url) &&
     (/^(https?|ssh|git|file):\/\/./i.test(url) || /^[^-@/:][^@/:]*@[^-@/:][^@/:]*:./.test(url));
@@ -1013,8 +1022,7 @@ async function backgroundFetch(root: string): Promise<boolean> {
   } finally {
     bgFetches.delete(root);
   }
-  // One refresh path: re-read here and drop the watcher's echo of FETCH_HEAD / the remote refs. A fetch
-  // doesn't move HEAD, so the status is left alone and the log is re-read only if a ref changed.
+  // Refresh refs promptly after fetch. Watcher events are coalesced during this refresh.
   const r = repos();
   if (ok && r.repos[root]) await refreshAfterWrite(root, { refs: true, worktree: false }, () => r.refreshRefs(root));
   return ok;
@@ -1043,10 +1051,11 @@ export async function push(root: string, branchName?: string, forceAsk = false) 
   let remote: string;
   let remoteBranch: string;
   let setUp = false;
-  if (ref?.upstream && !ref.gone) {
-    const remoteName = s.remotes.find((r) => ref.upstream!.startsWith(r + "/")) ?? "origin";
-    remote = remoteName;
-    remoteBranch = ref.upstream.slice(remoteName.length + 1);
+  const upstreamRemote = ref?.upstreamRemote;
+  const upstreamBranch = ref?.upstreamRemoteRef?.startsWith("refs/heads/") ? ref.upstreamRemoteRef.slice("refs/heads/".length) : null;
+  if (upstreamRemote && s.remotes.includes(upstreamRemote) && upstreamBranch) {
+    remote = upstreamRemote;
+    remoteBranch = upstreamBranch;
   } else {
     const r = await openDialog({
       title: m.t("pushTitle", { branch }),
@@ -1063,7 +1072,8 @@ export async function push(root: string, branchName?: string, forceAsk = false) 
     act(root, { type: "push", remote, localBranch: branch, remoteBranch, setUpstream: setUp, force, lease });
   // The lease is the remote branch as the user saw it when asked (not whatever a background fetch
   // put into the remote-tracking ref later): commits they haven't seen are never overwritten.
-  const seenRemote = () => st(root)?.refs.find((r) => r.kind === "remote" && r.name === `${remote}/${remoteBranch}`)?.sha ?? null;
+  const trackingRef = setUp ? `refs/remotes/${remote}/${remoteBranch}` : ref?.upstreamRef;
+  const seenRemote = () => st(root)?.refs.find((r) => r.kind === "remote" && r.full === trackingRef)?.sha ?? null;
   const leaseText = (lease: string | null) =>
     lease
       ? m.t("leaseKnown", { remoteBranch: `${remote}/${remoteBranch}`, sha: short(lease) })
@@ -1226,7 +1236,7 @@ export async function discardAll(root: string) {
   });
 }
 
-export async function discardFiles(root: string, files: { path: string; status: string }[]) {
+export async function discardFiles(root: string, files: { path: string; status: string; oldPath?: string | null }[]) {
   if (files.length === 0) return false;
   const ok = await confirmDialog({
     title: m.t("discardChanges"),
@@ -1236,8 +1246,9 @@ export async function discardFiles(root: string, files: { path: string; status: 
   });
   if (!ok) return false;
   const untracked = files.filter((f) => f.status === "?").map((f) => f.path);
-  const tracked = files.filter((f) => f.status !== "?").map((f) => f.path);
-  return run(root, m.t("discardChanges"), () => git.discard(root, tracked, untracked), { refresh: "status" });
+  const renames = files.flatMap((f) => f.status === "R" && f.oldPath ? [{ path: f.path, oldPath: f.oldPath }] : []);
+  const tracked = files.filter((f) => f.status !== "?" && !(f.status === "R" && f.oldPath)).map((f) => f.path);
+  return run(root, m.t("discardChanges"), () => git.discard(root, tracked, untracked, renames), { refresh: "status" });
 }
 
 export async function stageFiles(root: string, paths: string[]) {

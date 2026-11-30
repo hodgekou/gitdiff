@@ -181,6 +181,7 @@
   border: none; border-radius: 5px; background: transparent; color: var(--fg-muted); font-size: 12.5px;
 }
 .stb-btn:hover { background: var(--bg-hover); color: var(--fg); }
+.stb-zoom { display: inline-flex; align-items: center; gap: 5px; padding: 0 6px; cursor: help; }
 
 /* ---------------------------------------------------------------- welcome */
 .welcome { flex: 1; min-height: 0; overflow: auto; display: flex; justify-content: center; align-items: flex-start; padding: 9vh 24px 24px; background: var(--bg-soft); }

@@ -674,9 +674,8 @@ export function startTabSweep(everyMs = 60_000): () => void {
 // ---------------------------------------------------------------- app-initiated refresh vs. the watcher
 /**
  * After the app itself changed a repo and re-read it, the fs watcher reports the same change again
- * (~350 ms debounce in the backend + 250 ms here). Events arriving while such a refresh runs and up to
- * QUIET_MS after it are dropped for the kinds it covered. Trade-off: an unrelated external change landing
- * in exactly that window shows up with the next fs event (or ⌘R) instead.
+ * (~350 ms debounce in the backend + 250 ms here). Coalesce events inside the quiet interval into a
+ * trailing refresh. The watcher cannot distinguish our own writes from external changes.
  */
 const QUIET_MS = 1000;
 const quiet = new Map<string, { running: number; until: number; refs: boolean; worktree: boolean }>();
@@ -696,12 +695,12 @@ export async function refreshAfterWrite(root: string, covers: { refs: boolean; w
   }
 }
 
-function quietCovers(root: string): { refs: boolean; worktree: boolean } {
+function quietDelay(root: string, refs: boolean, worktree: boolean): number {
   const q = quiet.get(root);
-  if (!q) return { refs: false, worktree: false };
-  if (q.running > 0 || Date.now() < q.until) return q;
-  quiet.delete(root);
-  return { refs: false, worktree: false };
+  if (!q) return 0;
+  const remaining = q.until - Date.now();
+  if (q.running === 0 && remaining <= 0) quiet.delete(root);
+  return (refs && q.refs) || (worktree && q.worktree) ? remaining : 0;
 }
 
 // ---------------------------------------------------------------- live refresh
@@ -716,16 +715,14 @@ const pending: Record<string, { refs: boolean; worktree: boolean }> = {};
 export function scheduleRefresh(root: string, refs: boolean, worktree: boolean) {
   const s0 = useRepos.getState();
   if (!s0.repos[root]) return;
-  const covered = quietCovers(root);
-  if (covered.refs) refs = false;
-  if (covered.worktree) worktree = false;
   if (!refs && !worktree) return;
   if (s0.active !== root) {
     markStale(root, { state: refs, binding: refs, status: worktree });
     return;
   }
   const p = pending[root] ?? { refs: false, worktree: false };
-  pending[root] = { refs: p.refs || refs, worktree: p.worktree || worktree };
+  const next = { refs: p.refs || refs, worktree: p.worktree || worktree };
+  pending[root] = next;
   window.clearTimeout(refreshTimers[root]);
   refreshTimers[root] = window.setTimeout(async () => {
     const what = pending[root];
@@ -745,5 +742,5 @@ export function scheduleRefresh(root: string, refs: boolean, worktree: boolean) 
     } else {
       await s.refreshStatus(root);
     }
-  }, 250);
+  }, Math.max(250, quietDelay(root, next.refs, next.worktree)));
 }

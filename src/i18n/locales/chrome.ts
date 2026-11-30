@@ -64,7 +64,7 @@ export const m = defineMessages({
 
     // Status bar
     statusDetached: "{sha}（游离）",
-    statusZoomReset: "点击重置为 100%（{zoomIn} / {zoomOut} 调整）",
+    statusZoomShortcuts: "缩放快捷键：{zoomIn} 放大，{zoomOut} 缩小",
     statusTheme: "主题：{theme}（点击切换）",
     statusShortcuts: "键盘快捷键 ({keys})",
     themeSystem: "跟随系统",
@@ -182,7 +182,7 @@ export const m = defineMessages({
     tabNotLoaded: "{path}\nNot loaded yet: loads when opened",
 
     statusDetached: "{sha} (detached)",
-    statusZoomReset: "Click to reset to 100% ({zoomIn} / {zoomOut} to adjust)",
+    statusZoomShortcuts: "Zoom shortcuts: {zoomIn} to zoom in, {zoomOut} to zoom out",
     statusTheme: "Theme: {theme} (click to switch)",
     statusShortcuts: "Keyboard Shortcuts ({keys})",
     themeSystem: "System",

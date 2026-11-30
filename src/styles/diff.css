@@ -80,6 +80,11 @@
 
 /* ---------------------------------------------------------------- virtual scroller */
 .vs-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; position: relative; }
+.vs-with-markers { display: flex; flex: 1; min-height: 0; min-width: 0; }
+.vs-with-markers > .vs-scroll { min-width: 0; }
+.vs-change-track { position: relative; flex: 0 0 12px; background: var(--accent-soft); }
+.vs-change-marker { position: absolute; inset-inline: 1px; height: 5px; padding: 0; border: 0; border-radius: 1px; background: var(--accent); cursor: pointer; }
+.vs-change-marker:hover, .vs-change-marker:focus-visible { z-index: 1; outline: 2px solid var(--fg); }
 .vs-content { position: relative; }
 .vs-viewport { position: sticky; top: 0; overflow: hidden; }
 
