@@ -6,6 +6,12 @@ import type { CustomEditor } from "../api/editors";
 import { m } from "../i18n/locales/lib.ts";
 import { validateBind } from "./accountsView.ts";
 import { cleanHiddenColumns, type GraphColumn } from "./worktree.ts";
+import {
+  clonePrFilterConfig,
+  DEFAULT_PR_FILTER_CONFIG,
+  sanitizePrFilterConfig,
+  type PrFilterConfig,
+} from "./prFilter.ts";
 
 export type Theme = "system" | "light" | "dark";
 /** UI language: follow the OS, or a fixed locale. */
@@ -70,6 +76,10 @@ export interface Settings {
   defaultAccount: DefaultAccount | null;
   /** repo roots the user unbound by hand: the default account is not applied to them automatically */
   accountDefaultExcluded: string[];
+  /** global default PR file type filter settings */
+  prFilterGlobal: PrFilterConfig;
+  /** repo root -> project-specific PR file type filter override (absent = inherit global) */
+  prFilterProjects: Record<string, PrFilterConfig>;
 }
 
 export const DEFAULTS: Settings = {
@@ -104,6 +114,8 @@ export const DEFAULTS: Settings = {
   accountSuggestDismissed: [],
   defaultAccount: null,
   accountDefaultExcluded: [],
+  prFilterGlobal: clonePrFilterConfig(DEFAULT_PR_FILTER_CONFIG),
+  prFilterProjects: {},
 };
 
 // ---------------------------------------------------------------- editors
@@ -210,6 +222,12 @@ export function migrateSettings(raw: unknown): Settings {
       if (customEditors.length >= MAX_CUSTOM_EDITORS) break;
     }
   }
+  const prFilterProjects: Record<string, PrFilterConfig> = {};
+  if (isObj(p.prFilterProjects)) {
+    for (const [root, cfg] of Object.entries(p.prFilterProjects).slice(0, 10_000)) {
+      if (root) prFilterProjects[root] = sanitizePrFilterConfig(cfg);
+    }
+  }
   return {
     theme: oneOf(p.theme, ["system", "light", "dark"], d.theme),
     language: oneOf(p.language, ["system", "zh-CN", "en"], d.language),
@@ -251,6 +269,8 @@ export function migrateSettings(raw: unknown): Settings {
     accountSuggestDismissed: strList(p.accountSuggestDismissed, 10_000),
     defaultAccount: defaultAccount(p.defaultAccount),
     accountDefaultExcluded: strList(p.accountDefaultExcluded, 10_000),
+    prFilterGlobal: sanitizePrFilterConfig(p.prFilterGlobal),
+    prFilterProjects,
   };
 }
 

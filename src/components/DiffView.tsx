@@ -214,9 +214,15 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
       if (e.defaultPrevented || isImeKey(e)) return;
       const el = e.target as HTMLElement | null;
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
-      if (document.querySelector(".dialog-backdrop, .menu")) return;
+      if (document.querySelector(".dialog-backdrop, .pr-modal-backdrop, .menu")) return;
       if (e.key === "Escape") {
         closeDiff(root);
+        return;
+      }
+      if ((e.key === "f" || e.key === "F") && !e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+        e.preventDefault();
+        const cur = useSettings.getState().diffRange;
+        set({ diffRange: cur === "full" ? "hunks" : "full" });
         return;
       }
       const altArrow = e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown");

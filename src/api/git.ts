@@ -223,7 +223,8 @@ export const git = {
   /** rev: null = working tree, ":" = index, otherwise a commit */
   fileContent: (repo: string, rev: string | null, path: string) => invoke<string>("file_content", { repo, rev, path }),
   blame: (repo: string, rev: string | null, path: string) => invoke<BlameResult>("blame", { repo, rev, path }),
-  fileHistory: (repo: string, path: string, limit = 500) => invoke<HistoryEntry[]>("file_history", { repo, path, limit }),
+  fileHistory: (repo: string, path: string, limit = 500, rev?: string | null) =>
+    invoke<HistoryEntry[]>("file_history", { repo, path, limit, rev: rev ?? null }),
   headMessage: (repo: string) => invoke<string>("head_message", { repo }),
   stage: (repo: string, paths: string[]) => invoke<void>("stage", { repo, paths }),
   unstage: (repo: string, paths: string[]) => invoke<void>("unstage", { repo, paths }),

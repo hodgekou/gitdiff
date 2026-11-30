@@ -16,6 +16,7 @@ import Sidebar from "./components/Sidebar";
 import CommitGraph from "./components/CommitGraph";
 import RightPanel from "./components/RightPanel";
 import DiffView from "./components/DiffView";
+import PrHeaderBar from "./components/pr/PrHeaderBar";
 import TerminalPanel from "./components/TerminalPanel";
 import StatusBar from "./components/StatusBar";
 import Welcome from "./components/Welcome";
@@ -187,6 +188,10 @@ export default function App() {
   const active = useRepos((s) => s.active);
   const tabs = useRepos((s) => s.tabs);
   const center = useRepos((s) => (s.active ? s.repos[s.active]?.center.kind : undefined));
+  const prNumber = useRepos((s) => {
+    const sel = s.active ? s.repos[s.active]?.selection : null;
+    return sel?.kind === "pr" ? sel.number : null;
+  });
   const terminalOpen = useRepos((s) => (s.active ? s.repos[s.active]?.terminalOpen : false));
   const sidebarWidth = useSettings((s) => s.sidebarWidth);
   const collapsed = useSettings((s) => s.sidebarCollapsed);
@@ -212,7 +217,22 @@ export default function App() {
           <Splitter dir="x" onDrag={(d) => set({ sidebarWidth: Math.max(180, Math.min(520, sidebarWidthAtDrag + d)) })} onEnd={() => (sidebarWidthAtDrag = useSettings.getState().sidebarWidth)} />
         )}
         <div className="app-center">
-          {active && <div className="app-center-body">{center === "diff" ? <DiffView /> : <CommitGraph />}</div>}
+          {active && (
+            <div className="app-center-body">
+              {prNumber !== null ? (
+                <div className="pr-center-wrap">
+                  <PrHeaderBar root={active} number={prNumber} />
+                  <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+                    {center === "diff" ? <DiffView /> : <CommitGraph />}
+                  </div>
+                </div>
+              ) : center === "diff" ? (
+                <DiffView />
+              ) : (
+                <CommitGraph />
+              )}
+            </div>
+          )}
           {/* Keep one terminal per open repo mounted so sessions survive tab switches (unmounted = shell killed, on tab close). */}
           {tabs.map((root) => (
             <TerminalHost key={root} root={root} visible={root === active && !!terminalOpen} height={terminalHeight} />

@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import { parseSettings, type Settings } from "../lib/settingsSchema";
 import type { CustomEditor } from "../api/editors";
+import type { PrFilterConfig } from "../lib/prFilter";
 
 export type { Theme, DiffMode, DiffLayout, DiffRange, PullMode, Columns, Settings } from "../lib/settingsSchema";
 
@@ -27,6 +28,10 @@ interface SettingsStore extends Settings {
   saveCustomEditor: (e: CustomEditor) => void;
   /** delete a custom editor and every reference to it */
   removeCustomEditor: (id: string) => void;
+  /** update global default PR file type filter settings */
+  setPrFilterGlobal: (cfg: PrFilterConfig) => void;
+  /** set (or clear with null to inherit global) per-project PR file type filter settings */
+  setPrFilterProject: (root: string, cfg: PrFilterConfig | null) => void;
 }
 
 export const useSettings = create<SettingsStore>((set, get) => ({
@@ -63,12 +68,22 @@ export const useSettings = create<SettingsStore>((set, get) => ({
       defaultEditor: s.defaultEditor === id ? null : s.defaultEditor,
     });
   },
+  setPrFilterGlobal: (cfg) => set({ prFilterGlobal: cfg }),
+  setPrFilterProject: (root, cfg) => {
+    const cur = get().prFilterProjects;
+    if (!cfg) {
+      const { [root]: _old, ...rest } = cur;
+      set({ prFilterProjects: rest });
+    } else {
+      set({ prFilterProjects: { ...cur, [root]: cfg } });
+    }
+  },
 }));
 
 function save() {
   try {
     const {
-      set: _a, addRecent: _b, setHidden: _c, trustRepo: _d, setRepoEditor: _e, saveCustomEditor: _f, removeCustomEditor: _g, ...data
+      set: _a, addRecent: _b, setHidden: _c, trustRepo: _d, setRepoEditor: _e, saveCustomEditor: _f, removeCustomEditor: _g, setPrFilterGlobal: _h, setPrFilterProject: _i, ...data
     } = useSettings.getState();
     localStorage.setItem(KEY, JSON.stringify(data));
   } catch {

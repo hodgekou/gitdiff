@@ -37,7 +37,7 @@ export default function HistoryView({
   useEffect(() => {
     let alive = true;
     git
-      .fileHistory(root, path)
+      .fileHistory(root, path, 500, target.source === "commit" ? target.sha ?? null : null)
       .then((list) => {
         if (!alive) return;
         setState({ path, list, error: null });

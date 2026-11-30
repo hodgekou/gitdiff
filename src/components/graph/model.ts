@@ -13,7 +13,7 @@ export const stashKey = (sha: string) => `stash:${sha}`;
 
 /** Key of the row a selection points at. */
 export function selectionKey(sel: Selection): string | null {
-  if (!sel) return null;
+  if (!sel || sel.kind === "pr") return null;
   if (sel.kind === "wip") return WIP_KEY;
   if (sel.kind === "stash") return stashKey(sel.sha);
   return sel.sha;

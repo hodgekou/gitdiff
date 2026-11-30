@@ -1,8 +1,8 @@
 // Left panel: worktrees, local/remote branches, stashes, tags, submodules. Collapses into an icon rail.
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
-  Archive, Check, ChevronDown, ChevronRight, Cloud, CloudOff, Eye, EyeOff, Folder, FolderOpen, GitBranch, Globe,
-  FolderGit2, Laptop, Layers, PanelLeftClose, PanelLeftOpen, Plus, Search, Tag, X,
+  Archive, Check, ChevronDown, ChevronRight, Cloud, CloudOff, Eye, EyeOff, Folder, FolderOpen, GitBranch, GitPullRequest, Globe,
+  FolderGit2, Laptop, Layers, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Tag, X,
 } from "lucide-react";
 import type { RefInfo, RepoState, StashInfo } from "../api/git";
 import { useRepos } from "../store/repo";
@@ -21,11 +21,15 @@ import { useT } from "../i18n";
 import { m } from "../i18n/locales/sidebar";
 import { m as wm } from "../i18n/locales/worktree";
 import { WorktreeRow, worktreeSectionMenu } from "./sidebar/Worktrees";
+import { PullRequestsSection } from "./sidebar/PullRequests";
+import { usePrStore } from "../store/pr";
+import { m as prm } from "../i18n/locales/pr";
 import { addWorktree } from "../store/worktreeOps";
 import { baseName } from "../lib/worktree";
 import "../styles/sidebar.css";
+import "../styles/pr.css";
 
-type SectionKey = "worktrees" | "local" | "remote" | "stashes" | "tags" | "submodules";
+type SectionKey = "worktrees" | "prs" | "local" | "remote" | "stashes" | "tags" | "submodules";
 const SECTIONS_KEY = "gitdiff.sidebar.sections.v1";
 
 function loadSections(): Partial<Record<SectionKey, boolean>> {
@@ -89,14 +93,16 @@ export default function Sidebar() {
   const state = useRepos((s) => (s.active ? s.repos[s.active]?.state ?? null : null));
   const collapsed = useSettings((s) => s.sidebarCollapsed);
   if (!root) return null;
-  return collapsed ? <Rail state={state} /> : <Panel key={root} root={root} state={state} />;
+  return collapsed ? <Rail root={root} state={state} /> : <Panel key={root} root={root} state={state} />;
 }
 
 // ---------------------------------------------------------------- collapsed rail
-function Rail({ state }: { state: RepoState | null }) {
+function Rail({ root, state }: { root: string; state: RepoState | null }) {
   const t = useT(m);
   const wt = useT(wm);
+  const prt = useT(prm);
   const set = useSettings((s) => s.set);
+  const prCount = usePrStore((s) => s.byRepo[root]?.prs.length ?? 0);
   const g = useMemo(() => groupRefs(state), [state]);
   useEffect(() => {
     const onFocus = () => {
@@ -112,6 +118,7 @@ function Rail({ state }: { state: RepoState | null }) {
     set({ sidebarCollapsed: false });
   };
   const items: { key: SectionKey; icon: ReactNode; count: number; title: string }[] = [
+    { key: "prs", icon: <GitPullRequest size={20} />, count: prCount, title: prt("railTitle") },
     { key: "local", icon: <Laptop size={20} />, count: g.local.length, title: t("railLocal") },
     { key: "remote", icon: <Cloud size={20} />, count: g.remote.length, title: t("railRemote") },
     { key: "stashes", icon: <Archive size={20} />, count: state?.stashes.length ?? 0, title: t("railStashes") },
@@ -161,6 +168,10 @@ function flattenTree(nodes: TreeNode<RefInfo>[], depth: number, prefix: string, 
 function Panel({ root, state }: { root: string; state: RepoState | null }) {
   const t = useT(m);
   const wt = useT(wm);
+  const prt = useT(prm);
+  const prCount = usePrStore((s) => s.byRepo[root]?.prs.length ?? 0);
+  const prLoading = usePrStore((s) => !!s.byRepo[root]?.loading);
+  const loadPrs = usePrStore((s) => s.loadPrs);
   const set = useSettings((s) => s.set);
   const hiddenList = useSettings((s) => s.hiddenRefs[root]);
   // Panel is keyed by root: state starts from this repo's memory and is written back on change.
@@ -399,6 +410,29 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
           ) : (
             <div className="sb-empty">{needle ? t("emptyNoMatch") : wt("empty")}</div>
           )}
+        </Section>
+        <Section
+          k="prs"
+          icon={<GitPullRequest size={16} />}
+          title={prt("section")}
+          count={String(prCount)}
+          open={isOpen("prs")}
+          onToggle={toggleSection}
+          action={
+            <button
+              className="sb-section-action"
+              title={prt("refresh")}
+              aria-label={prt("refresh")}
+              onClick={(e) => {
+                e.stopPropagation();
+                void loadPrs(root, true);
+              }}
+            >
+              <RefreshCw size={14} className={prLoading ? "spin" : undefined} />
+            </button>
+          }
+        >
+          <PullRequestsSection root={root} needle={needle} />
         </Section>
         <Section k="local" icon={<Laptop size={16} />} title={t("sectionLocal")} count={countLabel(local, g.local)} open={localOpen} onToggle={toggleSection}>
           {localRows.length ? <RowList rows={localRows} render={renderRow} /> : <Empty filtered={!!needle} />}
