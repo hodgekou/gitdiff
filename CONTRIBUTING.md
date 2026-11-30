@@ -35,7 +35,7 @@ npm run tauri build -- --target universal-apple-darwin   # macOS universal binar
 codesign --verify --deep --strict --verbose=2 src-tauri/target/release/bundle/macos/GitDiff.app
 ```
 
-Local and CI builds are signed ad hoc (`bundle.macOS.signingIdentity: "-"`). An app with a broken signature is reported as "damaged" on Apple silicon, so check it with `codesign` after changing anything in the bundle. Windows installers have to be built on Windows; Tauri cannot cross-build NSIS or MSI packages from macOS. CI builds both.
+Local and CI builds are signed ad hoc (`bundle.macOS.signingIdentity: "-"`). An app with a broken signature is reported as "damaged" on Apple silicon, so check it with `codesign` after changing anything in the bundle. Windows installers have to be built on Windows; Tauri cannot cross-build NSIS or MSI packages from macOS. CI builds both for a release tag, and on manual dispatch.
 
 ## Project layout
 
@@ -71,10 +71,10 @@ Local and CI builds are signed ad hoc (`bundle.macOS.signingIdentity: "-"`). An 
 
 - **check** (macOS and Windows): typecheck, frontend tests, `cargo fmt --check` (macOS only), both clippy runs with warnings as errors, and `cargo test`.
 - **check (scripts)**: ShellCheck on `scripts/*.sh` and `bin/gd`, and a parse check of `scripts/install.ps1`.
-- **build** (everything except tags): builds the macOS universal and Windows x64 installers, verifies the macOS signature and the bundled `gd`, and uploads the installers as workflow artifacts. Read-only permissions.
+- **build** (manual dispatch on a branch only): builds the macOS universal and Windows x64 installers, verifies the macOS signature and the bundled `gd`, and uploads the installers as workflow artifacts. Read-only permissions. Pull requests and pushes to `main` do not build installers, so run it by hand (`gh workflow run build.yml --ref <branch>`) before a release when a change touches the bundle, the installer or signing.
 - **create-release**, **release** and **checksums** (only `v*` tags): check that the tag matches the version in `package.json` and has a section in `CHANGELOG.md`, create or reuse a **draft** GitHub Release with that section and the install instructions as its notes, upload both platforms' installers to it, and finally add `SHA256SUMS.txt` for all of its assets. These are the only jobs with write permission.
 
-`main` only takes changes through pull requests, merged by squashing, and only once the required checks pass: **check (macos-latest)**, **check (windows-latest)**, **build (macos-universal)** and **build (windows-x64)**. The branch has to be up to date with `main` first.
+`main` only takes changes through pull requests, merged by squashing, and only once the required checks pass: **check (macos-latest)** and **check (windows-latest)**. The branch has to be up to date with `main` first.
 
 All actions are pinned to full commit SHAs, with the version in a comment. Dependabot proposes updates.
 
@@ -122,7 +122,7 @@ The release job builds with `--config src-tauri/tauri.release.conf.json`, which 
 | `TAURI_SIGNING_PRIVATE_KEY` | The private key written by `npm run tauri signer generate` |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Its password; leave unset for a key without one |
 
-Keep the key: an app can only install updates signed with the key whose public half it was built with, so after losing it every user has to reinstall by hand. Other builds (`npm run tauri build`, the CI build job) make no update artifacts and need no key.
+Keep the key: an app can only install updates signed with the key whose public half it was built with, so after losing it every user has to reinstall by hand. Other builds (`npm run tauri build`, the manual CI build job) make no update artifacts and need no key.
 
 The **checksums** job writes `latest.json` with `scripts/updater-manifest.sh` once both platforms have uploaded, and fails when an update bundle or its `.sig` is missing. The updater only sees a release after it is published, because the endpoint is `/releases/latest/download/latest.json`.
 
