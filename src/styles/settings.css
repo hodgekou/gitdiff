@@ -87,6 +87,7 @@
 .set-seg { max-width: 100%; flex-wrap: wrap; }
 .set-zoom { display: inline-flex; align-items: center; gap: 10px; max-width: 100%; }
 .set-zoom input[type="range"] { width: 160px; min-width: 80px; flex: 0 1 160px; accent-color: var(--accent); }
+.set-about-version { font-size: var(--fs-small); font-variant-numeric: tabular-nums; color: var(--fg-muted); }
 .set-zoom-val { width: 44px; text-align: right; font-variant-numeric: tabular-nums; color: var(--fg-muted); }
 
 /* ---------------------------------------------------------------- list items */

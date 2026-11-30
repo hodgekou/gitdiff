@@ -2,8 +2,8 @@
 // Mounted once (by TabBar) via <Overlays />. Strings: src/i18n/locales/settings.ts.
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
-  Code, Download, FolderGit2, FolderOpen, Keyboard, LoaderCircle, Monitor, Moon, Palette, Pencil, Plus, RefreshCw, RotateCcw,
-  Settings2, ShieldCheck, SquareTerminal, Sun, Terminal, Trash2, UserRound, X, type LucideIcon,
+  Code, Download, ExternalLink, FolderGit2, FolderOpen, Info, Keyboard, LoaderCircle, Monitor, Moon, Palette, Pencil, Plus, RefreshCw,
+  RotateCcw, Settings2, ShieldCheck, SquareTerminal, Sun, Terminal, Trash2, UserRound, X, type LucideIcon,
 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useShallow } from "zustand/react/shallow";
@@ -18,11 +18,13 @@ import { editorOptions } from "../lib/editorChoice";
 import { CUSTOM_PREFIX, DEFAULT_EDITOR_ARGS, customEditorProblem } from "../lib/settingsSchema";
 import { SETTINGS_PAGES, pageForSection, parseBoundedInt, tabKeyTarget, type SettingsPage } from "../lib/settingsNav";
 import { basename } from "../lib/format";
+import { PROFILE_LINK, PROFILE_URL, SELF, SIBLINGS, displayUrl } from "../lib/products";
 import { errMsg } from "../api/git";
 import type { CustomEditor, EditorInfo } from "../api/editors";
-import { LOCALES, LOCALE_NAMES, resolveLocale, useT, type LanguageSetting } from "../i18n";
+import { LOCALES, LOCALE_NAMES, resolveLocale, useLocale, useT, type LanguageSetting } from "../i18n";
 import { m } from "../i18n/locales/settings";
 import AccountsSection from "./AccountsSection";
+import { openCatalogLink } from "./appMenu";
 import "../styles/toolbar.css";
 import "../styles/settings.css";
 
@@ -202,17 +204,20 @@ const NAV_META: Record<SettingsPage, { icon: LucideIcon; label: MsgKey }> = {
   security: { icon: ShieldCheck, label: "navSecurity" },
   cli: { icon: Terminal, label: "navCli" },
   shortcuts: { icon: Keyboard, label: "navShortcuts" },
+  about: { icon: Info, label: "navAbout" },
 };
 const NAV = SETTINGS_PAGES.map((id) => ({ id, ...NAV_META[id] }));
 
 export default function SettingsDialog({ onClose }: { onClose: () => void }) {
   const t = useT(m);
-  // openSettings("editors" | "accounts") selects that page; a later request while open switches to it
+  // openSettings("general" | "editors" | "accounts" | "about") selects that page; a later request while open switches to it
+  // (`request` changes on every request, so asking for the same page again after moving away works)
   const section = useOverlay((s) => s.section);
+  const request = useOverlay((s) => s.request);
   const [page, setPage] = useState<SettingsPage>(() => pageForSection(section));
   useEffect(() => {
     if (section) setPage(pageForSection(section));
-  }, [section]);
+  }, [section, request]);
 
   const box = useRef<HTMLDivElement>(null);
   const pane = useRef<HTMLDivElement>(null);
@@ -288,6 +293,7 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
             {page === "security" && <SecurityPage />}
             {page === "cli" && <CliPage />}
             {page === "shortcuts" && <ShortcutsPage />}
+            {page === "about" && <AboutPage />}
           </div>
         </section>
       </div>
@@ -524,6 +530,58 @@ function ShortcutsPage() {
     <>
       <p className="set-intro">{t("shortcutsHint", { keys: formatKeys(["mod", "/"]) })}</p>
       <ShortcutList />
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- 关于
+/** A button that opens a catalog link (src/lib/products.ts) in the default browser. */
+function LinkButton({ id, url, label }: { id: string; url: string; label: string }) {
+  const t = useT(m);
+  const address = displayUrl(url);
+  // The accessible name starts with the visible label, so voice control finds the button by what
+  // it shows; the address after it tells the "Open" buttons of the list apart.
+  return (
+    <button
+      className="btn btn-sm"
+      title={t("aboutOpenTitle", { url: address })}
+      aria-label={t("aboutLinkAria", { label, url: address })}
+      onClick={() => openCatalogLink(id)}
+    >
+      <ExternalLink size={15} aria-hidden />
+      {label}
+    </button>
+  );
+}
+
+/** This app (version, repository link) and the author's other projects. */
+function AboutPage() {
+  const t = useT(m);
+  const locale = useLocale((s) => s.locale);
+  const version = useUpdates((s) => s.current);
+  useEffect(() => {
+    void loadAppVersion();
+  }, []);
+  return (
+    <>
+      <Group>
+        <Row label={SELF.name} desc={SELF.tagline[locale]}>
+          {version && <span className="set-about-version">{t("aboutVersion", { version })}</span>}
+        </Row>
+        <Row label={t("aboutRepo")} desc={displayUrl(SELF.url)}>
+          <LinkButton id={SELF.id} url={SELF.url} label={t("aboutOpenRepo")} />
+        </Row>
+      </Group>
+      <Group title={t("aboutMore")} desc={t("aboutMoreDesc")}>
+        {SIBLINGS.map((p) => (
+          <Row key={p.id} label={p.name} desc={p.tagline[locale]}>
+            <LinkButton id={p.id} url={p.url} label={t("aboutOpen")} />
+          </Row>
+        ))}
+        <Row label={t("aboutAllProjects")} desc={displayUrl(PROFILE_URL)}>
+          <LinkButton id={PROFILE_LINK} url={PROFILE_URL} label={t("aboutOpen")} />
+        </Row>
+      </Group>
     </>
   );
 }

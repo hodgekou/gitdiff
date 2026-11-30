@@ -6,6 +6,7 @@ import { SETTINGS_PAGES, pageForSection, parseBoundedInt, tabKeyTarget } from ".
 test("pageForSection maps openSettings sections to pages", () => {
   assert.equal(pageForSection("editors"), "editors");
   assert.equal(pageForSection("accounts"), "accounts");
+  assert.equal(pageForSection("about"), "about");
   assert.equal(pageForSection(null), "general");
   assert.equal(pageForSection(undefined), "general");
   assert.equal(pageForSection(""), "general");

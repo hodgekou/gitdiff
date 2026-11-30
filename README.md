@@ -133,6 +133,14 @@ gd ~/code/my-repo  # open another folder
 
 The one-command installers set it up. Otherwise, on macOS click **Install gd command** in **Settings → Command Line**; on Windows the setup program adds `gd` to your `PATH`.
 
+## More from hodgekou
+
+- [Doorman](https://github.com/hodgekou/doorman): Walk away, and your Mac locks itself.
+- [Keyfari](https://github.com/hodgekou/keyfari): Keyboard-driven navigation: click anything by typing a label.
+- [weread2notion-AI](https://github.com/hodgekou/weread2notion-AI): Sync WeRead bookshelf, highlights and notes to Notion.
+
+[All projects by hodgekou](https://github.com/hodgekou)
+
 ## License
 
 [MIT](LICENSE)

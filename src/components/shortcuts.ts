@@ -74,12 +74,20 @@ export const SHORTCUTS: ShortcutDef[] = [
 
 // ---------------------------------------------------------------- overlays (settings / shortcut help)
 export type Overlay = "settings" | "shortcuts" | null;
-/** Settings section to scroll to when the dialog opens. */
-export type SettingsSection = "editors" | "accounts";
-export const useOverlay = create<{ overlay: Overlay; section: SettingsSection | null; set: (o: Overlay, section?: SettingsSection | null) => void }>((set) => ({
+/** Settings page to show when the dialog opens, or to switch to when it is already open. */
+export type SettingsSection = "general" | "editors" | "accounts" | "about";
+interface OverlayStore {
+  overlay: Overlay;
+  section: SettingsSection | null;
+  /** Counts `set` calls, so asking for the section that was asked for last time is still a new request. */
+  request: number;
+  set: (o: Overlay, section?: SettingsSection | null) => void;
+}
+export const useOverlay = create<OverlayStore>((set) => ({
   overlay: null,
   section: null,
-  set: (overlay, section = null) => set({ overlay, section }),
+  request: 0,
+  set: (overlay, section = null) => set((s) => ({ overlay, section, request: s.request + 1 })),
 }));
 export const openSettings = (section: SettingsSection | null = null) => useOverlay.getState().set("settings", section);
 export const openShortcutHelp = () => useOverlay.getState().set("shortcuts");

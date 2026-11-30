@@ -133,6 +133,14 @@ gd ~/code/my-repo  # 打开其他目录
 
 一条命令安装时会自动装好。否则，macOS 在「设置 → 命令行工具」里点「安装 gd 命令行」；Windows 安装程序会自动把 `gd` 加到 `PATH`。
 
+## hodgekou 的更多作品
+
+- [Doorman](https://github.com/hodgekou/doorman)：人一走，Mac 自动锁屏。
+- [Keyfari](https://github.com/hodgekou/keyfari)：键盘驱动导航：敲标签即可点击任何元素。
+- [weread2notion-AI](https://github.com/hodgekou/weread2notion-AI)：微信读书 → Notion 自动同步书架、划线与笔记。
+
+[hodgekou 的全部项目](https://github.com/hodgekou)
+
 ## 许可证
 
 [MIT](LICENSE)

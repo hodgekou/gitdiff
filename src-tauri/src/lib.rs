@@ -8,6 +8,8 @@ mod env;
 mod git;
 #[cfg(test)]
 mod integration_tests;
+mod links;
+mod menu;
 mod pty;
 mod updater;
 mod validate;
@@ -59,19 +61,9 @@ pub fn run() {
             Ok(())
         });
 
-    // macOS only: Windows/Linux get no menu bar (shortcuts are handled in the web UI).
+    // macOS only: Windows/Linux get no menu bar (see menu.rs).
     #[cfg(target_os = "macos")]
-    let builder = builder.menu(build_menu).on_menu_event(|app, event| {
-        // Custom Undo/Redo items: the frontend decides between text undo in a focused
-        // input and git undo/redo. "Check for Updates…" opens Settings and checks there.
-        let action = match event.id().as_ref() {
-            MENU_UNDO => "undo",
-            MENU_REDO => "redo",
-            MENU_CHECK_UPDATE => "check-update",
-            _ => return,
-        };
-        let _ = app.emit("menu-action", action);
-    });
+    let builder = builder.menu(menu::build).on_menu_event(menu::on_event);
 
     builder
         .plugin(tauri_plugin_dialog::init())
@@ -127,69 +119,9 @@ pub fn run() {
             accounts::accounts_suggest,
             updater::update_check,
             updater::update_install,
+            links::open_link,
+            menu::set_menu_locale,
         ])
         .run(tauri::generate_context!())
         .expect("error while running GitDiff");
-}
-
-#[cfg(target_os = "macos")]
-const MENU_UNDO: &str = "app-undo";
-#[cfg(target_os = "macos")]
-const MENU_REDO: &str = "app-redo";
-#[cfg(target_os = "macos")]
-const MENU_CHECK_UPDATE: &str = "app-check-update";
-
-/// Custom app menu (macOS). The default macOS menu binds ⌘W to "Close Window", which
-/// would close the app instead of the current repo tab, and ⌘Z/⌘⇧Z to the native text
-/// undo, which would swallow our git undo/redo shortcuts. Instead ⌘Z/⌘⇧Z are custom
-/// items that emit `menu-action` ("undo" / "redo") to the frontend, which routes them to
-/// the focused text field or to git. Clipboard items stay so copy/paste keep working in
-/// inputs and the terminal.
-#[cfg(target_os = "macos")]
-fn build_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<tauri::menu::Menu<R>> {
-    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-    let app_menu = Submenu::with_items(
-        app,
-        "GitDiff",
-        true,
-        &[
-            &PredefinedMenuItem::about(app, None, None)?,
-            &MenuItem::with_id(
-                app,
-                MENU_CHECK_UPDATE,
-                "Check for Updates…",
-                true,
-                None::<&str>,
-            )?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::hide(app, None)?,
-            &PredefinedMenuItem::hide_others(app, None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::quit(app, None)?,
-        ],
-    )?;
-    let edit = Submenu::with_items(
-        app,
-        "Edit",
-        true,
-        &[
-            &MenuItem::with_id(app, MENU_UNDO, "Undo", true, Some("CmdOrCtrl+Z"))?,
-            &MenuItem::with_id(app, MENU_REDO, "Redo", true, Some("CmdOrCtrl+Shift+Z"))?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::cut(app, None)?,
-            &PredefinedMenuItem::copy(app, None)?,
-            &PredefinedMenuItem::paste(app, None)?,
-            &PredefinedMenuItem::select_all(app, None)?,
-        ],
-    )?;
-    let window = Submenu::with_items(
-        app,
-        "Window",
-        true,
-        &[
-            &PredefinedMenuItem::minimize(app, None)?,
-            &PredefinedMenuItem::fullscreen(app, None)?,
-        ],
-    )?;
-    Menu::with_items(app, &[&app_menu, &edit, &window])
 }
