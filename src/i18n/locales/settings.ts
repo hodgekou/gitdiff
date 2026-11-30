@@ -179,6 +179,7 @@ export const m = defineMessages({
     aboutAllProjects: "hodgekou 的全部项目",
     aboutOpen: "打开",
     aboutOpenTitle: "在浏览器中打开 {url}",
+    aboutLinkAria: "{label}：{url}",
     aboutOpenFailed: "无法打开链接：{error}",
   },
   en: {
@@ -347,6 +348,7 @@ export const m = defineMessages({
     aboutAllProjects: "All projects by hodgekou",
     aboutOpen: "Open",
     aboutOpenTitle: "Open {url} in the browser",
+    aboutLinkAria: "{label}: {url}",
     aboutOpenFailed: "Could not open the link: {error}",
   },
 });

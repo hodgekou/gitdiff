@@ -20,11 +20,11 @@ import { SETTINGS_PAGES, pageForSection, parseBoundedInt, tabKeyTarget, type Set
 import { basename } from "../lib/format";
 import { PROFILE_LINK, PROFILE_URL, SELF, SIBLINGS, displayUrl } from "../lib/products";
 import { errMsg } from "../api/git";
-import { openLink } from "../api/links";
 import type { CustomEditor, EditorInfo } from "../api/editors";
 import { LOCALES, LOCALE_NAMES, resolveLocale, useLocale, useT, type LanguageSetting } from "../i18n";
 import { m } from "../i18n/locales/settings";
 import AccountsSection from "./AccountsSection";
+import { openCatalogLink } from "./appMenu";
 import "../styles/toolbar.css";
 import "../styles/settings.css";
 
@@ -211,11 +211,13 @@ const NAV = SETTINGS_PAGES.map((id) => ({ id, ...NAV_META[id] }));
 export default function SettingsDialog({ onClose }: { onClose: () => void }) {
   const t = useT(m);
   // openSettings("editors" | "accounts" | "about") selects that page; a later request while open switches to it
+  // (`request` changes on every request, so asking for the same page again after moving away works)
   const section = useOverlay((s) => s.section);
+  const request = useOverlay((s) => s.request);
   const [page, setPage] = useState<SettingsPage>(() => pageForSection(section));
   useEffect(() => {
     if (section) setPage(pageForSection(section));
-  }, [section]);
+  }, [section, request]);
 
   const box = useRef<HTMLDivElement>(null);
   const pane = useRef<HTMLDivElement>(null);
@@ -536,11 +538,16 @@ function ShortcutsPage() {
 /** A button that opens a catalog link (src/lib/products.ts) in the default browser. */
 function LinkButton({ id, url, label }: { id: string; url: string; label: string }) {
   const t = useT(m);
-  const open = () => void openLink(id).catch((e) => toast.error(t("aboutOpenFailed", { error: errMsg(e) })));
-  // the same "Open" label repeats down the list, so the accessible name carries the address
-  const tip = t("aboutOpenTitle", { url: displayUrl(url) });
+  const address = displayUrl(url);
+  // The accessible name starts with the visible label, so voice control finds the button by what
+  // it shows; the address after it tells the "Open" buttons of the list apart.
   return (
-    <button className="btn btn-sm" title={tip} aria-label={tip} onClick={open}>
+    <button
+      className="btn btn-sm"
+      title={t("aboutOpenTitle", { url: address })}
+      aria-label={t("aboutLinkAria", { label, url: address })}
+      onClick={() => openCatalogLink(id)}
+    >
       <ExternalLink size={15} aria-hidden />
       {label}
     </button>
