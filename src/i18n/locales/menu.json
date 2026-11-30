@@ -1,0 +1,42 @@
+{
+  "zh-CN": {
+    "about": "关于 GitDiff",
+    "repo": "GitHub 仓库",
+    "checkUpdate": "检查更新…",
+    "more": "hodgekou 的更多作品",
+    "allProjects": "hodgekou 的全部项目",
+    "hide": "隐藏 GitDiff",
+    "hideOthers": "隐藏其他",
+    "quit": "退出 GitDiff",
+    "edit": "编辑",
+    "undo": "撤销",
+    "redo": "重做",
+    "cut": "剪切",
+    "copy": "拷贝",
+    "paste": "粘贴",
+    "selectAll": "全选",
+    "window": "窗口",
+    "minimize": "最小化",
+    "fullscreen": "切换全屏"
+  },
+  "en": {
+    "about": "About GitDiff",
+    "repo": "GitHub Repository",
+    "checkUpdate": "Check for Updates…",
+    "more": "More from hodgekou",
+    "allProjects": "All projects by hodgekou",
+    "hide": "Hide GitDiff",
+    "hideOthers": "Hide Others",
+    "quit": "Quit GitDiff",
+    "edit": "Edit",
+    "undo": "Undo",
+    "redo": "Redo",
+    "cut": "Cut",
+    "copy": "Copy",
+    "paste": "Paste",
+    "selectAll": "Select All",
+    "window": "Window",
+    "minimize": "Minimize",
+    "fullscreen": "Toggle Full Screen"
+  }
+}

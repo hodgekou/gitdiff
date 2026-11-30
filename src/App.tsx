@@ -21,16 +21,22 @@ import StatusBar from "./components/StatusBar";
 import Welcome from "./components/Welcome";
 import BindDialogHost from "./components/BindDialog";
 import { loadAccounts } from "./store/accounts";
-import { openSettings, routeUndo, useShortcuts } from "./components/shortcuts";
+import { isMac, openSettings, routeUndo, useShortcuts } from "./components/shortcuts";
 import { checkForUpdates } from "./store/updates";
 import { resolveLocale, setLocale } from "./i18n";
+import { setMenuLocale } from "./api/menu";
 import { m } from "./i18n/locales/chrome";
 
 /** Apply the language setting; "system" follows the OS language and its changes. */
 function useLanguage() {
   const language = useSettings((s) => s.language);
   useEffect(() => {
-    const apply = () => setLocale(resolveLocale(language));
+    const apply = () => {
+      const locale = resolveLocale(language);
+      setLocale(locale);
+      // the native app menu (macOS) is labelled by the backend
+      if (isMac) void setMenuLocale(locale).catch(() => {});
+    };
     apply();
     if (language !== "system") return;
     window.addEventListener("languagechange", apply);

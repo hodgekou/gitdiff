@@ -1,7 +1,7 @@
 // Top tab strip: one tab per open repository.
 import { memo, useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { Copy, FolderOpen, GitBranch, LoaderCircle, Plus, Settings, X } from "lucide-react";
+import { CircleHelp, Copy, FolderOpen, GitBranch, LoaderCircle, Plus, Settings, X } from "lucide-react";
 import { git, errMsg } from "../api/git";
 import { useRepos } from "../store/repo";
 import { useSettings } from "../store/settings";
@@ -11,6 +11,7 @@ import { showMenu, toast } from "./ui";
 import { isMac, openSettings, formatKeys } from "./shortcuts";
 import { Overlays } from "./SettingsDialog";
 import { openInEditorItems } from "./editorMenu";
+import { appMenuItems } from "./appMenu";
 import { loadRecommendations } from "../store/editors";
 import { useT } from "../i18n";
 import { m } from "../i18n/locales/chrome";
@@ -124,6 +125,22 @@ export default function TabBar() {
         </button>
         <div className="tabbar-fill" data-tauri-drag-region />
       </div>
+      {/* macOS has these entries in its native app menu (src-tauri/src/menu.rs) */}
+      {!isMac && (
+        <button
+          className="tabbar-btn"
+          title={t("tabAppMenu")}
+          aria-label={t("tabAppMenu")}
+          aria-haspopup="menu"
+          onClick={(e) => {
+            // open below the button, right-aligned to it by the menu's own edge clamping
+            const r = e.currentTarget.getBoundingClientRect();
+            showMenu({ clientX: r.left, clientY: r.bottom + 2 }, appMenuItems());
+          }}
+        >
+          <CircleHelp size={17} />
+        </button>
+      )}
       <button className="tabbar-btn" title={t("tabSettings", { keys: formatKeys(["mod", ","]) })} onClick={() => openSettings()}>
         <Settings size={17} />
       </button>
