@@ -4,13 +4,21 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-30
+
 ### Added
 
+- Worktrees. Every worktree of a repository opens in its own tab, and the tabs of one repository form a group with its own color that can be collapsed. The sidebar lists the repository's worktrees: click one to go to its tab or open it in a new one.
+- Create a worktree from the sidebar, from a branch or from a commit. Remove, lock and unlock worktrees, and clean up the entries of worktrees whose folder is gone. Removing a worktree asks a second time before discarding uncommitted changes.
+- A Worktree column in the graph shows which worktree has each commit checked out. Click a name to go to that worktree.
+- A tab shows how many files are uncommitted, and a dot when its files changed since you last looked at it.
+- Choose which graph columns are shown: right-click the graph header.
 - Settings → About shows the version, a link to GitDiff's GitHub repository and **More from hodgekou**, the author's other open-source projects. Every link opens in your default browser.
 - The macOS app menu has **GitHub Repository** and a **More from hodgekou** submenu. On Windows, a new button beside Settings in the tab bar opens a menu with **About GitDiff**, **GitHub Repository** and **More from hodgekou**.
 
 ### Changed
 
+- Checking out a branch that another worktree has checked out offers to go to that worktree.
 - **About GitDiff** in the macOS app menu opens Settings → About instead of the system About panel.
 - The macOS app menu follows the interface language.
 
@@ -62,7 +70,8 @@ The first release, for macOS (universal, Apple silicon and Intel) and Windows (x
 - A trust prompt before running git in a repository whose own configuration would start programs.
 - One-line install scripts for macOS (`scripts/install.sh`) and Windows (`scripts/install.ps1`) that check each download against the release's `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/hodgekou/gitdiff/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/hodgekou/gitdiff/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/hodgekou/gitdiff/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/hodgekou/gitdiff/releases/tag/v0.1.0
