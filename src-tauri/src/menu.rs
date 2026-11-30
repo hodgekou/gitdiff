@@ -103,6 +103,19 @@ mod mac {
             ABOUT => "about",
             _ => return,
         };
+        // These two show something in the window, so bring it back if it is minimized
+        // (⌘M) or hidden. A window that is already on screen is left as it is.
+        if matches!(id, ABOUT | CHECK_UPDATE) {
+            if let Some(w) = app.get_webview_window("main") {
+                let minimized = w.is_minimized().unwrap_or(false);
+                let hidden = !w.is_visible().unwrap_or(true);
+                if minimized || hidden {
+                    let _ = w.unminimize();
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+            }
+        }
         let _ = app.emit("menu-action", action);
     }
 
