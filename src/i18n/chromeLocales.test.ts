@@ -8,10 +8,11 @@ import { m as panel } from "./locales/panel.ts";
 import { m as chrome } from "./locales/chrome.ts";
 import { m as menu } from "./locales/menu.ts";
 import { m as worktree } from "./locales/worktree.ts";
+import { m as pr } from "./locales/pr.ts";
 
 const placeholders = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((x) => x[1]).sort();
 
-const tables = { toolbar, sidebar, panel, chrome, menu, worktree };
+const tables = { toolbar, sidebar, panel, chrome, menu, worktree, pr };
 
 for (const [name, m] of Object.entries(tables)) {
   test(`${name} locale: en has exactly the zh-CN keys`, () => {

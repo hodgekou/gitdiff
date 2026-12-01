@@ -1,0 +1,386 @@
+// Pull Requests state per repository: fetched PR list, local git diff cache,
+// per-PR filter state, viewed files, commit scope, and PR Info drawer toggle.
+import { create } from "zustand";
+import { errMsg, git } from "../api/git";
+import { prApi, type PrFileChange, type PrLocalDiff, type PrRemote, type PullRequest } from "../api/pr";
+import {
+  initialFilterState,
+  matchesPrFilter,
+  type PrFilterConfig,
+  type PrFilterState,
+} from "../lib/prFilter";
+import { defaultWorktreePath } from "../lib/worktree";
+import { useRepos, type DiffTarget } from "./repo";
+import { settings } from "./settings";
+import { toast } from "../components/ui";
+import { m } from "../i18n/locales/pr";
+
+export interface RepoPrState {
+  loading: boolean;
+  loaded: boolean;
+  remote: PrRemote | null;
+  source: "gh" | "api" | "none";
+  prs: PullRequest[];
+  error: string | null;
+  /** number -> fetched local git diff */
+  diffs: Record<number, PrLocalDiff>;
+  /** number -> fetch currently running */
+  fetching: Record<number, boolean>;
+  /** number -> fetch error */
+  fetchError: Record<number, string | null>;
+  /** number -> current filter state (seeded from Global or Project config) */
+  filters: Record<number, PrFilterState>;
+  /** `${number}\0${path}` -> viewed */
+  viewed: Record<string, boolean>;
+  /** number -> selected commit sha (null = all commits in PR) */
+  commitScope: Record<number, string | null>;
+  /** `${sha}` -> files touched by that single commit */
+  commitFiles: Record<string, PrFileChange[]>;
+  /** whether the PR Info overlay drawer is expanded */
+  infoOpen: boolean;
+}
+
+function emptyRepoPr(): RepoPrState {
+  return {
+    loading: false,
+    loaded: false,
+    remote: null,
+    source: "none",
+    prs: [],
+    error: null,
+    diffs: {},
+    fetching: {},
+    fetchError: {},
+    filters: {},
+    viewed: {},
+    commitScope: {},
+    commitFiles: {},
+    infoOpen: false,
+  };
+}
+
+export function activePrFilterConfig(root: string): { config: PrFilterConfig; isProject: boolean } {
+  const s = settings();
+  const proj = s.prFilterProjects[root];
+  if (proj) return { config: proj, isProject: true };
+  return { config: s.prFilterGlobal, isProject: false };
+}
+
+export function prFileDiffTarget(
+  diff: PrLocalDiff,
+  file: PrFileChange,
+  commitSha: string | null,
+): DiffTarget {
+  if (commitSha) {
+    const commit = diff.commits.find((c) => c.sha === commitSha);
+    return {
+      source: "commit",
+      path: file.path,
+      oldPath: file.oldPath,
+      status: file.status,
+      sha: commitSha,
+      parent: commit?.parentSha ?? null,
+    };
+  }
+  return {
+    source: "commit",
+    path: file.path,
+    oldPath: file.oldPath,
+    status: file.status,
+    sha: diff.headSha,
+    parent: diff.baseSha,
+  };
+}
+
+interface PrStore {
+  byRepo: Record<string, RepoPrState>;
+
+  loadPrs: (root: string, force?: boolean) => Promise<void>;
+  openPr: (root: string, pr: PullRequest) => Promise<void>;
+  fetchPr: (root: string, pr: PullRequest, silent?: boolean) => Promise<PrLocalDiff | null>;
+  setFilter: (root: string, number: number, next: PrFilterState) => void;
+  resetFilter: (root: string, number: number) => void;
+  reapplyFilterDefaults: (root: string) => void;
+  toggleViewed: (root: string, number: number, path: string) => void;
+  setCommitScope: (root: string, number: number, sha: string | null) => Promise<void>;
+  setInfoOpen: (root: string, open: boolean) => void;
+  openPrFile: (root: string, number: number, file: PrFileChange) => void;
+  checkoutPrWorktree: (root: string, pr: PullRequest) => Promise<void>;
+  checkoutPrBranch: (root: string, pr: PullRequest) => Promise<void>;
+}
+
+function patchRepo(
+  state: PrStore,
+  root: string,
+  fn: (cur: RepoPrState) => RepoPrState,
+): Partial<PrStore> {
+  const cur = state.byRepo[root] ?? emptyRepoPr();
+  return { byRepo: { ...state.byRepo, [root]: fn(cur) } };
+}
+
+export const usePrStore = create<PrStore>((set, get) => ({
+  byRepo: {},
+
+  loadPrs: async (root, force = false) => {
+    const cur = get().byRepo[root];
+    if (cur?.loading) return;
+    if (cur?.loaded && !force) return;
+    set((s) => patchRepo(s, root, (r) => ({ ...r, loading: true, error: null })));
+    try {
+      const res = await prApi.list(root, "all");
+      set((s) =>
+        patchRepo(s, root, (r) => ({
+          ...r,
+          loading: false,
+          loaded: true,
+          remote: res.remote,
+          source: res.source,
+          prs: res.prs,
+          error: res.error,
+        })),
+      );
+    } catch (e) {
+      set((s) =>
+        patchRepo(s, root, (r) => ({
+          ...r,
+          loading: false,
+          loaded: true,
+          error: errMsg(e),
+        })),
+      );
+    }
+  },
+
+  fetchPr: async (root, pr, silent = false) => {
+    const repoPr = get().byRepo[root] ?? emptyRepoPr();
+    const remoteName = repoPr.remote?.remote ?? useRepos.getState().repos[root]?.state?.remotes[0] ?? "origin";
+    set((s) =>
+      patchRepo(s, root, (r) => ({
+        ...r,
+        fetching: { ...r.fetching, [pr.number]: true },
+        fetchError: { ...r.fetchError, [pr.number]: null },
+      })),
+    );
+    try {
+      const diff = await prApi.fetch(root, remoteName, pr.number, pr.baseRef || "main", pr.baseSha);
+      const prevScope = get().byRepo[root]?.commitScope[pr.number] ?? null;
+      const scopeStillValid = !!prevScope && diff.commits.some((c) => c.sha === prevScope);
+      const nextScope = scopeStillValid ? prevScope : null;
+
+      set((s) =>
+        patchRepo(s, root, (r) => {
+          const filters = r.filters[pr.number]
+            ? r.filters
+            : { ...r.filters, [pr.number]: initialFilterState(activePrFilterConfig(root).config) };
+          return {
+            ...r,
+            diffs: { ...r.diffs, [pr.number]: diff },
+            fetching: { ...r.fetching, [pr.number]: false },
+            fetchError: { ...r.fetchError, [pr.number]: null },
+            commitScope: { ...r.commitScope, [pr.number]: nextScope },
+            filters,
+          };
+        }),
+      );
+
+      // Reconcile the open diff view when this PR is currently active (e.g. after a force-push).
+      const repoState = useRepos.getState().repos[root];
+      if (repoState?.selection?.kind === "pr" && repoState.selection.number === pr.number) {
+        const curState = get().byRepo[root];
+        const activeFiles = nextScope ? curState?.commitFiles[nextScope] ?? diff.files : diff.files;
+        const fState = curState?.filters[pr.number] ?? initialFilterState(activePrFilterConfig(root).config);
+        const { config } = activePrFilterConfig(root);
+        const openPath = repoState.center.kind === "diff" ? repoState.center.target.path : null;
+        const kept = openPath ? activeFiles.find((f) => f.path === openPath) : undefined;
+        const nextFile =
+          kept ?? activeFiles.find((f) => matchesPrFilter(f.path, fState, config.rules)) ?? activeFiles[0];
+        if (nextFile) {
+          useRepos.getState().openDiff(root, prFileDiffTarget(diff, nextFile, nextScope));
+        } else {
+          useRepos.getState().closeDiff(root);
+        }
+      }
+
+      if (!silent) toast.info(m.t("fetchedToast", { n: pr.number, files: diff.files.length }));
+      return diff;
+    } catch (e) {
+      const msg = errMsg(e);
+      set((s) =>
+        patchRepo(s, root, (r) => ({
+          ...r,
+          fetching: { ...r.fetching, [pr.number]: false },
+          fetchError: { ...r.fetchError, [pr.number]: msg },
+        })),
+      );
+      toast.error(m.t("fetchFailed", { error: msg }));
+      return null;
+    }
+  },
+
+  openPr: async (root, pr) => {
+    // Select PR immediately and close any stale PR Info drawer.
+    useRepos.getState().select(root, { kind: "pr", number: pr.number });
+    set((s) =>
+      patchRepo(s, root, (r) => ({
+        ...r,
+        infoOpen: false,
+        filters: r.filters[pr.number]
+          ? r.filters
+          : { ...r.filters, [pr.number]: initialFilterState(activePrFilterConfig(root).config) },
+      })),
+    );
+
+    const existing = get().byRepo[root]?.diffs[pr.number];
+    const diff = existing ?? (await get().fetchPr(root, pr, true));
+    if (!diff) return;
+
+    // Make sure user is still on this PR before opening its first file diff.
+    const sel = useRepos.getState().repos[root]?.selection;
+    if (!sel || sel.kind !== "pr" || sel.number !== pr.number) return;
+
+    const repoPr = get().byRepo[root];
+    const scopeSha = repoPr?.commitScope[pr.number] ?? null;
+    const files = scopeSha ? repoPr?.commitFiles[scopeSha] ?? diff.files : diff.files;
+    const filterState = repoPr?.filters[pr.number] ?? initialFilterState(activePrFilterConfig(root).config);
+    const { config } = activePrFilterConfig(root);
+    const first = files.find((f) => matchesPrFilter(f.path, filterState, config.rules)) ?? files[0];
+    if (first) {
+      useRepos.getState().openDiff(root, prFileDiffTarget(diff, first, scopeSha));
+    }
+  },
+
+  openPrFile: (root, number, file) => {
+    const repoPr = get().byRepo[root];
+    const diff = repoPr?.diffs[number];
+    if (!diff) return;
+    const scopeSha = repoPr?.commitScope[number] ?? null;
+    set((s) => patchRepo(s, root, (r) => ({ ...r, infoOpen: false })));
+    useRepos.getState().openDiff(root, prFileDiffTarget(diff, file, scopeSha));
+  },
+
+  setFilter: (root, number, next) => {
+    set((s) =>
+      patchRepo(s, root, (r) => ({
+        ...r,
+        filters: { ...r.filters, [number]: next },
+      })),
+    );
+  },
+
+  resetFilter: (root, number) => {
+    set((s) =>
+      patchRepo(s, root, (r) => ({
+        ...r,
+        filters: { ...r.filters, [number]: { role: {}, ext: {}, glob: "" } },
+      })),
+    );
+  },
+
+  reapplyFilterDefaults: (root) => {
+    const def = initialFilterState(activePrFilterConfig(root).config);
+    set((s) =>
+      patchRepo(s, root, (r) => {
+        const filters: Record<number, PrFilterState> = {};
+        for (const key of Object.keys(r.filters)) {
+          filters[Number(key)] = {
+            role: { ...def.role },
+            ext: { ...def.ext },
+            glob: def.glob,
+          };
+        }
+        return { ...r, filters };
+      }),
+    );
+  },
+
+  toggleViewed: (root, number, path) => {
+    const k = `${number}\0${path}`;
+    set((s) =>
+      patchRepo(s, root, (r) => ({
+        ...r,
+        viewed: { ...r.viewed, [k]: !r.viewed[k] },
+      })),
+    );
+  },
+
+  setCommitScope: async (root, number, sha) => {
+    set((s) =>
+      patchRepo(s, root, (r) => ({
+        ...r,
+        commitScope: { ...r.commitScope, [number]: sha },
+        infoOpen: false,
+      })),
+    );
+    const repoPr = get().byRepo[root];
+    const diff = repoPr?.diffs[number];
+    if (!diff) return;
+    let files = diff.files;
+    if (sha) {
+      if (repoPr?.commitFiles[sha]) {
+        files = repoPr.commitFiles[sha];
+      } else {
+        try {
+          files = await prApi.commitFiles(root, sha);
+          set((s) =>
+            patchRepo(s, root, (r) => ({
+              ...r,
+              commitFiles: { ...r.commitFiles, [sha]: files },
+            })),
+          );
+        } catch (e) {
+          toast.error(errMsg(e));
+          return;
+        }
+      }
+    }
+    const { config } = activePrFilterConfig(root);
+    const fState = get().byRepo[root]?.filters[number] ?? { role: {}, ext: {}, glob: "" };
+    const first = files.find((f) => matchesPrFilter(f.path, fState, config.rules)) ?? files[0];
+    if (first) {
+      useRepos.getState().openDiff(root, prFileDiffTarget(diff, first, sha));
+    }
+  },
+
+  setInfoOpen: (root, open) => {
+    set((s) => patchRepo(s, root, (r) => ({ ...r, infoOpen: open })));
+  },
+
+  checkoutPrWorktree: async (root, pr) => {
+    const diff = get().byRepo[root]?.diffs[pr.number] ?? (await get().fetchPr(root, pr, true));
+    if (!diff) return;
+    const branch = `pr/${pr.number}`;
+    const targetPath = defaultWorktreePath(root, `pr-${pr.number}`);
+    try {
+      const created = await git.action(root, {
+        type: "worktreeAdd",
+        path: targetPath,
+        newBranch: branch,
+        start: diff.headSha,
+        detach: false,
+      });
+      toast.info(m.t("checkedOutWorktree", { path: created || targetPath }));
+      await useRepos.getState().refreshState(root);
+      await useRepos.getState().openRepo(created || targetPath);
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  },
+
+  checkoutPrBranch: async (root, pr) => {
+    const diff = get().byRepo[root]?.diffs[pr.number] ?? (await get().fetchPr(root, pr, true));
+    if (!diff) return;
+    const branch = `pr/${pr.number}`;
+    try {
+      await git.action(root, {
+        type: "createBranch",
+        name: branch,
+        start: diff.headSha,
+        checkout: true,
+      });
+      toast.info(m.t("checkedOutBranch", { branch }));
+      await useRepos.getState().refreshAll(root, true);
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  },
+}));

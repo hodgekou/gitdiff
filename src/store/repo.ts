@@ -31,6 +31,7 @@ export type Selection =
   | { kind: "wip" }
   | { kind: "commit"; sha: string }
   | { kind: "stash"; sha: string; index: number }
+  | { kind: "pr"; number: number }
   | null;
 
 export interface UndoEntry {

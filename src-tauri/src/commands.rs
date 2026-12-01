@@ -1741,25 +1741,32 @@ fn parse_file_history(out: &str, path: &str) -> Vec<HistoryEntry> {
 }
 
 #[tauri::command]
-pub async fn file_history(repo: String, path: String, limit: u32) -> CmdResult<Vec<HistoryEntry>> {
+pub async fn file_history(
+    repo: String,
+    path: String,
+    limit: u32,
+    rev: Option<String>,
+) -> CmdResult<Vec<HistoryEntry>> {
     blocking(move || {
         let repo = v::dir(&repo)?;
         let path = v::rel_path(&path)?;
+        let rev = rev.as_deref().map(v::sha).transpose()?;
         let max = format!("--max-count={}", limit.clamp(1, 10_000));
-        let out = git::run_literal(
-            &repo,
-            &[
-                "log",
-                "--follow",
-                "-M",
-                "-z",
-                &max,
-                "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s",
-                "--name-status",
-                "--",
-                &path,
-            ],
-        )?;
+        let mut args = vec![
+            "log",
+            "--follow",
+            "-M",
+            "-z",
+            &max,
+            "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s",
+            "--name-status",
+        ];
+        if let Some(ref r) = rev {
+            args.push(r);
+        }
+        args.push("--");
+        args.push(&path);
+        let out = git::run_literal(&repo, &args)?;
         Ok(parse_file_history(&out, &path))
     })
     .await

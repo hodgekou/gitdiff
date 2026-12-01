@@ -10,6 +10,7 @@ mod git;
 mod integration_tests;
 mod links;
 mod menu;
+mod pr;
 mod pty;
 mod updater;
 mod validate;
@@ -121,6 +122,9 @@ pub fn run() {
             updater::update_install,
             links::open_link,
             menu::set_menu_locale,
+            pr::pr_list,
+            pr::pr_fetch,
+            pr::pr_commit_files,
         ])
         .run(tauri::generate_context!())
         .expect("error while running GitDiff");

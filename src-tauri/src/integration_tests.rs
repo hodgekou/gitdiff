@@ -209,7 +209,7 @@ fn full_workflow() {
         serde_json::to_value(block(blame(r.clone(), Some("HEAD".into()), "a.txt".into())).unwrap())
             .unwrap();
     assert_eq!(bl["lines"].as_array().unwrap().len(), 3);
-    let hist = block(file_history(r.clone(), "a.txt".into(), 50)).unwrap();
+    let hist = block(file_history(r.clone(), "a.txt".into(), 50, None)).unwrap();
     assert_eq!(hist.len(), 2);
 
     // stash push/pop
@@ -565,7 +565,8 @@ fn file_history_handles_odd_names() {
     block(commit(r.clone(), "edit".into(), false)).unwrap();
     sh(&dir, &["mv", a, b]);
     block(commit(r.clone(), "rename".into(), false)).unwrap();
-    let hist = serde_json::to_value(block(file_history(r.clone(), b.into(), 50)).unwrap()).unwrap();
+    let hist =
+        serde_json::to_value(block(file_history(r.clone(), b.into(), 50, None)).unwrap()).unwrap();
     let hist = hist.as_array().unwrap();
     assert_eq!(hist.len(), 3, "{hist:?}");
     assert_eq!(hist[0]["subject"], "rename");
@@ -981,8 +982,8 @@ fn log_and_history_survive_record_separator_bytes() {
     assert_eq!(commits[0]["subject"], "sub\u{1e}ject");
     assert_eq!(commits[1]["subject"], "first");
     assert_eq!(commits[0]["parents"][0], commits[1]["sha"]);
-    let hist =
-        serde_json::to_value(block(file_history(r.clone(), "f".into(), 50)).unwrap()).unwrap();
+    let hist = serde_json::to_value(block(file_history(r.clone(), "f".into(), 50, None)).unwrap())
+        .unwrap();
     let hist = hist.as_array().unwrap();
     assert_eq!(hist.len(), 2, "{hist:?}");
     assert_eq!(hist[0]["author"], "Odd\u{1e}Author");
