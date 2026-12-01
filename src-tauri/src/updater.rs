@@ -102,6 +102,7 @@ pub enum UpdateDownloadResult {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum UpdateInstallResult {
+    #[cfg(target_os = "macos")]
     Installed,
     GitBusy {
         #[serde(rename = "activeOps")]
