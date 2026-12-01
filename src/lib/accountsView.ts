@@ -95,6 +95,13 @@ export function isValidLogin(login: string): boolean {
 // ---------------------------------------------------------------- bind form
 export const isNoreplyEmail = (email: string) => /@users\.noreply\.github\.com$/i.test(email.trim());
 
+/** Only reuse GitHub privacy addresses whose local part identifies this login. */
+export function accountNoreply(login: string, email?: string | null): string | null {
+  if (!isValidLogin(login) || !email || email.length > 254) return null;
+  const match = /^[1-9][0-9]*\+([a-z0-9-]+)@users\.noreply\.github\.com$/i.exec(email);
+  return match && sameLogin(match[1], login) ? email : null;
+}
+
 /** Commit email default for the bind form: the noreply address when known, else empty (+ hint). */
 export function suggestedEmail(noreply: string | null): { email: string; hint: string } {
   if (noreply) return { email: noreply, hint: m.t("noreplyHint") };

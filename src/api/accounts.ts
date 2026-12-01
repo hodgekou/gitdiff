@@ -111,6 +111,6 @@ export async function noreplyEmail(login: string): Promise<string> {
   });
   if (!r.ok) throw new Error(`GitHub API ${r.status}`);
   const u = (await r.json()) as { id?: number; login?: string };
-  if (typeof u.id !== "number" || typeof u.login !== "string") throw new Error("unexpected GitHub API response");
+  if (typeof u.id !== "number" || !Number.isSafeInteger(u.id) || u.id <= 0 || typeof u.login !== "string" || u.login.toLowerCase() !== login.toLowerCase()) throw new Error("unexpected GitHub API response");
   return `${u.id}+${u.login}@users.noreply.github.com`;
 }

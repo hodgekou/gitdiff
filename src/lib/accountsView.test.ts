@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import type { AccountsReport, ApplyResult, RepoBinding, SshProbe } from "../api/accounts.ts";
 import { setLocale } from "../i18n/index.ts";
 import {
+  accountNoreply,
   aliasConfirmed,
   applySummary,
   listPaths,
@@ -219,5 +220,13 @@ test("English texts", () => {
     assert.equal(validateBind({ ...base, email: "nope" }), "The commit email is not valid");
   } finally {
     setLocale("zh-CN");
+  }
+});
+
+test("offline fallback requires an ID-based privacy address matching the selected account", () => {
+  const email = "123+Octocat@users.noreply.github.com";
+  assert.equal(accountNoreply("octocat", email), email);
+  for (const invalid of ["octocat@users.noreply.github.com", "123+other@users.noreply.github.com", "octocat@example.test", email + "\n", null]) {
+    assert.equal(accountNoreply("octocat", invalid), null);
   }
 });

@@ -3,7 +3,7 @@
 import { create } from "zustand";
 import { accounts, noreplyEmail, type AccountsReport } from "../api/accounts";
 import { errMsg } from "../api/git";
-import { isValidLogin } from "../lib/accountsView";
+import { accountNoreply, isValidLogin } from "../lib/accountsView";
 
 interface AccountsStore {
   report: AccountsReport | null;
@@ -52,19 +52,33 @@ export function ensureAccounts(): AccountsReport | null {
 // ---------------------------------------------------------------- noreply email
 const noreplyCache = new Map<string, Promise<string | null>>();
 
-/** GitHub noreply address of a login (cached per login), or null when it can't be fetched within 6 s. */
+/** Share lookups during this session. Across sessions, consult GitHub before using
+ * the last API-verified address as an offline fallback. */
 export function fetchNoreply(login: string): Promise<string | null> {
+  if (!isValidLogin(login)) return Promise.resolve(null);
   const key = login.toLowerCase();
   const hit = noreplyCache.get(key);
   if (hit) return hit;
-  if (!isValidLogin(login)) return Promise.resolve(null);
+
+  // Older gitdiff.noreply entries could contain an unverified, hand-entered ID.
+  const storageKey = `gitdiff.verified-noreply.${key}`;
   const timeout = new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 6000));
-  const p = Promise.race([noreplyEmail(login).catch(() => null), timeout]);
-  noreplyCache.set(key, p);
-  // failures are not cached: the network may be back next time
-  void p.then((v) => {
-    if (v === null && noreplyCache.get(key) === p) noreplyCache.delete(key);
+  const p = Promise.race([noreplyEmail(login).catch(() => null), timeout]).then((verified) => {
+    if (verified) {
+      try {
+        localStorage.setItem(storageKey, verified);
+      } catch { /* The verified result is still usable in memory. */ }
+      return verified;
+    }
+    // Retry the network on the next lookup, even if an offline fallback exists.
+    noreplyCache.delete(key);
+    try {
+      return accountNoreply(login, localStorage.getItem(storageKey));
+    } catch {
+      return null;
+    }
   });
+  noreplyCache.set(key, p);
   return p;
 }
 
