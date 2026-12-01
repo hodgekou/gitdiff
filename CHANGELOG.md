@@ -4,6 +4,18 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-01
+
+### Added
+
+- Pull Requests section in the sidebar to list, fetch, and review GitHub pull requests locally without leaving GitDiff (via `gh`, with a public GitHub REST API fallback when `gh` is unavailable).
+- Code-first pull request review with a compact header bar, an on-demand PR Info drawer (`I`) showing the description, file-type breakdown, commits, reviewers, and checks, full support for Diff / File / Blame / History views (`F` toggles Changes and Full file), and checking out a PR as a new worktree or local branch.
+- Dynamic file type filter for pull requests by role (`Source`, `Test`, `Mock`, `Generated`, `Config`, `Docs`), extension chips (include / exclude), presets, and glob patterns, with global defaults and per-project overrides.
+
+### Fixed
+
+- Remember each GitHub account's API-verified noreply address across sessions so the account binding dialog can reuse it when offline or when a lookup times out, while keeping separate per-account email drafts so in-flight lookups never overwrite edits.
+
 ## [0.2.1] - 2026-11-30
 
 ### Fixed
@@ -79,7 +91,8 @@ The first release, for macOS (universal, Apple silicon and Intel) and Windows (x
 - A trust prompt before running git in a repository whose own configuration would start programs.
 - One-line install scripts for macOS (`scripts/install.sh`) and Windows (`scripts/install.ps1`) that check each download against the release's `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/hodgekou/gitdiff/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/hodgekou/gitdiff/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/hodgekou/gitdiff/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/hodgekou/gitdiff/compare/v0.1.1...v0.1.2
