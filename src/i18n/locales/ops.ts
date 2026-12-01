@@ -8,6 +8,7 @@ export const m = defineMessages({
   "zh-CN": {
     // ------------------------------------------------ run / queue
     busyTryLater: "有操作正在进行，请稍后再试（{label}）",
+    updateInstallBlocked: "正在安装应用更新，暂不启动新操作（{label}）",
     cancelledOp: "已取消：{label}",
     opFailed: "{label}失败\n{error}",
     noNetworkOp: "没有正在运行的网络操作",
@@ -255,6 +256,7 @@ export const m = defineMessages({
   },
   en: {
     busyTryLater: "Another operation is in progress. Try again later ({label})",
+    updateInstallBlocked: "Installing an app update; cannot start {label} right now",
     cancelledOp: "Cancelled: {label}",
     opFailed: "{label} failed\n{error}",
     noNetworkOp: "No network operation is running",

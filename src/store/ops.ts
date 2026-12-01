@@ -6,6 +6,7 @@ import { refreshAfterWrite, repos, type RepoData, type UndoEntry } from "./repo"
 import { settings } from "./settings";
 import { toast, promptDialog, confirmDialog, chooseDialog, openDialog } from "../components/ui";
 import { isLeaseFailure, isNonFastForward } from "../lib/pushErrors";
+import { createGitOpGate } from "../lib/gitOpGate";
 import { opCanContinue, opCanSkip, opLabel } from "../lib/operation";
 import { basename } from "../lib/format";
 import { accounts, ACCOUNT_MISMATCH, type ApplyResult, type BindRequest, type RepoBinding } from "../api/accounts";
@@ -48,6 +49,58 @@ const queues = new Map<string, OpQueue>();
 /** True while an op of this repo is running or queued. */
 export function isBusy(root: string): boolean {
   return (queues.get(root)?.pending ?? 0) > 0;
+}
+
+/** Non-repo-queue Git operations currently running (e.g. clone, worktree removal, PR fetch). */
+let nextGlobalOpId = 1;
+const globalGitOps = new Map<number, string>();
+const gitOpGate = createGitOpGate();
+
+/**
+ * Synchronously check if any Git business op is active; if idle, close admission for all
+ * new Git operations (queues, trackGlobalGitOp, backgroundFetch, default account binding)
+ * before invoking backend `update_install`.
+ */
+export function tryLockGitOpsForUpdate(): string[] | null {
+  return gitOpGate.tryLockForUpdate(activeGitOps);
+}
+
+/** Reopen frontend Git business operation admission after a non-installed / failed attempt. */
+export function unlockGitOpsForUpdate(): void {
+  gitOpGate.unlockForUpdate();
+}
+
+/** Track an out-of-queue Git operation so app update restart never interrupts it. */
+export async function trackGlobalGitOp<T>(label: string, fn: () => Promise<T>): Promise<T> {
+  if (!gitOpGate.canStartGitOp()) {
+    throw new Error(m.t("updateInstallBlocked", { label }));
+  }
+  const id = nextGlobalOpId++;
+  globalGitOps.set(id, label);
+  try {
+    return await fn();
+  } finally {
+    globalGitOps.delete(id);
+  }
+}
+
+/** Labels of all currently running or queued Git operations across every repository. */
+export function activeGitOps(): string[] {
+  const labels: string[] = [];
+  const repoMap = repos().repos;
+  for (const [root, q] of queues) {
+    if (q.pending > 0) labels.push(repoMap[root]?.busy ?? m.t("queued"));
+  }
+  for (const _root of bgFetches.keys()) {
+    labels.push(m.t("fetch"));
+  }
+  for (const _root of defaultApplying.keys()) {
+    labels.push(m.t("bindAccount"));
+  }
+  for (const label of globalGitOps.values()) {
+    labels.push(label);
+  }
+  return labels;
 }
 
 function enqueue<T>(root: string, label: string, network: boolean, task: () => Promise<T>): Promise<T> {
@@ -103,6 +156,10 @@ const cancelled = new Set<string>();
 
 /** Run something with a busy label, toast errors, refresh afterwards. Returns success. */
 export async function run(root: string, label: string, fn: () => Promise<unknown>, opts: RunOpts = {}): Promise<boolean> {
+  if (!gitOpGate.canStartGitOp()) {
+    if (!opts.quiet) toast.info(m.t("updateInstallBlocked", { label }));
+    return false;
+  }
   if (opts.network) {
     if (isBusy(root)) {
       if (!opts.quiet) toast.info(m.t("busyTryLater", { label }));
@@ -113,6 +170,10 @@ export async function run(root: string, label: string, fn: () => Promise<unknown
     if (bg) {
       await git.cancelNetwork(root).catch(() => 0);
       await bg;
+      if (!gitOpGate.canStartGitOp()) {
+        if (!opts.quiet) toast.info(m.t("updateInstallBlocked", { label }));
+        return false;
+      }
       if (isBusy(root)) {
         if (!opts.quiet) toast.info(m.t("busyTryLater", { label }));
         return false;
@@ -715,6 +776,7 @@ const defaultFailed = new Set<string>();
  * operation that commits or uses the remote (settleDefaultAccount). A failure is reported once.
  */
 export function applyDefaultAccount(root: string): Promise<void> {
+  if (!gitOpGate.canStartGitOp()) return Promise.resolve();
   const running = defaultApplying.get(root);
   if (running) return running;
   const s = settings();
@@ -788,7 +850,7 @@ export async function applyDefaultToAll(): Promise<void> {
   const targets = roots.filter((r) => !excluded.includes(r));
   let results: ApplyResult[] = [];
   try {
-    if (targets.length) results = await accounts.applyDefault(targets, def, all);
+    if (targets.length) results = await trackGlobalGitOp(m.t("bindAccount"), () => accounts.applyDefault(targets, def, all));
   } catch (e) {
     toast.error(m.t("applyAllFailed", { error: errMsg(e) }));
     return;
@@ -1021,7 +1083,7 @@ export function isBackgroundFetching(root: string): boolean {
 
 /** The periodic auto fetch: quiet, skipped while an op runs / is queued, and for repos whose own config runs programs. */
 async function backgroundFetch(root: string): Promise<boolean> {
-  if (isBusy(root) || bgFetches.has(root)) return false;
+  if (!gitOpGate.canStartGitOp() || isBusy(root) || bgFetches.has(root)) return false;
   let ok = false;
   const p = (async () => {
     try {

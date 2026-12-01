@@ -50,8 +50,12 @@ pub fn run() {
         )
         .setup(|app| {
             // Only the primary instance gets here, so a forwarded `gd` launch doesn't
-            // spawn a login shell just to exit.
+            // spawn a login shell or touch the updater cache just to exit.
             env::warm_up();
+            let app_for_cache = app.handle().clone();
+            std::thread::spawn(move || {
+                updater::cleanup_startup_cache(&app_for_cache);
+            });
             if let Some(w) = app.get_webview_window("main") {
                 let bg = match w.theme() {
                     Ok(tauri::Theme::Dark) => BG_DARK,
@@ -72,6 +76,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(pty::PtyState::default())
         .manage(watcher::WatchState::default())
+        .manage(updater::UpdaterState::default())
         .invoke_handler(tauri::generate_handler![
             commands::resolve_repo,
             commands::init_repo,
@@ -118,8 +123,11 @@ pub fn run() {
             accounts::accounts_apply_default,
             accounts::accounts_unbind,
             accounts::accounts_suggest,
+            updater::update_status,
             updater::update_check,
+            updater::update_download,
             updater::update_install,
+            updater::update_clear_cache,
             links::open_link,
             links::star_self_repo,
             menu::set_menu_locale,

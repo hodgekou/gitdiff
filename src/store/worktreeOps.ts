@@ -169,7 +169,7 @@ export async function removeWorktree(root: string, wt: WorktreeInfo): Promise<bo
   removing.add(wt.path);
   try {
     try {
-      await git.action(runner, { type: "worktreeRemove", path: wt.path, force: false });
+      await ops.trackGlobalGitOp(m.t("removeOk"), () => git.action(runner, { type: "worktreeRemove", path: wt.path, force: false }));
     } catch (e) {
       const detail = errMsg(e);
       if (!isDirtyRemoveError(detail)) {
@@ -185,7 +185,7 @@ export async function removeWorktree(root: string, wt: WorktreeInfo): Promise<bo
       });
       if (!force) return false;
       try {
-        await git.action(runner, { type: "worktreeRemove", path: wt.path, force: true });
+        await ops.trackGlobalGitOp(m.t("removeOk"), () => git.action(runner, { type: "worktreeRemove", path: wt.path, force: true }));
       } catch (e2) {
         toast.error(m.t("removeFailed", { error: errMsg(e2) }));
         return false;
@@ -198,7 +198,7 @@ export async function removeWorktree(root: string, wt: WorktreeInfo): Promise<bo
     if (wt.branch && res.checks.branch) {
       try {
         // not forced: an unmerged branch stays, and the user is told why
-        await git.action(runner, { type: "deleteBranch", name: wt.branch, force: false });
+        await ops.trackGlobalGitOp(m.t("removeOk"), () => git.action(runner, { type: "deleteBranch", name: wt.branch!, force: false }));
         branchGone = true;
       } catch (e) {
         toast.info(m.t("branchKept", { branch: wt.branch, error: errMsg(e) }));
@@ -215,7 +215,7 @@ export async function removeWorktree(root: string, wt: WorktreeInfo): Promise<bo
 // ---------------------------------------------------------------- lock / unlock
 async function simple(root: string, fn: () => Promise<unknown>, success: string): Promise<boolean> {
   try {
-    await fn();
+    await ops.trackGlobalGitOp("Worktree", fn);
   } catch (e) {
     toast.error(m.t("actionFailed", { error: errMsg(e) }));
     return false;

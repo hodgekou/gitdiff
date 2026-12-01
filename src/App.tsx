@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Download } from "lucide-react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { UiLayer, Splitter } from "./components/ui";
@@ -25,8 +26,8 @@ import BindDialogHost from "./components/BindDialog";
 import { loadAccounts } from "./store/accounts";
 import { starSelf } from "./components/appMenu";
 import { isMac, openSettings, routeUndo, useShortcuts } from "./components/shortcuts";
-import { checkForUpdates } from "./store/updates";
-import { resolveLocale, setLocale } from "./i18n";
+import { checkForUpdates, dismissUpdatePrompt, installUpdate, startupUpdateCheck, useUpdates } from "./store/updates";
+import { resolveLocale, setLocale, useT } from "./i18n";
 import { setMenuLocale } from "./api/menu";
 import { m } from "./i18n/locales/chrome";
 
@@ -112,6 +113,9 @@ async function boot() {
   // Low priority, after the repos: detect GitHub accounts (ssh probes, a few seconds) so the toolbar's
   // account menu and the "bind this repo to @x?" suggestion have data.
   window.setTimeout(() => void loadAccounts(), 1500);
+  // Low priority, after startup repo restoration & account probes settle: hydrate any cached update
+  // and (when autoUpdate is enabled) check & pre-download in the background without interrupting Git.
+  window.setTimeout(() => void startupUpdateCheck(), 3000);
 }
 
 /** Warn when git is missing or too old (once per page load). */
@@ -182,6 +186,38 @@ function useBoot() {
     }, minutes * 60_000);
     return () => window.clearInterval(id);
   }, [minutes]);
+
+  // Periodic background update check & pre-download (every 4 hours while autoUpdate is enabled).
+  const autoUpdate = useSettings((s) => s.autoUpdate);
+  useEffect(() => {
+    if (!autoUpdate) return;
+    const id = window.setInterval(() => {
+      void checkForUpdates({ manual: false });
+    }, 4 * 60 * 60_000);
+    return () => window.clearInterval(id);
+  }, [autoUpdate]);
+}
+
+/** Non-blocking prompt shown once a verified update is cached and waiting for user confirmation. */
+function UpdateReadyBanner() {
+  const phase = useUpdates((s) => s.phase);
+  const update = useUpdates((s) => s.update);
+  const dismissedVersion = useUpdates((s) => s.dismissedVersion);
+  const t = useT(m);
+  if (phase !== "ready" || !update || dismissedVersion === update.version) return null;
+  return (
+    <div className="op-banner acc-banner update-banner" role="status">
+      <Download size={16} aria-hidden />
+      <span>{t("updateBannerReady", { version: update.version })}</span>
+      <span className="spacer" />
+      <button className="btn btn-sm btn-primary" onClick={() => void installUpdate()}>
+        {t("updateBannerInstall")}
+      </button>
+      <button className="btn btn-sm" onClick={dismissUpdatePrompt}>
+        {t("updateBannerLater")}
+      </button>
+    </div>
+  );
 }
 
 export default function App() {
@@ -210,6 +246,7 @@ export default function App() {
   return (
     <div className="app">
       <TabBar />
+      <UpdateReadyBanner />
       {active && <Toolbar />}
       <div className="app-main" style={active ? undefined : { display: "none" }}>
         {active && (

@@ -4,7 +4,7 @@ import { AlertTriangle, Download, FolderGit2, FolderOpen, FolderPlus, GitBranch,
 import { git, errMsg } from "../api/git";
 import { useRepos } from "../store/repo";
 import { useSettings } from "../store/settings";
-import { installCli } from "../store/ops";
+import { installCli, trackGlobalGitOp } from "../store/ops";
 import { gitInstallHint, useSystem } from "../store/system";
 import { basename } from "../lib/format";
 import { isImeKey } from "../lib/keys";
@@ -218,7 +218,7 @@ function CloneDialog({ onClose }: { onClose: () => void }) {
     setError(null);
     setBusy(true);
     try {
-      const path = await git.cloneRepo(u, parent, n);
+      const path = await trackGlobalGitOp(m.t("cloneTitle"), () => git.cloneRepo(u, parent, n));
       saveParent(parent);
       toast.ok(m.t("cloneDone", { name: n }));
       onClose();

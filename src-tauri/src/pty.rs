@@ -468,7 +468,7 @@ impl PtyState {
         Ok(())
     }
 
-    fn kill_all(&self) -> Result<u32, String> {
+    pub(crate) fn kill_all(&self) -> Result<u32, String> {
         let sessions: Vec<Session> = {
             let mut map = self.sessions.lock().map_err(|e| e.to_string())?;
             map.drain().map(|(_, s)| s).collect()

@@ -82,6 +82,8 @@ export interface Settings {
   prFilterProjects: Record<string, PrFilterConfig>;
   /** whether this app's own GitHub repository has been starred via one-click gh star */
   starredSelf: boolean;
+  /** automatically check for updates and pre-download compatible releases in the background */
+  autoUpdate: boolean;
 }
 
 export const DEFAULTS: Settings = {
@@ -119,6 +121,7 @@ export const DEFAULTS: Settings = {
   prFilterGlobal: clonePrFilterConfig(DEFAULT_PR_FILTER_CONFIG),
   prFilterProjects: {},
   starredSelf: false,
+  autoUpdate: true,
 };
 
 // ---------------------------------------------------------------- editors
@@ -275,6 +278,7 @@ export function migrateSettings(raw: unknown): Settings {
     prFilterGlobal: sanitizePrFilterConfig(p.prFilterGlobal),
     prFilterProjects,
     starredSelf: bool(p.starredSelf, d.starredSelf),
+    autoUpdate: bool(p.autoUpdate, d.autoUpdate),
   };
 }
 

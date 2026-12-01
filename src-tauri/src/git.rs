@@ -202,9 +202,197 @@ fn base_command(cwd: &Path) -> Command {
 /// Subcommands that may talk to a remote.
 fn is_network(args: &[&str]) -> bool {
     matches!(
-        args.first().copied(),
+        git_subcommand(args).map(|(sub, _)| sub),
         Some("fetch" | "pull" | "push" | "clone" | "ls-remote" | "submodule")
     )
+}
+
+/// Extract the git subcommand and its trailing arguments, skipping leading global flags
+/// such as `-c key=val`, `-C <dir>`, or `--no-pager`.
+fn git_subcommand<'a>(args: &'a [&'a str]) -> Option<(&'a str, &'a [&'a str])> {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i];
+        if a == "--" {
+            return None;
+        }
+        if matches!(
+            a,
+            "-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env"
+        ) {
+            i += 2;
+            continue;
+        }
+        if a.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        return Some((a, &args[i + 1..]));
+    }
+    None
+}
+
+/// Commands that mutate repository state or perform network transfers; the updater refuses
+/// to replace the binary / restart the app while any of these are running.
+fn is_mutating_or_network(args: &[&str]) -> bool {
+    let Some((sub, rest)) = git_subcommand(args) else {
+        return false;
+    };
+    match sub {
+        "fetch" | "pull" | "push" | "clone" | "ls-remote" | "submodule" | "add" | "rm" | "mv"
+        | "reset" | "restore" | "checkout" | "switch" | "commit" | "merge" | "rebase"
+        | "cherry-pick" | "revert" | "apply" | "init" | "clean" | "gc" | "am" | "bisect"
+        | "update-index" | "read-tree" | "update-ref" | "pack-refs" | "notes" => true,
+        "stash" => !matches!(rest.first().copied(), Some("list" | "show")),
+        "worktree" => !matches!(rest.first().copied(), Some("list")),
+        "remote" => matches!(
+            rest.first().copied(),
+            Some("add" | "remove" | "rm" | "rename" | "set-url" | "prune" | "update")
+        ),
+        "branch" => {
+            !rest.is_empty()
+                && !rest.iter().all(|a| {
+                    matches!(
+                        *a,
+                        "-l" | "--list" | "--show-current" | "-a" | "-r" | "-v" | "-vv"
+                    ) || a.starts_with("--format")
+                })
+        }
+        "tag" => {
+            !rest.is_empty()
+                && !rest
+                    .iter()
+                    .all(|a| matches!(*a, "-l" | "--list" | "-v" | "--verify"))
+        }
+        "config" => !rest.iter().any(|a| {
+            matches!(
+                *a,
+                "--get" | "--get-all" | "--get-regexp" | "--list" | "-l" | "--show-origin"
+            )
+        }),
+        _ => false,
+    }
+}
+
+/// Error returned when a mutating or network git command is rejected because an in-app
+/// update installation / restart is already in progress.
+pub const UPDATE_INSTALLING: &str = "正在安装应用更新，请等待重启完成";
+
+struct GateInner {
+    active_ops: usize,
+    installing_update: bool,
+}
+
+/// Shared bidirectional admission gate between mutating/network Git commands and in-app
+/// update installation / restart.
+///
+/// Both sides synchronize on the same mutex so there is no TOCTOU gap:
+/// - `try_enter_git_op` rejects new mutating/network Git ops once `installing_update` is
+///   set, and otherwise tracks `active_ops` until its RAII guard drops.
+/// - `try_enter_update_install` refuses while `active_ops > 0`, and otherwise atomically
+///   flips `installing_update = true` so no new write/network Git op can enter until
+///   installation fails (guard dropped uncommitted) or the process exits (`commit()`).
+pub(crate) struct AdmissionGate {
+    inner: Mutex<GateInner>,
+}
+
+impl AdmissionGate {
+    const fn new() -> Self {
+        Self {
+            inner: Mutex::new(GateInner {
+                active_ops: 0,
+                installing_update: false,
+            }),
+        }
+    }
+
+    pub(crate) fn active_ops_count(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_ops
+    }
+
+    pub(crate) fn try_enter_git_op(&self) -> Result<ActiveOpGuard<'_>, String> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.installing_update {
+            return Err(UPDATE_INSTALLING.to_string());
+        }
+        g.active_ops += 1;
+        Ok(ActiveOpGuard { gate: self })
+    }
+
+    pub(crate) fn try_enter_update_install(&self) -> Result<UpdateInstallGate<'_>, usize> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.active_ops > 0 {
+            return Err(g.active_ops);
+        }
+        if g.installing_update {
+            return Err(0);
+        }
+        g.installing_update = true;
+        Ok(UpdateInstallGate {
+            gate: self,
+            committed: false,
+        })
+    }
+}
+
+pub(crate) struct ActiveOpGuard<'a> {
+    gate: &'a AdmissionGate,
+}
+
+impl Drop for ActiveOpGuard<'_> {
+    fn drop(&mut self) {
+        let mut g = self.gate.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.active_ops -= 1;
+    }
+}
+
+/// RAII guard for the update installation / restart phase.
+///
+/// While held, new mutating/network Git operations are rejected. Call `commit()` once the
+/// update has been installed and the process is exiting/relaunching so the gate stays
+/// closed through teardown; dropping without `commit()` (install failure) reopens Git ops.
+pub(crate) struct UpdateInstallGate<'a> {
+    gate: &'a AdmissionGate,
+    committed: bool,
+}
+
+impl UpdateInstallGate<'_> {
+    /// Keep the gate closed through process exit / relaunch after a successful install.
+    pub(crate) fn commit(&mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for UpdateInstallGate<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            let mut g = self.gate.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.installing_update = false;
+        }
+    }
+}
+
+static GIT_GATE: AdmissionGate = AdmissionGate::new();
+
+/// Number of currently running mutating or network git commands.
+pub(crate) fn active_ops_count() -> usize {
+    GIT_GATE.active_ops_count()
+}
+
+/// Acquire a transaction-level Git operation guard across multi-step backend commands
+/// (e.g. `rename_remote`, `discard_all`, `accounts_bind`). Reentrant with inner
+/// `exec_inner` guards so update installation cannot interleave between steps or rollbacks.
+pub(crate) fn try_enter_git_op() -> Result<ActiveOpGuard<'static>, String> {
+    GIT_GATE.try_enter_git_op()
+}
+
+/// Atomically enter the update installation / restart phase if no mutating/network Git
+/// operations are active; returns `Err(active_ops)` otherwise.
+pub(crate) fn try_enter_update_install() -> Result<UpdateInstallGate<'static>, usize> {
+    GIT_GATE.try_enter_update_install()
 }
 
 /// Abort HTTP transfers that stall (< 1 KB/s for 30 s) instead of hanging forever.
@@ -560,6 +748,23 @@ fn exec_inner(
     extra_env: &[(&str, &str)],
     max_stdout: Option<usize>,
 ) -> Result<(Output, bool), String> {
+    exec_inner_with_gate(cwd, args, stdin, spec, extra_env, max_stdout, &GIT_GATE)
+}
+
+fn exec_inner_with_gate(
+    cwd: &Path,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    spec: Pathspec,
+    extra_env: &[(&str, &str)],
+    max_stdout: Option<usize>,
+    gate: &AdmissionGate,
+) -> Result<(Output, bool), String> {
+    let _active_op = if is_mutating_or_network(args) {
+        Some(gate.try_enter_git_op()?)
+    } else {
+        None
+    };
     let mut cmd = base_command(cwd);
     if spec == Pathspec::Literal {
         cmd.env("GIT_LITERAL_PATHSPECS", "1");
@@ -1113,5 +1318,339 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10));
         assert!(registry().lock().unwrap().get(&repo).is_none());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mutating_or_network_classification() {
+        // Read-only commands must not block updates.
+        for args in [
+            &["status", "--porcelain=v2"][..],
+            &["log", "-n", "10"][..],
+            &["diff", "--cached"][..],
+            &["rev-parse", "--git-dir"][..],
+            &["for-each-ref"][..],
+            &["blame", "README.md"][..],
+            &["stash", "list"][..],
+            &["worktree", "list", "--porcelain"][..],
+            &["remote"][..],
+            &["remote", "get-url", "origin"][..],
+            &["config", "--get", "user.name"][..],
+            &["branch", "--show-current"][..],
+            &["tag", "--list"][..],
+            &["--version"][..],
+        ] {
+            assert!(
+                !is_mutating_or_network(args),
+                "expected read-only: {args:?}"
+            );
+        }
+
+        // Network & mutating commands must be tracked.
+        for args in [
+            &["fetch", "origin"][..],
+            &["pull", "--ff-only"][..],
+            &["push", "origin", "main"][..],
+            &["clone", "https://example.com/a.git", "a"][..],
+            &["ls-remote", "origin"][..],
+            &["commit", "-m", "msg"][..],
+            &["-c", "user.name=Test", "commit", "-m", "msg"][..],
+            &["merge", "feature"][..],
+            &["rebase", "main"][..],
+            &["checkout", "main"][..],
+            &["stash", "push"][..],
+            &["worktree", "add", "/tmp/wt"][..],
+            &["worktree", "remove", "/tmp/wt"][..],
+            &["remote", "add", "origin", "https://example.com/a.git"][..],
+            &["branch", "-D", "old"][..],
+            &["tag", "v1.0.0"][..],
+            &["config", "user.email", "a@b.c"][..],
+        ] {
+            assert!(is_mutating_or_network(args), "expected mutating: {args:?}");
+        }
+    }
+
+    #[test]
+    fn admission_gate_blocks_both_directions_and_recovers_on_rollback() {
+        let gate = AdmissionGate::new();
+        assert_eq!(gate.active_ops_count(), 0);
+
+        // Direction 1: active Git op blocks update installation until it drops.
+        {
+            let _g1 = gate.try_enter_git_op().unwrap();
+            assert_eq!(gate.active_ops_count(), 1);
+            assert_eq!(gate.try_enter_update_install().err(), Some(1));
+            {
+                let _g2 = gate.try_enter_git_op().unwrap();
+                assert_eq!(gate.active_ops_count(), 2);
+                assert_eq!(gate.try_enter_update_install().err(), Some(2));
+            }
+            assert_eq!(gate.active_ops_count(), 1);
+        }
+        assert_eq!(gate.active_ops_count(), 0);
+
+        // Direction 2: active update installation rejects new mutating/network Git ops.
+        {
+            let _install = gate.try_enter_update_install().unwrap();
+            assert_eq!(
+                gate.try_enter_git_op().err().as_deref(),
+                Some(UPDATE_INSTALLING)
+            );
+            assert_eq!(gate.try_enter_update_install().err(), Some(0));
+            // Drop without commit() simulates failed install -> reopens Git ops.
+        }
+        assert!(gate.try_enter_git_op().is_ok());
+
+        // Committed install gate keeps Git ops closed through process exit / relaunch.
+        {
+            let mut install = gate.try_enter_update_install().unwrap();
+            install.commit();
+        }
+        assert_eq!(
+            gate.try_enter_git_op().err().as_deref(),
+            Some(UPDATE_INSTALLING)
+        );
+    }
+
+    #[test]
+    fn exec_rejects_write_and_network_git_ops_while_update_is_installing() {
+        let repo = temp_repo("install-gate");
+        let gate = AdmissionGate::new();
+
+        {
+            let _install = gate.try_enter_update_install().unwrap();
+            // Mutating and network commands are rejected immediately before spawning git.
+            let write_err = exec_inner_with_gate(
+                &repo,
+                &["commit", "--allow-empty", "-m", "blocked"],
+                None,
+                Pathspec::Default,
+                &[],
+                None,
+                &gate,
+            )
+            .err();
+            assert_eq!(write_err.as_deref(), Some(UPDATE_INSTALLING));
+
+            let net_err = exec_inner_with_gate(
+                &repo,
+                &["fetch", "origin"],
+                None,
+                Pathspec::Default,
+                &[],
+                None,
+                &gate,
+            )
+            .err();
+            assert_eq!(net_err.as_deref(), Some(UPDATE_INSTALLING));
+
+            let ls_remote_err = exec_inner_with_gate(
+                &repo,
+                &["ls-remote", "origin"],
+                None,
+                Pathspec::Default,
+                &[],
+                None,
+                &gate,
+            )
+            .err();
+            assert_eq!(ls_remote_err.as_deref(), Some(UPDATE_INSTALLING));
+
+            // Read-only commands are still allowed.
+            let (out, _) = exec_inner_with_gate(
+                &repo,
+                &["rev-parse", "--git-dir"],
+                None,
+                Pathspec::Default,
+                &[],
+                None,
+                &gate,
+            )
+            .unwrap();
+            assert_eq!(out.code, 0);
+        }
+
+        // After uncommitted install rollback, write commands succeed again.
+        let (out, _) = exec_inner_with_gate(
+            &repo,
+            &["config", "user.name", "AfterRollback"],
+            None,
+            Pathspec::Default,
+            &[],
+            None,
+            &gate,
+        )
+        .unwrap();
+        assert_eq!(out.code, 0);
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn admission_gate_concurrent_interleaving_never_overlaps() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Barrier;
+
+        let gate = Arc::new(AdmissionGate::new());
+        let in_git = Arc::new(AtomicUsize::new(0));
+        let in_install = Arc::new(AtomicBool::new(false));
+        let barrier = Arc::new(Barrier::new(5));
+
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let (gate, in_git, in_install, barrier) = (
+                gate.clone(),
+                in_git.clone(),
+                in_install.clone(),
+                barrier.clone(),
+            );
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                for _ in 0..200 {
+                    if let Ok(_g) = gate.try_enter_git_op() {
+                        assert!(
+                            !in_install.load(Ordering::SeqCst),
+                            "git op entered while update install was active"
+                        );
+                        in_git.fetch_add(1, Ordering::SeqCst);
+                        std::thread::yield_now();
+                        assert!(
+                            !in_install.load(Ordering::SeqCst),
+                            "update install overlapped with active git op"
+                        );
+                        in_git.fetch_sub(1, Ordering::SeqCst);
+                    }
+                    std::thread::yield_now();
+                }
+            }));
+        }
+
+        let (g_inst, in_git_inst, in_install_inst, barrier_inst) = (
+            gate.clone(),
+            in_git.clone(),
+            in_install.clone(),
+            barrier.clone(),
+        );
+        let installer = std::thread::spawn(move || {
+            barrier_inst.wait();
+            let mut acquired = 0usize;
+            for _ in 0..200 {
+                if let Ok(_guard) = g_inst.try_enter_update_install() {
+                    acquired += 1;
+                    assert_eq!(
+                        in_git_inst.load(Ordering::SeqCst),
+                        0,
+                        "update install entered while git op was active"
+                    );
+                    in_install_inst.store(true, Ordering::SeqCst);
+                    std::thread::yield_now();
+                    assert_eq!(
+                        in_git_inst.load(Ordering::SeqCst),
+                        0,
+                        "git op entered while update install held gate"
+                    );
+                    in_install_inst.store(false, Ordering::SeqCst);
+                }
+                std::thread::yield_now();
+            }
+            acquired
+        });
+
+        for h in handles {
+            h.join().unwrap();
+        }
+        let _ = installer.join().unwrap();
+        assert_eq!(gate.active_ops_count(), 0);
+        // Gate is cleanly reopened after all uncommitted guards dropped.
+        assert!(gate.try_enter_update_install().is_ok());
+    }
+
+    /// Regression test for multi-step backend transactions (such as `rename_remote` ->
+    /// temporary rename -> final rename / rollback): holding the outer transaction guard
+    /// keeps `active_ops >= 1` across the gap between subcommands, so update installation
+    /// cannot interleave mid-transaction or break rollback.
+    #[test]
+    fn multi_step_transaction_blocks_install_between_steps_and_rollback() {
+        use std::sync::Barrier;
+
+        let repo = temp_repo("multi-step-tx");
+        let (out, _) = exec_inner_with_gate(
+            &repo,
+            &["remote", "add", "origin", "https://example.com/a.git"],
+            None,
+            Pathspec::Default,
+            &[],
+            None,
+            &AdmissionGate::new(),
+        )
+        .unwrap();
+        assert_eq!(out.code, 0);
+
+        let gate = Arc::new(AdmissionGate::new());
+        let after_step1 = Arc::new(Barrier::new(2));
+        let after_install_probe = Arc::new(Barrier::new(2));
+        let after_tx_done = Arc::new(Barrier::new(2));
+
+        let g_inst = gate.clone();
+        let b1 = after_step1.clone();
+        let b2 = after_install_probe.clone();
+        let b3 = after_tx_done.clone();
+        let installer = std::thread::spawn(move || {
+            // Wait until step 1 of the multi-step transaction has completed.
+            b1.wait();
+            // Right between step 1 and step 2/rollback, install MUST still be blocked.
+            assert_eq!(g_inst.try_enter_update_install().err(), Some(1));
+            b2.wait();
+            // Once the whole multi-step transaction completes and drops its outer guard,
+            // update install can proceed cleanly.
+            b3.wait();
+            assert!(g_inst.try_enter_update_install().is_ok());
+        });
+
+        {
+            let _tx = gate.try_enter_git_op().unwrap();
+            // Step 1: rename origin -> temporary name.
+            let (s1, _) = exec_inner_with_gate(
+                &repo,
+                &["remote", "rename", "origin", "origin-gitdiff-renaming"],
+                None,
+                Pathspec::Default,
+                &[],
+                None,
+                &gate,
+            )
+            .unwrap();
+            assert_eq!(s1.code, 0);
+
+            // Pause deterministically in the gap between step 1 and step 2/rollback.
+            after_step1.wait();
+            after_install_probe.wait();
+
+            // Step 2 / rollback: must NOT be rejected by UPDATE_INSTALLING.
+            let (rollback, _) = exec_inner_with_gate(
+                &repo,
+                &["remote", "rename", "origin-gitdiff-renaming", "origin"],
+                None,
+                Pathspec::Default,
+                &[],
+                None,
+                &gate,
+            )
+            .unwrap();
+            assert_eq!(rollback.code, 0);
+        }
+        after_tx_done.wait();
+        installer.join().unwrap();
+
+        let (remotes, _) = exec_inner_with_gate(
+            &repo,
+            &["remote"],
+            None,
+            Pathspec::Default,
+            &[],
+            None,
+            &gate,
+        )
+        .unwrap();
+        assert_eq!(remotes.stdout_str().trim(), "origin");
+        let _ = std::fs::remove_dir_all(&repo);
     }
 }

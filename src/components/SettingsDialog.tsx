@@ -13,7 +13,15 @@ import { SHORTCUTS, ZOOM_MAX, ZOOM_MIN, formatKeys, isMac, setZoom, useOverlay }
 import { confirmDialog, toast, trapTab } from "./ui";
 import { installCli } from "../store/ops";
 import { detectEditors, useEditors } from "../store/editors";
-import { checkForUpdates, installUpdate, loadAppVersion, useUpdates } from "../store/updates";
+import {
+  checkForUpdates,
+  clearUpdateCache,
+  downloadUpdate,
+  installUpdate,
+  isUpdateBusy,
+  loadAppVersion,
+  useUpdates,
+} from "../store/updates";
 import { editorOptions } from "../lib/editorChoice";
 import { CUSTOM_PREFIX, DEFAULT_EDITOR_ARGS, customEditorProblem } from "../lib/settingsSchema";
 import { SETTINGS_PAGES, pageForSection, parseBoundedInt, tabKeyTarget, type SettingsPage } from "../lib/settingsNav";
@@ -347,35 +355,77 @@ function GeneralPage() {
   );
 }
 
-/** Current version, "Check for updates", and download + restart once a newer release is found. */
+/** Auto-update preference, current version, separated download & user-confirmed install. */
 function UpdateGroup() {
   const t = useT(m);
-  const { current, phase, update, percent, error } = useUpdates();
+  const { current, phase, update, percent, error, notice } = useUpdates();
+  const autoUpdate = useSettings((s) => s.autoUpdate);
+  const set = useSettings((s) => s.set);
   useEffect(() => {
     void loadAppVersion();
   }, []);
+
+  const noticeText =
+    notice?.kind === "offlineRetained" ? t("updateOfflineRetained", { version: notice.version })
+    : notice?.kind === "stalePreparing" ? t("updateStalePreparing", { version: notice.version })
+    : notice?.kind === "cacheInvalidRecovering" ? t("updateCacheInvalidRecovering", { version: notice.version })
+    : notice?.kind === "signatureInvalid" ? t("updateSignatureInvalid", { error: notice.error })
+    : notice?.kind === "gitBusy" ? (
+      notice.labels.length > 0
+        ? t("updateGitBusy", { ops: [...new Set(notice.labels)].join(t("listSep")) })
+        : t("updateGitBusyGeneric")
+    )
+    : notice?.kind === "upToDate" ? t("updateLatest")
+    : null;
+
   const status =
     phase === "checking" ? t("updateChecking")
+    : phase === "downloading" ? (percent === null ? t("updateDownloading") : t("updateDownloadingPct", { percent }))
+    : phase === "verifying" ? t("updateVerifying")
+    : phase === "installing" ? t("updateInstalling")
+    : phase === "ready" ? (error ? t("updateFailed", { error }) : (noticeText ?? t("updateReady", { version: update?.version ?? "" })))
+    : phase === "available" ? (noticeText ?? t("updateAvailable", { version: update?.version ?? "" }))
     : phase === "latest" ? t("updateLatest")
-    : phase === "available" ? t("updateAvailable", { version: update?.version ?? "" })
-    : phase === "installing" ? (percent === null ? t("updateDownloading") : t("updateDownloadingPct", { percent }))
-    : phase === "error" ? t("updateFailed", { error: error ?? "" })
-    : t("updateDesc");
-  const working = phase === "checking" || phase === "installing";
+    : phase === "error" ? (noticeText ?? t("updateFailed", { error: error ?? "" }))
+    : (noticeText ?? t("updateDesc"));
+
+  const working = isUpdateBusy(phase);
   return (
     <Group title={t("groupUpdates")}>
+      <Row label={t("autoUpdate")} desc={t("autoUpdateDesc")} htmlFor="set-autoupdate">
+        <input
+          id="set-autoupdate"
+          type="checkbox"
+          className="set-check"
+          checked={autoUpdate}
+          onChange={(e) => set({ autoUpdate: e.target.checked })}
+        />
+      </Row>
       <Row label={current ? t("updateVersion", { version: current }) : t("updateVersionUnknown")} desc={status}>
-        {phase === "available" || phase === "installing" ? (
-          <button className="btn btn-sm btn-primary" disabled={working} onClick={() => void installUpdate()}>
-            {working ? <LoaderCircle size={15} className="spin" aria-hidden /> : <Download size={15} aria-hidden />}
-            {t("updateInstall")}
-          </button>
-        ) : (
-          <button className="btn btn-sm" disabled={working} onClick={() => void checkForUpdates()}>
-            {working ? <LoaderCircle size={15} className="spin" aria-hidden /> : <RefreshCw size={15} aria-hidden />}
-            {t("updateCheck")}
-          </button>
-        )}
+        <div className="set-update-actions">
+          {phase === "ready" || phase === "verifying" || phase === "installing" ? (
+            <>
+              <button className="btn btn-sm btn-primary" disabled={working} onClick={() => void installUpdate()}>
+                {working ? <LoaderCircle size={15} className="spin" aria-hidden /> : <Download size={15} aria-hidden />}
+                {t("updateInstall")}
+              </button>
+              <button className="btn btn-sm" disabled={working} onClick={() => void clearUpdateCache()}>
+                <Trash2 size={14} aria-hidden />
+                {t("updateClearCache")}
+              </button>
+            </>
+          ) : phase === "available" || phase === "downloading" ? (
+            <button className="btn btn-sm btn-primary" disabled={working} onClick={() => void downloadUpdate()}>
+              {working ? <LoaderCircle size={15} className="spin" aria-hidden /> : <Download size={15} aria-hidden />}
+              {t("updateDownload")}
+            </button>
+          ) : (
+            <button className="btn btn-sm" disabled={working} onClick={() => void checkForUpdates({ manual: true })}>
+              {working ? <LoaderCircle size={15} className="spin" aria-hidden /> : <RefreshCw size={15} aria-hidden />}
+              {t("updateCheck")}
+            </button>
+          )}
+        </div>
       </Row>
     </Group>
   );
