@@ -17,6 +17,7 @@ import CommitGraph from "./components/CommitGraph";
 import RightPanel from "./components/RightPanel";
 import DiffView from "./components/DiffView";
 import PrHeaderBar from "./components/pr/PrHeaderBar";
+import PrCenterBody from "./components/pr/PrCenterBody";
 import TerminalPanel from "./components/TerminalPanel";
 import StatusBar from "./components/StatusBar";
 import Welcome from "./components/Welcome";
@@ -222,9 +223,7 @@ export default function App() {
               {prNumber !== null ? (
                 <div className="pr-center-wrap">
                   <PrHeaderBar root={active} number={prNumber} />
-                  <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-                    {center === "diff" ? <DiffView /> : <CommitGraph />}
-                  </div>
+                  <PrCenterBody root={active} number={prNumber} center={center} />
                 </div>
               ) : center === "diff" ? (
                 <DiffView />

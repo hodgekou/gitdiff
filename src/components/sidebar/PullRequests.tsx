@@ -133,7 +133,11 @@ export const PullRequestsSection = memo(function PullRequestsSection({
             onContextMenu={(e) => showMenu(e, prContextMenu(root, p))}
           >
             <div className="pr-row-l1">
-              <PrStateIcon state={p.state} />
+              {repoPr?.fetching[p.number] ? (
+                <LoaderCircle size={14} className="spin pr-row-spin" />
+              ) : (
+                <PrStateIcon state={p.state} />
+              )}
               <span className="pr-row-title">{p.title}</span>
             </div>
             <div className="pr-row-l2">

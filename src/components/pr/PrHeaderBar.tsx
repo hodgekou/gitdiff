@@ -1,6 +1,6 @@
 // Compact 1-line PR header bar above DiffView + on-demand PR Info overlay drawer.
 import { useEffect, useMemo } from "react";
-import { ChevronDown, ExternalLink, FolderGit2, GitBranch, Info, RefreshCw, X } from "lucide-react";
+import { ChevronDown, ExternalLink, FolderGit2, GitBranch, Info, LoaderCircle, RefreshCw, X } from "lucide-react";
 import { openLink } from "../../api/links";
 import { analyzePrFiles, FILE_ROLES, type FileRole } from "../../lib/prFilter";
 import { relativeTime, shortSha } from "../../lib/format";
@@ -41,6 +41,7 @@ export default function PrHeaderBar({ root, number }: { root: string; number: nu
 
   const pr = repoPr?.prs.find((p) => p.number === number) ?? null;
   const diff = repoPr?.diffs[number] ?? null;
+  const fetching = !!repoPr?.fetching[number];
   const infoOpen = !!repoPr?.infoOpen;
   const commitScope = repoPr?.commitScope[number] ?? null;
 
@@ -107,6 +108,12 @@ export default function PrHeaderBar({ root, number }: { root: string; number: nu
         </span>
         <span className={`pr-meta-pill ${reviewCls}`}>{reviewLabel}</span>
         {ciLabel && <span className={`pr-meta-pill ${ciCls}`}>{ciLabel}</span>}
+        {fetching && (
+          <span className="pr-meta-pill pr-fetching-pill">
+            <LoaderCircle size={11} className="spin" />
+            <span>{t("fetchingShort")}</span>
+          </span>
+        )}
         <span className="spacer" />
         <button
           className={`pr-bar-btn${infoOpen ? " active" : ""}`}
