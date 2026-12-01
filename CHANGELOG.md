@@ -4,6 +4,19 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-01
+
+### Added
+
+- Updates now download in the background: GitDiff checks for the newest compatible release at startup and every 4 hours, downloads and verifies it ahead of time, and installs and restarts only after you confirm from the update banner, the status bar badge, or Settings.
+- **Auto-check and pre-download updates** setting in Settings → General → Updates (on by default). Turning it off stops automatic checks and background downloads; **Check for Updates…** still works by hand.
+- **Check for Updates…** in the Windows in-app menu, matching macOS.
+
+### Changed
+
+- Before installing, GitDiff checks for updates once more: if a newer release has appeared it prepares that one and asks again, and if you are offline it keeps the downloaded update and asks you to retry later. A corrupted or tampered download is discarded and fetched again.
+- Installing an update waits for running Git operations to finish, and Git commands that change the repository or use the network are held back while an update is being installed.
+
 ## [0.3.1] - 2026-12-01
 
 ### Added
@@ -102,7 +115,8 @@ The first release, for macOS (universal, Apple silicon and Intel) and Windows (x
 - A trust prompt before running git in a repository whose own configuration would start programs.
 - One-line install scripts for macOS (`scripts/install.sh`) and Windows (`scripts/install.ps1`) that check each download against the release's `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/hodgekou/gitdiff/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/hodgekou/gitdiff/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/hodgekou/gitdiff/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/hodgekou/gitdiff/compare/v0.2.0...v0.2.1
