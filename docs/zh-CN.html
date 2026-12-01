@@ -11,26 +11,62 @@
   <link rel="alternate" hreflang="zh-CN" href="zh-CN.html">
 </head>
 <body>
-  <header><div class="bar">
-    <a class="brand" href="zh-CN.html"><img src="gitdiff.png" alt="">GitDiff</a>
-    <nav aria-label="导航"><a href="https://github.com/hodgekou/gitdiff">GitHub</a><a lang="en" href="./">English</a></nav>
-  </div></header>
+  <header><a class="brand" href="zh-CN.html"><img src="gitdiff.png" width="30" height="30" alt="">GitDiff</a>
+    <nav aria-label="导航"><a href="#features">功能</a><a href="https://github.com/hodgekou/gitdiff">GitHub ↗</a><a class="language" lang="en" href="index.html">English</a></nav>
+  </header>
   <main>
     <section class="hero">
-      <h1>一眼看懂 Git 提交图。</h1>
-      <p>GitDiff 是一款适用于 macOS 和 Windows 的轻量 Git 客户端。沿着提交图追踪分支合并，在标签页间切换工作树，逐行挑选要提交的改动。</p>
-      <div class="actions"><a class="primary" href="https://github.com/hodgekou/gitdiff/releases/latest">下载 GitDiff ↓</a><a href="https://github.com/hodgekou/gitdiff/blob/main/README.zh-CN.md#安装">安装指南</a></div>
+      <div class="intro">
+        <p class="platform"><i></i> macOS <span>/</span> Windows</p>
+        <h1>提交历史，<br><em>一目了然。</em></h1>
+        <p class="lead">在轻量桌面客户端里看清每条分支的来龙去脉，切换工作树，逐行挑选要提交的改动。</p>
+        <div class="actions"><a class="primary" href="https://github.com/hodgekou/gitdiff/releases/latest">下载 GitDiff ↓</a><a href="https://github.com/hodgekou/gitdiff/blob/main/README.zh-CN.md#安装">安装指南 ↗</a></div>
+      </div>
+      <div class="diagram" aria-hidden="true"><div class="canvas">
+        <div class="track mainline"></div><div class="track featureline"></div><div class="track fixline"></div>
+        <i class="node n1"></i><i class="node n2"></i><i class="node n3"></i><i class="node n4"></i><i class="node n5"></i><i class="node n6"></i>
+        <code class="tag main-tag">main</code><code class="tag feature-tag">feat/worktrees</code><code class="tag fix-tag">fix/diff</code>
+      </div></div>
     </section>
-    <a class="preview" href="screenshots/graph-dark.png"><img src="screenshots/graph-dark.png" width="2000" height="1250" alt="深色主题下的分支、合并记录和提交详情"></a>
-    <section class="feature">
-      <div><h2>每个工作树一个标签页</h2><p>开发新功能时，可以在另一个标签页检查发布分支。点击侧边栏或提交图里的工作树名称，就能跳转到对应的工作目录。</p></div>
-      <a class="preview" href="screenshots/worktrees-zh.png"><img src="screenshots/worktrees-zh.png" width="960" height="550" alt="三个工作树标签页和 search 工作树的右键菜单"></a>
+    <section id="features">
+      <h2>看看 GitDiff 能做什么</h2>
+      <div class="explorer">
+        <div class="choices">
+        <a class="choice" href="screenshots/graph-light.png"><b>提交图</b><span>沿横竖连线追踪分支与合并，点选一次提交，查看它改了哪些文件。</span></a>
+        <a class="choice" href="screenshots/worktrees-zh.png"><b>工作树标签页</b><span>保留手头的开发进度，在独立检出目录审查另一个分支。从侧边栏或提交图就能切换工作树。</span></a>
+        <a class="choice" href="screenshots/diff-split.png"><b>逐行暂存</b><span>并排或单栏对照改动，按文件、按块或按选中的行暂存，让一次提交只解决一件事。</span></a>
+        <a class="choice" href="screenshots/open-in-editor.png"><b>跳转编辑器</b><span>从差异视图跳到编辑器里的对应行。每个仓库都可以记住各自的编辑器。</span></a>
+        <a class="choice" href="screenshots/accounts.png"><b>仓库账号</b><span>给工作仓库和个人仓库分别绑定 GitHub 账号，在工具栏随时确认当前身份。</span></a>
+        <a class="choice" href="screenshots/terminal.png"><b>内置终端</b><span>在当前仓库打开终端，也可以在命令行运行 gd，用 GitDiff 打开所在目录。</span></a>
+        </div>
+        <figure><a id="preview" href="screenshots/graph-light.png"><img src="screenshots/graph-light.png" alt="提交图"></a>
+          <figcaption><span id="caption">提交图</span><a id="full" href="screenshots/graph-light.png">查看原图 ↗</a></figcaption>
+          <p id="detail"></p>
+        </figure>
+      </div>
     </section>
-    <section class="feature">
-      <div><h2>逐行选择要提交的改动</h2><p>并排或单栏查看差异，按文件、按块或按选中的行暂存，让每次提交只包含相关改动。</p></div>
-      <a class="preview" href="screenshots/diff-split.png"><img src="screenshots/diff-split.png" width="2000" height="1250" alt="并排差异视图中选中了待暂存的行"></a>
+    <section class="projects" aria-labelledby="projects-title">
+      <div class="projects-heading">
+        <h2 id="projects-title">hodgekou 的其他项目</h2>
+        <a href="https://github.com/hodgekou?tab=repositories">查看全部项目 ↗</a>
+      </div>
+      <div class="project-grid">
+        <a class="project-card" href="https://github.com/hodgekou/doorman">
+          <strong>Doorman<span aria-hidden="true">↗</span></strong>
+          <p>人一走，Mac 自动锁屏。</p>
+        </a>
+        <a class="project-card" href="https://github.com/hodgekou/keyfari">
+          <strong>Keyfari<span aria-hidden="true">↗</span></strong>
+          <p>键盘驱动导航：敲标签即可点击任何元素。</p>
+        </a>
+        <a class="project-card" href="https://github.com/hodgekou/weread2notion-AI">
+          <strong>weread2notion-AI<span aria-hidden="true">↗</span></strong>
+          <p>微信读书 → Notion 自动同步书架、划线与笔记。</p>
+        </a>
+      </div>
     </section>
   </main>
-  <footer>GitDiff · <a href="https://github.com/hodgekou/gitdiff/blob/main/LICENSE">MIT 许可证</a></footer>
+  <footer><a class="brand" href="zh-CN.html"><img src="gitdiff.png" width="30" height="30" alt="">GitDiff</a><a href="https://github.com/hodgekou/gitdiff/blob/main/LICENSE">MIT 许可证 ↗</a></footer>
+  <script src="site.js"></script>
 </body>
 </html>

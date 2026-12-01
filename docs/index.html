@@ -11,26 +11,62 @@
   <link rel="alternate" hreflang="zh-CN" href="zh-CN.html">
 </head>
 <body>
-  <header><div class="bar">
-    <a class="brand" href="index.html"><img src="gitdiff.png" alt="">GitDiff</a>
-    <nav aria-label="Navigation"><a href="https://github.com/hodgekou/gitdiff">GitHub</a><a lang="zh-CN" href="zh-CN.html">简体中文</a></nav>
-  </div></header>
+  <header><a class="brand" href="index.html"><img src="gitdiff.png" width="30" height="30" alt="">GitDiff</a>
+    <nav aria-label="Navigation"><a href="#features">Features</a><a href="https://github.com/hodgekou/gitdiff">GitHub ↗</a><a class="language" lang="zh-CN" href="zh-CN.html">简体中文</a></nav>
+  </header>
   <main>
     <section class="hero">
-      <h1>A commit graph you can actually follow.</h1>
-      <p>GitDiff is a lightweight Git client for macOS and Windows. Trace merges in the commit graph, open worktrees in separate tabs and stage the lines you want to commit.</p>
-      <div class="actions"><a class="primary" href="https://github.com/hodgekou/gitdiff/releases/latest">Download GitDiff ↓</a><a href="https://github.com/hodgekou/gitdiff/blob/main/README.md#install">Installation guide</a></div>
+      <div class="intro">
+        <p class="platform"><i></i> macOS <span>/</span> Windows</p>
+        <h1>Git history,<br><em>untangled.</em></h1>
+        <p class="lead">Follow every branch, switch worktrees, and stage exactly the lines you need in one lightweight desktop Git client.</p>
+        <div class="actions"><a class="primary" href="https://github.com/hodgekou/gitdiff/releases/latest">Download GitDiff ↓</a><a href="https://github.com/hodgekou/gitdiff/blob/main/README.md#install">Installation guide ↗</a></div>
+      </div>
+      <div class="diagram" aria-hidden="true"><div class="canvas">
+        <div class="track mainline"></div><div class="track featureline"></div><div class="track fixline"></div>
+        <i class="node n1"></i><i class="node n2"></i><i class="node n3"></i><i class="node n4"></i><i class="node n5"></i><i class="node n6"></i>
+        <code class="tag main-tag">main</code><code class="tag feature-tag">feat/worktrees</code><code class="tag fix-tag">fix/diff</code>
+      </div></div>
     </section>
-    <a class="preview" href="screenshots/en/graph-dark.png"><img src="screenshots/en/graph-dark.png" width="1520" height="820" alt="Branch and merge history in GitDiff’s dark theme"></a>
-    <section class="feature">
-      <div><h2>A tab for each worktree</h2><p>Keep a feature in progress while you review a release in another tab. Click a worktree in the sidebar or commit graph to jump to its checkout.</p></div>
-      <a class="preview" href="screenshots/en/worktrees.png"><img src="screenshots/en/worktrees.png" width="960" height="550" alt="Three worktree tabs with the search worktree menu open"></a>
+    <section id="features">
+      <h2>Inside GitDiff</h2>
+      <div class="explorer">
+        <div class="choices">
+        <a class="choice" href="screenshots/en/graph-light.png"><b>Commit graph</b><span>Follow branches and merges along straight lines. Select a commit to inspect its files and changes.</span></a>
+        <a class="choice" href="screenshots/en/worktrees.png"><b>Worktree tabs</b><span>Leave a feature in progress and review another branch in its own checkout. Switch worktrees from the sidebar or graph.</span></a>
+        <a class="choice" href="screenshots/en/diff-split.png"><b>Line staging</b><span>Compare changes side by side or in a unified diff. Stage a file, a hunk, or just the lines that belong in this commit.</span></a>
+        <a class="choice" href="screenshots/en/open-in-editor.png"><b>Editor handoff</b><span>Jump from a diff to the same line in your editor. GitDiff remembers your editor choice for each repository.</span></a>
+        <a class="choice" href="screenshots/en/accounts.png"><b>Repository accounts</b><span>Bind a GitHub account to each repository and see which identity you’re using in the toolbar.</span></a>
+        <a class="choice" href="screenshots/en/terminal.png"><b>Built-in terminal</b><span>Open a shell in the repository you’re browsing, or run gd in your terminal to open the current directory in GitDiff.</span></a>
+        </div>
+        <figure><a id="preview" href="screenshots/en/graph-light.png"><img src="screenshots/en/graph-light.png" alt="Commit graph"></a>
+          <figcaption><span id="caption">Commit graph</span><a id="full" href="screenshots/en/graph-light.png">Full size ↗</a></figcaption>
+          <p id="detail"></p>
+        </figure>
+      </div>
     </section>
-    <section class="feature">
-      <div><h2>Stage just the lines you need</h2><p>Read changes side by side or in a unified diff. Stage a file, a hunk or selected lines to keep each commit focused.</p></div>
-      <a class="preview" href="screenshots/en/diff-split.png"><img src="screenshots/en/diff-split.png" width="1520" height="820" alt="Side-by-side diff with lines selected for staging"></a>
+    <section class="projects" aria-labelledby="projects-title">
+      <div class="projects-heading">
+        <h2 id="projects-title">More from hodgekou</h2>
+        <a href="https://github.com/hodgekou?tab=repositories">All projects ↗</a>
+      </div>
+      <div class="project-grid">
+        <a class="project-card" href="https://github.com/hodgekou/doorman">
+          <strong>Doorman<span aria-hidden="true">↗</span></strong>
+          <p>Walk away, and your Mac locks itself.</p>
+        </a>
+        <a class="project-card" href="https://github.com/hodgekou/keyfari">
+          <strong>Keyfari<span aria-hidden="true">↗</span></strong>
+          <p>Keyboard-driven navigation: click anything by typing a label.</p>
+        </a>
+        <a class="project-card" href="https://github.com/hodgekou/weread2notion-AI">
+          <strong>weread2notion-AI<span aria-hidden="true">↗</span></strong>
+          <p>Sync WeRead bookshelf, highlights and notes to Notion.</p>
+        </a>
+      </div>
     </section>
   </main>
-  <footer>GitDiff · <a href="https://github.com/hodgekou/gitdiff/blob/main/LICENSE">MIT License</a></footer>
+  <footer><a class="brand" href="index.html"><img src="gitdiff.png" width="30" height="30" alt="">GitDiff</a><a href="https://github.com/hodgekou/gitdiff/blob/main/LICENSE">MIT License ↗</a></footer>
+  <script src="site.js"></script>
 </body>
 </html>
