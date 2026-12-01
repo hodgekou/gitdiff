@@ -106,16 +106,16 @@ pub fn parse_github_remote(url: &str) -> Option<(String, String, String)> {
         .strip_prefix("https://")
         .or_else(|| trimmed.strip_prefix("http://"))
     {
-        let rest = rest.split('@').last()?;
+        let rest = rest.split('@').next_back()?;
         let (h, p) = rest.split_once('/')?;
         (h.to_string(), p)
     } else if let Some(rest) = trimmed.strip_prefix("ssh://") {
-        let rest = rest.split('@').last()?;
+        let rest = rest.split('@').next_back()?;
         let (h, p) = rest.split_once('/')?;
         (h.split(':').next()?.to_string(), p)
     } else if let Some((left, p)) = trimmed.split_once(':') {
         // SCP-style: git@github.com:owner/repo.git or git@github-work:owner/repo.git
-        let h = left.split('@').last()?;
+        let h = left.split('@').next_back()?;
         if h.is_empty() || h.contains('/') {
             return None;
         }
