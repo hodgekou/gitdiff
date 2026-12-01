@@ -36,6 +36,7 @@
   --ok-soft: rgba(22, 163, 74, 0.09);
   --warn: #b45309;
   --warn-soft: rgba(217, 119, 6, 0.10);
+  --star: #d97706;
   /* worktrees: unread dot, and the graph's worktree chips (green = on disk, grey = folder gone) */
   --unread: #2563eb;
   --wt-bg: #e3f6ea; --wt-border: #a9dcbb; --wt-fg: #166534; --wt-here-bg: #bfe9cf;
@@ -85,6 +86,7 @@
     --ok-soft: rgba(52, 211, 153, 0.12);
     --warn: #fbbf24;
     --warn-soft: rgba(251, 191, 36, 0.14);
+    --star: #fbbf24;
     --unread: #60a5fa;
     --wt-bg: rgba(52, 211, 153, 0.13); --wt-border: rgba(52, 211, 153, 0.38); --wt-fg: #6ee7b7; --wt-here-bg: rgba(52, 211, 153, 0.27);
     --wt-gone-bg: rgba(255, 255, 255, 0.045); --wt-gone-fg: #6f7584;
@@ -128,6 +130,7 @@
   --ok-soft: rgba(52, 211, 153, 0.12);
   --warn: #fbbf24;
   --warn-soft: rgba(251, 191, 36, 0.14);
+  --star: #fbbf24;
   --unread: #60a5fa;
   --wt-bg: rgba(52, 211, 153, 0.13); --wt-border: rgba(52, 211, 153, 0.38); --wt-fg: #6ee7b7; --wt-here-bg: rgba(52, 211, 153, 0.27);
   --wt-gone-bg: rgba(255, 255, 255, 0.045); --wt-gone-fg: #6f7584;

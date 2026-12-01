@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
   Code, Download, ExternalLink, FolderGit2, FolderOpen, Info, Keyboard, LoaderCircle, Monitor, Moon, Palette, Pencil, Plus, RefreshCw,
-  RotateCcw, Settings2, ShieldCheck, SquareTerminal, Sun, Terminal, Trash2, UserRound, X, type LucideIcon,
+  RotateCcw, Settings2, ShieldCheck, SquareTerminal, Star, Sun, Terminal, Trash2, UserRound, X, type LucideIcon,
 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useShallow } from "zustand/react/shallow";
@@ -24,7 +24,7 @@ import type { CustomEditor, EditorInfo } from "../api/editors";
 import { LOCALES, LOCALE_NAMES, resolveLocale, useLocale, useT, type LanguageSetting } from "../i18n";
 import { m } from "../i18n/locales/settings";
 import AccountsSection from "./AccountsSection";
-import { openCatalogLink } from "./appMenu";
+import { openCatalogLink, starSelf, useStarring } from "./appMenu";
 import "../styles/toolbar.css";
 import "../styles/settings.css";
 
@@ -554,22 +554,48 @@ function LinkButton({ id, url, label }: { id: string; url: string; label: string
   );
 }
 
-/** This app (version, repository link) and the author's other projects. */
+/** This app (version, Star / repository actions) and the author's other projects. */
 function AboutPage() {
   const t = useT(m);
   const locale = useLocale((s) => s.locale);
   const version = useUpdates((s) => s.current);
+  const starredSelf = useSettings((s) => s.starredSelf);
+  const starring = useStarring();
   useEffect(() => {
     void loadAppVersion();
   }, []);
+  const starLabel = starring ? t("aboutStarring") : starredSelf ? t("aboutStarred") : t("aboutStar");
   return (
     <>
       <Group>
         <Row label={SELF.name} desc={SELF.tagline[locale]}>
           {version && <span className="set-about-version">{t("aboutVersion", { version })}</span>}
         </Row>
-        <Row label={t("aboutRepo")} desc={displayUrl(SELF.url)}>
-          <LinkButton id={SELF.id} url={SELF.url} label={t("aboutOpenRepo")} />
+        <Row label={t("aboutSupport")} desc={t("aboutSupportDesc")}>
+          <span className="set-star-actions">
+            <button
+              className={`btn btn-sm set-star-btn${starredSelf ? " is-starred" : ""}`}
+              disabled={starring}
+              aria-busy={starring || undefined}
+              title={starredSelf ? t("aboutOpenRepoBrowser") : undefined}
+              onClick={() => void starSelf()}
+            >
+              {starring ? (
+                <LoaderCircle size={15} className="spin" aria-hidden />
+              ) : (
+                <Star size={15} className="set-star-icon" aria-hidden />
+              )}
+              {starLabel}
+            </button>
+            <button
+              className="btn btn-sm set-star-link"
+              title={t("aboutOpenRepoBrowser")}
+              aria-label={t("aboutOpenRepoBrowser")}
+              onClick={() => openCatalogLink(SELF.id)}
+            >
+              <ExternalLink size={15} aria-hidden />
+            </button>
+          </span>
         </Row>
       </Group>
       <Group title={t("aboutMore")} desc={t("aboutMoreDesc")}>

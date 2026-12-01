@@ -121,6 +121,7 @@ pub fn run() {
             updater::update_check,
             updater::update_install,
             links::open_link,
+            links::star_self_repo,
             menu::set_menu_locale,
             pr::pr_list,
             pr::pr_fetch,

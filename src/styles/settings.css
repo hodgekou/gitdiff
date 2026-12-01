@@ -88,6 +88,25 @@
 .set-zoom { display: inline-flex; align-items: center; gap: 10px; max-width: 100%; }
 .set-zoom input[type="range"] { width: 160px; min-width: 80px; flex: 0 1 160px; accent-color: var(--accent); }
 .set-about-version { font-size: var(--fs-small); font-variant-numeric: tabular-nums; color: var(--fg-muted); }
+.set-star-actions { display: inline-flex; align-items: center; gap: 6px; }
+.set-star-btn .set-star-icon {
+  color: var(--star);
+  fill: transparent;
+  transition: fill var(--ease), transform var(--ease);
+}
+.set-star-btn:hover:not(:disabled):not(.is-starred) .set-star-icon,
+.set-star-btn:focus-visible:not(:disabled):not(.is-starred) .set-star-icon {
+  fill: currentColor;
+  transform: scale(1.12);
+}
+.set-star-btn.is-starred .set-star-icon { fill: currentColor; }
+.set-star-link { width: 26px; padding: 0; justify-content: center; color: var(--fg-muted); }
+.set-star-link:hover:not(:disabled) { color: var(--fg); }
+@media (prefers-reduced-motion: reduce) {
+  .set-star-btn .set-star-icon { transition: none; }
+  .set-star-btn:hover:not(:disabled):not(.is-starred) .set-star-icon,
+  .set-star-btn:focus-visible:not(:disabled):not(.is-starred) .set-star-icon { transform: none; }
+}
 .set-zoom-val { width: 44px; text-align: right; font-variant-numeric: tabular-nums; color: var(--fg-muted); }
 
 /* ---------------------------------------------------------------- list items */

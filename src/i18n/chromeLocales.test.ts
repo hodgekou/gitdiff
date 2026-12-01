@@ -28,3 +28,8 @@ for (const [name, m] of Object.entries(tables)) {
     }
   });
 }
+
+test("menu locale: Star menu item bilingual copy matches spec", () => {
+  assert.equal(menu.tables["zh-CN"].repo, "给 GitDiff 点个 Star");
+  assert.equal(menu.tables.en.repo, "Star GitDiff on GitHub");
+});
