@@ -5,7 +5,7 @@
 #
 # macOS: downloads the Apple silicon disk image (universal before 0.3.3), checks it
 # against the release's SHA256SUMS.txt, copies GitDiff.app into /Applications and links
-# the `gd` command. Intel Macs can install up to 0.3.2, the last universal release.
+# the `gd` command. Intel Macs can install up to 0.3.1, the last published universal release.
 # Windows (Git Bash, MSYS2, Cygwin): downloads the x64 setup program, checks it and runs
 # it silently for the current user. Run `bash scripts/install.sh --help` for the options.
 #
@@ -312,9 +312,9 @@ choose_install_dir() {
   mkdir -p "$install_dir" || die "Cannot create $install_dir."
 }
 
-# The last release with a universal (Apple silicon and Intel) macOS build. Later
+# The last published release with a universal (Apple silicon and Intel) macOS build. Later
 # releases ship an Apple silicon disk image only (*_aarch64.dmg).
-LAST_INTEL_RELEASE=v0.3.2
+LAST_INTEL_RELEASE=v0.3.1
 
 # hw.optional.arm64 is 1 on Apple silicon, also when this shell runs under Rosetta
 # (where `uname -m` says x86_64).

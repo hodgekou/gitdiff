@@ -46,7 +46,7 @@ mac_sig=$(signature "$mac")
 win_sig=$(signature "$win")
 
 # The macOS bundle is Apple silicon only (since 0.3.3). No darwin-x86_64 entry: Intel Macs
-# stay on 0.3.2, the last universal release; their background checks find no update for
+# stay on 0.3.1, the last published universal release; their background checks find no update for
 # their platform and stay quiet.
 jq -n \
   --arg version "$version" \

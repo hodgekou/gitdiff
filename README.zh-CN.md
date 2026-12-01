@@ -72,7 +72,7 @@ GitDiff 使用电脑上已安装的 `git`，请先安装 [git](https://git-scm.c
 
 ### macOS
 
-需要 macOS 11 或更高版本，且为 Apple 芯片的 Mac。Intel Mac 最后支持的版本是 GitDiff 0.3.2，可以用 `curl -fsSL https://raw.githubusercontent.com/hodgekou/gitdiff/main/scripts/install.sh | GITDIFF_VERSION=v0.3.2 bash` 安装，之后不会再自动更新到新版本。
+需要 macOS 11 或更高版本，且为 Apple 芯片的 Mac。Intel Mac 最后支持的版本是 GitDiff 0.3.1，可以用 `curl -fsSL https://raw.githubusercontent.com/hodgekou/gitdiff/main/scripts/install.sh | GITDIFF_VERSION=v0.3.1 bash` 安装，之后不会再自动更新到新版本。
 
 **一条命令（推荐）**
 

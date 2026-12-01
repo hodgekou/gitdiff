@@ -70,7 +70,7 @@ GitDiff uses the `git` installed on your computer, so install [git](https://git-
 
 ### macOS
 
-Requires macOS 11 or later on Apple silicon. GitDiff 0.3.2 is the last version for Intel Macs: install it with `curl -fsSL https://raw.githubusercontent.com/hodgekou/gitdiff/main/scripts/install.sh | GITDIFF_VERSION=v0.3.2 bash`. It does not update itself to later versions.
+Requires macOS 11 or later on Apple silicon. GitDiff 0.3.1 is the last version for Intel Macs: install it with `curl -fsSL https://raw.githubusercontent.com/hodgekou/gitdiff/main/scripts/install.sh | GITDIFF_VERSION=v0.3.1 bash`. It does not update itself to later versions.
 
 **One command (recommended)**
 
