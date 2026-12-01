@@ -4,6 +4,10 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Changed
+
+- The macOS build is now for Apple silicon only (`GitDiff_<version>_aarch64.dmg`) instead of a universal app. GitDiff 0.3.2 is the last version for Intel Macs: they keep running it but are no longer offered updates, and `install.sh` installs it there with `GITDIFF_VERSION=v0.3.2`.
+
 ## [0.3.2] - 2026-12-01
 
 ### Added

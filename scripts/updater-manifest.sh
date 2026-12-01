@@ -45,7 +45,9 @@ win=$(only '*-setup.exe')
 mac_sig=$(signature "$mac")
 win_sig=$(signature "$win")
 
-# The macOS bundle is universal, so both architectures point at it.
+# The macOS bundle is Apple silicon only (since 0.3.3). No darwin-x86_64 entry: Intel Macs
+# stay on 0.3.2, the last universal release; their background checks find no update for
+# their platform and stay quiet.
 jq -n \
   --arg version "$version" \
   --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -58,7 +60,6 @@ jq -n \
     pub_date: $date,
     platforms: {
       "darwin-aarch64": { signature: $mac_sig, url: $mac_url },
-      "darwin-x86_64": { signature: $mac_sig, url: $mac_url },
       "windows-x86_64": { signature: $win_sig, url: $win_url }
     }
   }'

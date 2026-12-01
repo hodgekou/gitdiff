@@ -30,8 +30,7 @@ cargo test                 # Rust unit and integration tests (they create throwa
 ```sh
 npm run tauri build                          # installers in src-tauri/target/release/bundle/
 npm run tauri build -- --bundles app         # macOS: only the .app, faster
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-npm run tauri build -- --target universal-apple-darwin   # macOS universal binary
+npm run tauri build -- --target aarch64-apple-darwin     # macOS, as CI builds it
 codesign --verify --deep --strict --verbose=2 src-tauri/target/release/bundle/macos/GitDiff.app
 ```
 
@@ -72,8 +71,9 @@ Local and CI builds are signed ad hoc (`bundle.macOS.signingIdentity: "-"`). An 
 
 - **check** (macOS and Windows): typecheck, frontend tests, `cargo fmt --check` (macOS only), both clippy runs with warnings as errors, and `cargo test`.
 - **check (scripts)**: ShellCheck on `scripts/*.sh` and `bin/gd`, and a parse check of `scripts/install.ps1`.
-- **build** (manual dispatch on a branch only): builds the macOS universal and Windows x64 installers, verifies the macOS signature and the bundled `gd`, and uploads the installers as workflow artifacts. Read-only permissions. Pull requests and pushes to `main` do not build installers, so run it by hand (`gh workflow run build.yml --ref <branch>`) before a release when a change touches the bundle, the installer or signing.
-- **create-release**, **release** and **checksums** (only `v*` tags): check that the tag matches the version in `package.json` and has a section in `CHANGELOG.md`, create or reuse a **draft** GitHub Release with that section and the install instructions as its notes, upload both platforms' installers to it, and finally add `SHA256SUMS.txt` for all of its assets. These are the only jobs with write permission.
+- **build** (manual dispatch on a branch only): builds the macOS Apple silicon and Windows x64 installers, verifies the macOS signature and the bundled `gd`, and uploads the installers as workflow artifacts. Read-only permissions. Pull requests and pushes to `main` do not build installers, so run it by hand (`gh workflow run build.yml --ref <branch>`) before a release when a change touches the bundle, the installer or signing.
+- **release cache** (pushes to `main` only): compiles the release binaries for both platforms the way the **release** job does, without bundling, so that their Rust cache is saved on `main`. A tag can only restore caches saved on its own ref or on `main`, so this is what keeps a release from compiling every dependency from scratch. Nothing waits on it.
+- **create-release**, **release** and **checksums** (only `v*` tags): check that the tag matches the version in `package.json` and has a section in `CHANGELOG.md`, create or reuse a **draft** GitHub Release with that section and the install instructions as its notes, upload both platforms' installers to it, and finally add `latest.json` and `SHA256SUMS.txt` for all of its assets. The installers build while the checks run; **checksums** waits for the checks as well, so a draft whose checks failed has no `latest.json` or `SHA256SUMS.txt`: delete it, fix `main`, and tag again. These are the only jobs with write permission.
 
 `main` only takes changes through pull requests, merged by squashing, and only once the required checks pass: **check (macos-latest)** and **check (windows-latest)**. The branch has to be up to date with `main` first.
 
@@ -92,9 +92,9 @@ The version lives only in `package.json`; `tauri.conf.json` reads it with `"vers
    ```
 
 3. The workflow checks that the tag, `package.json` and `CHANGELOG.md` agree, creates a **draft** release whose notes are the changelog section plus the install instructions (`scripts/release-notes.sh 0.2.0` prints them), uploads the installers from both platforms, then `latest.json` for the in-app updater and `SHA256SUMS.txt`.
-4. Check the draft: the assets are `GitDiff_<version>_universal.dmg`, `GitDiff_<version>_universal.app.tar.gz`, `GitDiff_<version>_x64-setup.exe`, `GitDiff_<version>_x64_en-US.msi`, a `.sig` for each update bundle, `latest.json` and `SHA256SUMS.txt`. Then publish it.
+4. Check the draft: the assets are `GitDiff_<version>_aarch64.dmg`, `GitDiff_<version>_aarch64.app.tar.gz`, `GitDiff_<version>_x64-setup.exe`, `GitDiff_<version>_x64_en-US.msi`, a `.sig` for each update bundle, `latest.json` and `SHA256SUMS.txt`. Then publish it.
 
-The install scripts only see published releases (`/releases/latest`, or `/releases/tags/<tag>` with `GITDIFF_VERSION`), pick the installer by its name pattern (`*_universal.dmg`, `*_x64-setup.exe`) and refuse to install without a matching line in `SHA256SUMS.txt`. Keep those names when changing the bundle configuration; the **checksums** job fails when the `.dmg` or the setup program is missing.
+The install scripts only see published releases (`/releases/latest`, or `/releases/tags/<tag>` with `GITDIFF_VERSION`), pick the installer by its name pattern (`*_aarch64.dmg`, falling back to `*_universal.dmg` for releases up to 0.3.2, and `*_x64-setup.exe`) and refuse to install without a matching line in `SHA256SUMS.txt`. Keep those names when changing the bundle configuration; the **checksums** job fails when the `.dmg` or the setup program is missing.
 
 If a platform fails, re-run the failed jobs: the draft is reused, tauri-action replaces assets with the same name, and **checksums** runs again once both platforms have uploaded.
 
@@ -102,7 +102,7 @@ The bundle identifier is `dev.gitdiff.desktop`. The webview's local storage (tab
 
 ### Testing the install scripts
 
-The scripts have two test hooks that are not part of their public interface: `GITDIFF_TEST_RELEASE_JSON` reads the release from a file instead of the GitHub API, and `GITDIFF_TEST_DOWNLOAD_BASE` downloads the assets from another base URL (`file://` allowed). To try `install.sh` on a Mac without touching `/Applications` or your `PATH`, build a small `GitDiff.app` (an executable, an `Info.plist` with `CFBundleIdentifier` `dev.gitdiff.desktop`, `Contents/Resources/bin/gd`, signed with `codesign -s -`), pack it into `GitDiff_0.0.1_universal.dmg`, write `SHA256SUMS.txt` with `shasum -a 256`, and run:
+The scripts have two test hooks that are not part of their public interface: `GITDIFF_TEST_RELEASE_JSON` reads the release from a file instead of the GitHub API, and `GITDIFF_TEST_DOWNLOAD_BASE` downloads the assets from another base URL (`file://` allowed). To try `install.sh` on a Mac without touching `/Applications` or your `PATH`, build a small `GitDiff.app` (an executable, an `Info.plist` with `CFBundleIdentifier` `dev.gitdiff.desktop`, `Contents/Resources/bin/gd`, signed with `codesign -s -`), pack it into `GitDiff_0.0.1_aarch64.dmg`, write `SHA256SUMS.txt` with `shasum -a 256`, and run:
 
 ```sh
 env -i HOME="$tmp/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin \

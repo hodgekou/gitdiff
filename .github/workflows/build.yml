@@ -90,6 +90,58 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/scripts/install.ps1", [ref]$tokens, [ref]$errors)
           if ($errors.Count) { $errors | ForEach-Object { Write-Error "$($_.Extent.StartLineNumber): $($_.Message)" }; exit 1 }
 
+  # Pushes to main only: compile the release binaries exactly as the release job does
+  # (same toolchain, target, --config and cache key), without bundling, so their Rust
+  # cache is saved on main. GitHub only lets a tag restore caches saved on its own ref or
+  # on the default branch, so without this every release compiled ~550 crates from
+  # scratch. Nothing waits on this job; a newer push to main cancels it.
+  release-cache:
+    name: release cache (${{ matrix.name }})
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64
+            os: macos-latest
+            rust-targets: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin
+          - name: windows-x64
+            os: windows-latest
+            rust-targets: ""
+            args: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.rust-targets }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri -> target
+          shared-key: release-${{ matrix.name }}
+
+      - run: npm ci
+
+      # --no-bundle: compile only, so no updater signing key is needed.
+      - name: compile release binary
+        shell: bash
+        env:
+          ARGS: ${{ matrix.args }}
+        run: |
+          # shellcheck disable=SC2086 # ARGS is empty or "--target <triple>"
+          npx tauri build $ARGS --config src-tauri/tauri.release.conf.json --no-bundle
+
   # Manual dispatch on a branch only: build the installers and upload them as workflow
   # artifacts, to try packaging before a release. Pull requests and pushes to main run
   # the checks only; `v*` tags build in the release job below. Read-only token.
@@ -103,11 +155,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macos-universal
+          - name: macos-arm64
             os: macos-latest
-            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
-            args: --target universal-apple-darwin
-            bundle-dir: src-tauri/target/universal-apple-darwin/release/bundle
+            rust-targets: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin
+            bundle-dir: src-tauri/target/aarch64-apple-darwin/release/bundle
           - name: windows-x64
             os: windows-latest
             rust-targets: ""
@@ -129,10 +181,13 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.rust-targets }}
 
+      # Restores the cache the release-cache job saves on main; saving here would only
+      # be visible to this ref (a tag's cache is not visible to the next tag).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri -> target
-          key: ${{ matrix.name }}
+          shared-key: release-${{ matrix.name }}
+          save-if: false
 
       - run: npm ci
 
@@ -166,9 +221,11 @@ jobs:
   # `v*` tag pushes only. A single job creates the draft release first and hands its
   # id to the matrix: with only `tagName`, each tauri-action run looks the draft up and
   # creates it when missing, so two parallel jobs could create two drafts.
+  # It does not wait for the checks: the installers build while the checks run, and
+  # checksums (which completes the draft with latest.json and SHA256SUMS.txt) waits for
+  # both. A draft whose checks failed stays incomplete and is never published.
   create-release:
     name: create draft release
-    needs: check
     if: ${{ startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     permissions:
@@ -236,11 +293,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macos-universal
+          - name: macos-arm64
             os: macos-latest
-            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
-            args: --target universal-apple-darwin
-            bundle-dir: src-tauri/target/universal-apple-darwin/release/bundle
+            rust-targets: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin
+            bundle-dir: src-tauri/target/aarch64-apple-darwin/release/bundle
           - name: windows-x64
             os: windows-latest
             rust-targets: ""
@@ -262,10 +319,13 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.rust-targets }}
 
+      # Restores the cache the release-cache job saves on main; saving here would only
+      # be visible to this ref (a tag's cache is not visible to the next tag).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri -> target
-          key: ${{ matrix.name }}
+          shared-key: release-${{ matrix.name }}
+          save-if: false
 
       - run: npm ci
 
@@ -330,12 +390,12 @@ jobs:
             ${{ matrix.bundle-dir }}/nsis/*.exe
             ${{ matrix.bundle-dir }}/msi/*.msi
 
-  # After both platforms have uploaded: write SHA256SUMS.txt for every asset of the draft
-  # and upload it to the same release. scripts/install.sh and scripts/install.ps1 refuse
-  # to install without it. Re-runs replace it (--clobber).
+  # After both platforms have uploaded and the checks passed: write SHA256SUMS.txt for
+  # every asset of the draft and upload it to the same release. scripts/install.sh and
+  # scripts/install.ps1 refuse to install without it. Re-runs replace it (--clobber).
   checksums:
     name: checksums
-    needs: [create-release, release]
+    needs: [check, scripts, create-release, release]
     if: ${{ startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     permissions:
@@ -367,7 +427,7 @@ jobs:
           DIR: ${{ runner.temp }}/assets
         run: |
           version=${TAG#v}
-          for name in "GitDiff_${version}_universal.dmg" "GitDiff_${version}_x64-setup.exe"; do
+          for name in "GitDiff_${version}_aarch64.dmg" "GitDiff_${version}_x64-setup.exe"; do
             if [ ! -s "$DIR/$name" ]; then
               echo "::error::release asset $name is missing"
               exit 1

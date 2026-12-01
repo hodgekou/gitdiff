@@ -31,7 +31,7 @@ cat <<NOTES
 
 ## Install
 
-**macOS** (Apple silicon and Intel), in Terminal:
+**macOS** (Apple silicon), in Terminal:
 
 \`\`\`sh
 curl -fsSL https://raw.githubusercontent.com/hodgekou/gitdiff/main/scripts/install.sh | bash
@@ -47,7 +47,7 @@ Both scripts download the installer from this release, check it against \`SHA256
 
 ### Manual download
 
-- **macOS**: \`GitDiff_${version}_universal.dmg\`. Open it and drag GitDiff to Applications. The app is not signed with an Apple Developer ID, so macOS blocks the first launch: open it once, then choose **Open Anyway** in **System Settings > Privacy & Security**. \`xattr -dr com.apple.quarantine /Applications/GitDiff.app\` in Terminal does the same. To get the \`gd\` command, use **Settings > Install gd command** in the app.
+- **macOS** (Apple silicon): \`GitDiff_${version}_aarch64.dmg\`. Open it and drag GitDiff to Applications. The app is not signed with an Apple Developer ID, so macOS blocks the first launch: open it once, then choose **Open Anyway** in **System Settings > Privacy & Security**. \`xattr -dr com.apple.quarantine /Applications/GitDiff.app\` in Terminal does the same. To get the \`gd\` command, use **Settings > Install gd command** in the app.
 - **Windows**: \`GitDiff_${version}_x64-setup.exe\` (per-user install, no administrator rights; adds \`gd\` to \`PATH\`) or \`GitDiff_${version}_x64_en-US.msi\`. The installers are not code-signed, so SmartScreen may warn: choose **More info > Run anyway**.
 
 Check a download with \`shasum -a 256 -c SHA256SUMS.txt --ignore-missing\` (macOS) or \`Get-FileHash <file>\` (PowerShell) against \`SHA256SUMS.txt\`.

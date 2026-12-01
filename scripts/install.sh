@@ -3,8 +3,9 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/hodgekou/gitdiff/main/scripts/install.sh | bash
 #
-# macOS: downloads the universal disk image, checks it against the release's
-# SHA256SUMS.txt, copies GitDiff.app into /Applications and links the `gd` command.
+# macOS: downloads the Apple silicon disk image (universal before 0.3.3), checks it
+# against the release's SHA256SUMS.txt, copies GitDiff.app into /Applications and links
+# the `gd` command. Intel Macs can install up to 0.3.2, the last universal release.
 # Windows (Git Bash, MSYS2, Cygwin): downloads the x64 setup program, checks it and runs
 # it silently for the current user. Run `bash scripts/install.sh --help` for the options.
 #
@@ -177,7 +178,7 @@ release_tag() {
 }
 
 # pick_asset <urls file> <glob>: the first URL whose file name matches <glob>. Assets
-# are matched by pattern, not by version, e.g. GitDiff_0.1.0_universal.dmg.
+# are matched by pattern, not by version, e.g. GitDiff_0.3.3_aarch64.dmg.
 pick_asset() {
   local url
   while IFS= read -r url; do
@@ -311,12 +312,29 @@ choose_install_dir() {
   mkdir -p "$install_dir" || die "Cannot create $install_dir."
 }
 
+# The last release with a universal (Apple silicon and Intel) macOS build. Later
+# releases ship an Apple silicon disk image only (*_aarch64.dmg).
+LAST_INTEL_RELEASE=v0.3.2
+
+# hw.optional.arm64 is 1 on Apple silicon, also when this shell runs under Rosetta
+# (where `uname -m` says x86_64).
+apple_silicon() {
+  [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]
+}
+
 install_macos() {
   local urls=$1 tag=$2 dmg_url dmg app_src new_id install_dir install_sudo was_running=0
 
   have hdiutil || die "hdiutil not found; this does not look like macOS."
-  dmg_url=$(pick_asset "$urls" "*_universal.dmg") ||
-    die "Release $tag has no macOS disk image (*_universal.dmg)."
+  if apple_silicon; then
+    dmg_url=$(pick_asset "$urls" "*_aarch64.dmg") ||
+      dmg_url=$(pick_asset "$urls" "*_universal.dmg") ||
+      die "Release $tag has no macOS disk image (*_aarch64.dmg or *_universal.dmg)."
+  else
+    dmg_url=$(pick_asset "$urls" "*_universal.dmg") ||
+      die "GitDiff $tag needs a Mac with Apple silicon. The last release for Intel Macs is $LAST_INTEL_RELEASE:
+  curl -fsSL https://raw.githubusercontent.com/$REPO/main/scripts/install.sh | GITDIFF_VERSION=$LAST_INTEL_RELEASE bash"
+  fi
 
   step "Downloading GitDiff $tag for macOS"
   dmg=$tmp_dir/${dmg_url##*/}
