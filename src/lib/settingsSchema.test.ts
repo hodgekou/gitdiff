@@ -199,3 +199,13 @@ test("starredSelf: defaults to false, keeps boolean, rejects wrong types", () =>
   assert.equal(migrateSettings({ starredSelf: 1 }).starredSelf, false);
   assert.equal(migrateSettings({ starredSelf: null }).starredSelf, false);
 });
+
+test("autoUpdate: defaults to true, respects false, rejects wrong types", () => {
+  assert.equal(DEFAULTS.autoUpdate, true);
+  assert.equal(migrateSettings({}).autoUpdate, true);
+  assert.equal(migrateSettings({ autoUpdate: false }).autoUpdate, false);
+  assert.equal(migrateSettings({ autoUpdate: true }).autoUpdate, true);
+  assert.equal(migrateSettings({ autoUpdate: "no" }).autoUpdate, true);
+  assert.equal(migrateSettings({ autoUpdate: 0 }).autoUpdate, true);
+  assert.equal(migrateSettings({ autoUpdate: null }).autoUpdate, true);
+});

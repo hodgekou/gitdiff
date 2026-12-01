@@ -11,6 +11,7 @@ import {
 } from "../lib/prFilter";
 import { defaultWorktreePath } from "../lib/worktree";
 import { useRepos, type DiffTarget } from "./repo";
+import { trackGlobalGitOp } from "./ops";
 import { settings } from "./settings";
 import { toast } from "../components/ui";
 import { m } from "../i18n/locales/pr";
@@ -163,7 +164,9 @@ export const usePrStore = create<PrStore>((set, get) => ({
       })),
     );
     try {
-      const diff = await prApi.fetch(root, remoteName, pr.number, pr.baseRef || "main", pr.baseSha);
+      const diff = await trackGlobalGitOp(`PR #${pr.number}`, () =>
+        prApi.fetch(root, remoteName, pr.number, pr.baseRef || "main", pr.baseSha),
+      );
       const prevScope = get().byRepo[root]?.commitScope[pr.number] ?? null;
       const scopeStillValid = !!prevScope && diff.commits.some((c) => c.sha === prevScope);
       const nextScope = scopeStillValid ? prevScope : null;

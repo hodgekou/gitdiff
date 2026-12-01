@@ -1,12 +1,13 @@
 // The in-app "About" menu of the tab bar, for platforms without a native menu bar (Windows).
 // Same entries, labels and actions as the macOS app menu (src-tauri/src/menu.rs).
-import { ExternalLink, Info, Star } from "lucide-react";
+import { ExternalLink, Info, RefreshCw, Star } from "lucide-react";
 import { create } from "zustand";
 import { errMsg } from "../api/git";
 import { openLink, starSelfRepo } from "../api/links";
 import { PROFILE_LINK, SELF, SIBLINGS } from "../lib/products";
 import { runStarSelfAction } from "../lib/starSelf";
 import { useSettings } from "../store/settings";
+import { checkForUpdates } from "../store/updates";
 import { m } from "../i18n/locales/menu";
 import { m as settings } from "../i18n/locales/settings";
 import { openSettings } from "./shortcuts";
@@ -45,6 +46,14 @@ export function appMenuItems(): MenuItem[] {
   return [
     { label: m.t("about"), icon: <Info size={16} />, onClick: () => openSettings("about") },
     { label: m.t("repo"), icon: <Star size={16} />, onClick: () => void starSelf() },
+    {
+      label: m.t("checkUpdate"),
+      icon: <RefreshCw size={16} />,
+      onClick: () => {
+        openSettings("general");
+        void checkForUpdates({ manual: true });
+      },
+    },
     "sep",
     {
       label: m.t("more"),

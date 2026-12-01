@@ -108,6 +108,8 @@
   .set-star-btn:focus-visible:not(:disabled):not(.is-starred) .set-star-icon { transform: none; }
 }
 .set-zoom-val { width: 44px; text-align: right; font-variant-numeric: tabular-nums; color: var(--fg-muted); }
+.set-check { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.set-update-actions { display: inline-flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 
 /* ---------------------------------------------------------------- list items */
 .set-item { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 50px; padding: 8px 10px 8px 14px; }

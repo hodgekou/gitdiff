@@ -1644,6 +1644,7 @@ fn checked_request(req: &BindRequest) -> CmdResult<BindRequest> {
 #[tauri::command]
 pub async fn accounts_bind(repo: String, req: BindRequest) -> CmdResult<RepoBinding> {
     blocking(move || {
+        let _tx = git::try_enter_git_op()?;
         let dir = v::dir(&repo)?;
         let req = checked_request(&req)?;
         let r = Repo {
@@ -1671,6 +1672,7 @@ pub async fn accounts_apply_default(
     overwrite: bool,
 ) -> CmdResult<Vec<ApplyResult>> {
     blocking(move || {
+        let _tx = git::try_enter_git_op()?;
         if repos.len() > MAX_APPLY_REPOS {
             return Err(format!("仓库过多（最多 {MAX_APPLY_REPOS} 个）"));
         }
@@ -1713,6 +1715,7 @@ pub async fn accounts_apply_default(
 #[tauri::command]
 pub async fn accounts_unbind(repo: String) -> CmdResult<()> {
     blocking(move || {
+        let _tx = git::try_enter_git_op()?;
         let dir = v::dir(&repo)?;
         let r = Repo {
             dir: &dir,

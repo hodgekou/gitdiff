@@ -665,6 +665,7 @@ pub async fn resolve_repo(path: String) -> CmdResult<RepoInfo> {
 #[tauri::command]
 pub async fn init_repo(path: String) -> CmdResult<()> {
     blocking(move || {
+        let _tx = git::try_enter_git_op()?;
         let dir = v::dir(&path)?;
         git::run(&dir, &["init"]).map(|_| ())
     })
@@ -674,6 +675,7 @@ pub async fn init_repo(path: String) -> CmdResult<()> {
 #[tauri::command]
 pub async fn clone_repo(url: String, parent: String, name: String) -> CmdResult<String> {
     blocking(move || {
+        let _tx = git::try_enter_git_op()?;
         let url = v::clone_url(&url)?;
         let parent = v::dir(&parent)?;
         let name = name.trim().to_string();
@@ -1791,6 +1793,7 @@ pub async fn head_message(repo: String) -> CmdResult<String> {
 #[tauri::command]
 pub async fn stage(repo: String, paths: Vec<String>) -> CmdResult<()> {
     blocking(move || {
+        let _tx = git::try_enter_git_op()?;
         let repo = v::dir(&repo)?;
         let paths = v::rel_paths(&paths)?;
         if paths.is_empty() {
@@ -1806,6 +1809,7 @@ pub async fn stage(repo: String, paths: Vec<String>) -> CmdResult<()> {
 #[tauri::command]
 pub async fn unstage(repo: String, paths: Vec<String>) -> CmdResult<()> {
     blocking(move || {
+        let _tx = git::try_enter_git_op()?;
         let repo = v::dir(&repo)?;
         let paths = v::rel_paths(&paths)?;
         // `git reset <paths>` without a commit: resets the entries to HEAD, and in an
@@ -1841,6 +1845,7 @@ pub async fn discard(
     renames: Option<Vec<DiscardRename>>,
 ) -> CmdResult<()> {
     blocking(move || {
+        let _tx = git::try_enter_git_op()?;
         let repo = v::dir(&repo)?;
         let tracked = v::rel_file_paths(&tracked)?;
         let untracked = v::rel_file_paths(&untracked)?;
@@ -1925,6 +1930,7 @@ fn find_stash_by_nonce(repo: &Path, nonce: &str) -> Option<(usize, String)> {
 #[tauri::command]
 pub async fn discard_all(repo: String) -> CmdResult<Option<String>> {
     blocking(move || {
+        let _tx = git::try_enter_git_op()?;
         use std::sync::atomic::{AtomicU64, Ordering};
         static NONCE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -2017,6 +2023,7 @@ pub async fn apply_patch(
     reverse: bool,
 ) -> CmdResult<()> {
     blocking(move || {
+        let _tx = git::try_enter_git_op()?;
         let repo = v::dir(&repo)?;
         if patch.contains('\0') {
             return Err("非法补丁".into());
@@ -2047,6 +2054,7 @@ pub struct CommitResult {
 #[tauri::command]
 pub async fn commit(repo: String, message: String, amend: bool) -> CmdResult<CommitResult> {
     blocking(move || {
+        let _tx = git::try_enter_git_op()?;
         let repo = v::dir(&repo)?;
         let message = v::message(&message)?;
         if message.trim().is_empty() {
@@ -2075,6 +2083,7 @@ pub async fn commit(repo: String, message: String, amend: bool) -> CmdResult<Com
 #[tauri::command]
 pub async fn ignore_path(repo: String, pattern: String) -> CmdResult<()> {
     blocking(move || {
+        let _tx = git::try_enter_git_op()?;
         use std::io::{Read, Seek, SeekFrom, Write};
         let repo = v::dir(&repo)?;
         if pattern.trim().is_empty() || pattern.contains(['\n', '\r', '\0']) || pattern.len() > 4096
@@ -2686,6 +2695,7 @@ fn linked_worktree<'a>(list: &'a [WorktreeInfo], path: &str) -> CmdResult<&'a Wo
 #[tauri::command]
 pub async fn action(repo: String, action: Action) -> CmdResult<String> {
     blocking(move || {
+        let _tx = git::try_enter_git_op()?;
         let repo = v::dir(&repo)?;
         let r = &repo;
         match action {

@@ -1,8 +1,9 @@
 // Thin bottom bar: repo path + branch on the left; zoom, theme and shortcut help on the right.
-import { GitBranch, Keyboard, Monitor, Moon, Sun, ZoomIn } from "lucide-react";
+import { Download, GitBranch, Keyboard, Monitor, Moon, Sun, ZoomIn } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useRepos } from "../store/repo";
 import { useSettings, type Theme } from "../store/settings";
+import { installUpdate, useUpdates } from "../store/updates";
 import { shortSha } from "../lib/format";
 import { formatKeys, openShortcutHelp } from "./shortcuts";
 import { useT } from "../i18n";
@@ -25,6 +26,7 @@ export default function StatusBar() {
   const zoom = useSettings((s) => s.zoom);
   const theme = useSettings((s) => s.theme);
   const set = useSettings((s) => s.set);
+  const readyVersion = useUpdates((s) => (s.phase === "ready" && s.update ? s.update.version : null));
   const t = useT(m);
   const branch = repo?.hasHead ? (repo.detached || !repo.branch ? (repo.sha ? t("statusDetached", { sha: shortSha(repo.sha) }) : "") : repo.branch) : "";
   const ThemeIcon = theme === "light" ? Sun : theme === "dark" ? Moon : Monitor;
@@ -45,6 +47,16 @@ export default function StatusBar() {
         <span className="faint">GitDiff</span>
       )}
       <span className="spacer" />
+      {readyVersion && (
+        <button
+          className="stb-btn stb-update"
+          title={t("statusUpdateReadyTitle", { version: readyVersion })}
+          onClick={() => void installUpdate()}
+        >
+          <Download size={14} aria-hidden />
+          {t("statusUpdateReady", { version: readyVersion })}
+        </button>
+      )}
       <span
         className="stb-zoom"
         title={t("statusZoomShortcuts", { zoomIn: formatKeys(["mod", "+"]), zoomOut: formatKeys(["mod", "-"]) })}

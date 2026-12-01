@@ -634,6 +634,7 @@ pub async fn pr_fetch(
     base_sha_hint: Option<String>,
 ) -> CmdResult<PrLocalDiff> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _tx = git::try_enter_git_op()?;
         let repo_dir = v::dir(&repo)?;
         let remote = v::remote(&remote)?;
         let base_ref = v::refspec_part(&base_ref)?;
