@@ -9,6 +9,7 @@ import {
   Filter,
   Folder,
   LoaderCircle,
+  RefreshCw,
   Settings,
 } from "lucide-react";
 import {
@@ -55,6 +56,7 @@ export default function PrPanel({ root, number }: { root: string; number: number
   const isProject = !!projectCfg;
 
   const repoPr = usePrStore((s) => s.byRepo[root]);
+  const fetchPr = usePrStore((s) => s.fetchPr);
   const setFilter = usePrStore((s) => s.setFilter);
   const resetFilter = usePrStore((s) => s.resetFilter);
   const toggleViewed = usePrStore((s) => s.toggleViewed);
@@ -65,6 +67,7 @@ export default function PrPanel({ root, number }: { root: string; number: number
     return c?.kind === "diff" ? c.target.path : null;
   });
 
+  const pr = repoPr?.prs.find((p) => p.number === number) ?? null;
   const diff = repoPr?.diffs[number] ?? null;
   const fetching = !!repoPr?.fetching[number];
   const fetchError = repoPr?.fetchError[number] ?? null;
@@ -108,17 +111,34 @@ export default function PrPanel({ root, number }: { root: string; number: number
 
   if (fetching && !diff) {
     return (
-      <div className="empty">
+      <div className="pr-panel-loading">
         <LoaderCircle size={18} className="spin" />
-        <span>{t("fetchingPr", { n: number })}</span>
+        <div className="pr-panel-loading-title">{t("fetchingFromRemote")}</div>
+        <div className="pr-panel-loading-sub">{t("fetchingPr", { n: number })}</div>
       </div>
     );
   }
   if (fetchError && !diff) {
-    return <div className="empty">{t("fetchFailed", { error: fetchError })}</div>;
+    return (
+      <div className="pr-panel-loading">
+        <div className="pr-panel-loading-sub">{t("fetchFailed", { error: fetchError })}</div>
+        {pr && (
+          <button className="pr-bar-btn" onClick={() => void fetchPr(root, pr)}>
+            <RefreshCw size={12} />
+            <span>{t("retryFetch")}</span>
+          </button>
+        )}
+      </div>
+    );
   }
   if (!diff) {
-    return <div className="empty">{t("fetchingPr", { n: number })}</div>;
+    return (
+      <div className="pr-panel-loading">
+        <LoaderCircle size={18} className="spin" />
+        <div className="pr-panel-loading-title">{t("fetchingFromRemote")}</div>
+        <div className="pr-panel-loading-sub">{t("fetchingPr", { n: number })}</div>
+      </div>
+    );
   }
 
   const totalAdd = diff.files.reduce((a, f) => a + f.additions, 0);

@@ -153,6 +153,7 @@ export const usePrStore = create<PrStore>((set, get) => ({
 
   fetchPr: async (root, pr, silent = false) => {
     const repoPr = get().byRepo[root] ?? emptyRepoPr();
+    if (repoPr.fetching[pr.number]) return null;
     const remoteName = repoPr.remote?.remote ?? useRepos.getState().repos[root]?.state?.remotes[0] ?? "origin";
     set((s) =>
       patchRepo(s, root, (r) => ({
