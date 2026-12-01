@@ -4,6 +4,17 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-01
+
+### Added
+
+- Animated loading transition when opening an unfetched Pull Request, replacing stale diffs immediately with a top indeterminate progress bar, a centered fetching card showing the remote and `head → base` branch chips, a shimmer diff skeleton, sidebar row spinner, retry button on failure, and non-disruptive refresh feedback for already loaded PRs.
+- **Star on GitHub** action in Settings → About, the macOS app menu, and the Windows in-app menu: stars `hodgekou/gitdiff` directly via `gh` when available with a persisted starred state and silent fallback to opening the repository in the default browser, alongside a dedicated open-in-browser icon button.
+
+### Fixed
+
+- Avoid leaving a duplicate GitDiff icon in the macOS Dock after relaunching from an in-app update by waiting for the exiting process to finish and reopening the `.app` bundle cleanly via `/usr/bin/open`.
+
 ## [0.3.0] - 2026-12-01
 
 ### Added
@@ -91,7 +102,8 @@ The first release, for macOS (universal, Apple silicon and Intel) and Windows (x
 - A trust prompt before running git in a repository whose own configuration would start programs.
 - One-line install scripts for macOS (`scripts/install.sh`) and Windows (`scripts/install.ps1`) that check each download against the release's `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/hodgekou/gitdiff/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/hodgekou/gitdiff/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/hodgekou/gitdiff/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/hodgekou/gitdiff/compare/v0.1.2...v0.2.0
