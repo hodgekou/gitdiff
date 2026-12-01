@@ -72,15 +72,14 @@ export function prFileDiffTarget(
   commitSha: string | null,
 ): DiffTarget {
   if (commitSha) {
-    const idx = diff.commits.findIndex((c) => c.sha === commitSha);
-    const parent = idx > 0 ? diff.commits[idx - 1].sha : diff.baseSha;
+    const commit = diff.commits.find((c) => c.sha === commitSha);
     return {
       source: "commit",
       path: file.path,
       oldPath: file.oldPath,
       status: file.status,
       sha: commitSha,
-      parent,
+      parent: commit?.parentSha ?? null,
     };
   }
   return {
@@ -163,7 +162,11 @@ export const usePrStore = create<PrStore>((set, get) => ({
       })),
     );
     try {
-      const diff = await prApi.fetch(root, remoteName, pr.number, pr.baseRef || "main");
+      const diff = await prApi.fetch(root, remoteName, pr.number, pr.baseRef || "main", pr.baseSha);
+      const prevScope = get().byRepo[root]?.commitScope[pr.number] ?? null;
+      const scopeStillValid = !!prevScope && diff.commits.some((c) => c.sha === prevScope);
+      const nextScope = scopeStillValid ? prevScope : null;
+
       set((s) =>
         patchRepo(s, root, (r) => {
           const filters = r.filters[pr.number]
@@ -174,10 +177,30 @@ export const usePrStore = create<PrStore>((set, get) => ({
             diffs: { ...r.diffs, [pr.number]: diff },
             fetching: { ...r.fetching, [pr.number]: false },
             fetchError: { ...r.fetchError, [pr.number]: null },
+            commitScope: { ...r.commitScope, [pr.number]: nextScope },
             filters,
           };
         }),
       );
+
+      // Reconcile the open diff view when this PR is currently active (e.g. after a force-push).
+      const repoState = useRepos.getState().repos[root];
+      if (repoState?.selection?.kind === "pr" && repoState.selection.number === pr.number) {
+        const curState = get().byRepo[root];
+        const activeFiles = nextScope ? curState?.commitFiles[nextScope] ?? diff.files : diff.files;
+        const fState = curState?.filters[pr.number] ?? initialFilterState(activePrFilterConfig(root).config);
+        const { config } = activePrFilterConfig(root);
+        const openPath = repoState.center.kind === "diff" ? repoState.center.target.path : null;
+        const kept = openPath ? activeFiles.find((f) => f.path === openPath) : undefined;
+        const nextFile =
+          kept ?? activeFiles.find((f) => matchesPrFilter(f.path, fState, config.rules)) ?? activeFiles[0];
+        if (nextFile) {
+          useRepos.getState().openDiff(root, prFileDiffTarget(diff, nextFile, nextScope));
+        } else {
+          useRepos.getState().closeDiff(root);
+        }
+      }
+
       if (!silent) toast.info(m.t("fetchedToast", { n: pr.number, files: diff.files.length }));
       return diff;
     } catch (e) {

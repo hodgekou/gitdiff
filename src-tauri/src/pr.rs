@@ -1,7 +1,8 @@
-//! Pull Request listing (via `gh` CLI when available, with remote metadata for frontend fallback)
-//! and local git fetching (`refs/pull/<n>/head -> refs/gitdiff/pr/<n>`) for offline Diff / Blame / History.
+//! Pull Request listing (via `gh` CLI when available, with verified GitHub.com remote metadata
+//! for frontend fallback) and local git fetching (`refs/pull/<n>/head -> refs/gitdiff/pr/<n>`)
+//! for offline Diff / Blame / History.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
 
@@ -71,6 +72,7 @@ pub struct PrListResult {
 #[serde(rename_all = "camelCase")]
 pub struct PrCommit {
     pub sha: String,
+    pub parent_sha: Option<String>,
     pub author: String,
     pub email: String,
     pub time: i64,
@@ -99,27 +101,35 @@ pub struct PrLocalDiff {
     pub files: Vec<PrFileChange>,
 }
 
-/// Parse a GitHub (or GitHub SSH alias) remote URL into `(host, owner, repo)`.
-pub fn parse_github_remote(url: &str) -> Option<(String, String, String)> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedRemote {
+    pub host: String,
+    pub owner: String,
+    pub repo: String,
+    pub is_ssh: bool,
+}
+
+/// Parse a remote URL into `(host, owner, repo, is_ssh)`.
+pub fn parse_remote_url(url: &str) -> Option<ParsedRemote> {
     let trimmed = url.trim().trim_end_matches('/');
-    let (host, path) = if let Some(rest) = trimmed
+    let (host, path, is_ssh) = if let Some(rest) = trimmed
         .strip_prefix("https://")
         .or_else(|| trimmed.strip_prefix("http://"))
     {
         let rest = rest.split('@').next_back()?;
         let (h, p) = rest.split_once('/')?;
-        (h.to_string(), p)
+        (h.to_string(), p, false)
     } else if let Some(rest) = trimmed.strip_prefix("ssh://") {
         let rest = rest.split('@').next_back()?;
         let (h, p) = rest.split_once('/')?;
-        (h.split(':').next()?.to_string(), p)
+        (h.split(':').next()?.to_string(), p, true)
     } else if let Some((left, p)) = trimmed.split_once(':') {
         // SCP-style: git@github.com:owner/repo.git or git@github-work:owner/repo.git
         let h = left.split('@').next_back()?;
         if h.is_empty() || h.contains('/') {
             return None;
         }
-        (h.to_string(), p)
+        (h.to_string(), p, true)
     } else {
         return None;
     };
@@ -138,7 +148,53 @@ pub fn parse_github_remote(url: &str) -> Option<(String, String, String)> {
     if !valid_part(owner) || !valid_part(repo) {
         return None;
     }
-    Some((host, owner.to_string(), repo.to_string()))
+    Some(ParsedRemote {
+        host,
+        owner: owner.to_string(),
+        repo: repo.to_string(),
+        is_ssh,
+    })
+}
+
+fn is_github_com_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("github.com") || host.eq_ignore_ascii_case("ssh.github.com")
+}
+
+/// Resolve `host` to `"github.com"` only when it is github.com itself or an SSH alias
+/// whose effective `HostName` (via `ssh -G`) is `github.com` / `ssh.github.com`.
+/// Non-GitHub hosts (GitLab, Bitbucket, enterprise) return `None` so their repo names
+/// are never disclosed to github.com.
+fn resolve_github_com_host(host: &str, is_ssh: bool) -> Option<String> {
+    if is_github_com_host(host) {
+        return Some("github.com".to_string());
+    }
+    if !is_ssh || host.is_empty() || host.starts_with('-') {
+        return None;
+    }
+    if !host
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return None;
+    }
+    let ssh = env::find_executable("ssh")?;
+    let mut cmd = Command::new(ssh);
+    git::hide_window(&mut cmd);
+    cmd.env("PATH", env::shell_path()).args(["-G", "--", host]);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        if let Some(val) = line.strip_prefix("hostname ") {
+            if is_github_com_host(val.trim()) {
+                return Some("github.com".to_string());
+            }
+            return None;
+        }
+    }
+    None
 }
 
 fn detect_remote(repo: &Path) -> Option<PrRemote> {
@@ -160,13 +216,15 @@ fn detect_remote(repo: &Path) -> Option<PrRemote> {
     });
     for name in remotes {
         if let Some(url) = git::try_run(repo, &["remote", "get-url", &name]) {
-            if let Some((host, owner, repo_name)) = parse_github_remote(&url) {
-                return Some(PrRemote {
-                    remote: name,
-                    owner,
-                    repo: repo_name,
-                    host,
-                });
+            if let Some(parsed) = parse_remote_url(&url) {
+                if let Some(host) = resolve_github_com_host(&parsed.host, parsed.is_ssh) {
+                    return Some(PrRemote {
+                        remote: name,
+                        owner: parsed.owner,
+                        repo: parsed.repo,
+                        host,
+                    });
+                }
             }
         }
     }
@@ -333,15 +391,51 @@ fn map_gh_pr(g: GhPr) -> PullRequest {
     }
 }
 
+const GH_JSON_FIELDS: &str = "number,title,state,isDraft,author,headRefName,baseRefName,headRefOid,baseRefOid,additions,deletions,changedFiles,updatedAt,body,url,reviewDecision,reviews,statusCheckRollup";
+
+fn run_gh_pr_list(
+    gh: &Path,
+    repo_dir: &Path,
+    rem: &PrRemote,
+    gh_state: &str,
+    limit: &str,
+) -> Result<Vec<PullRequest>, String> {
+    let repo_arg = format!("{}/{}/{}", rem.host, rem.owner, rem.repo);
+    let mut cmd = Command::new(gh);
+    git::hide_window(&mut cmd);
+    cmd.current_dir(repo_dir)
+        .env("PATH", env::shell_path())
+        .args([
+            "pr",
+            "list",
+            "--repo",
+            &repo_arg,
+            "--state",
+            gh_state,
+            "--limit",
+            limit,
+            "--json",
+            GH_JSON_FIELDS,
+        ]);
+    let out = cmd.output().map_err(|e| format!("无法执行 gh: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            "gh_failed".into()
+        } else {
+            err
+        });
+    }
+    let raw: Vec<GhPr> =
+        serde_json::from_slice(&out.stdout).map_err(|e| format!("解析 gh 输出失败: {e}"))?;
+    Ok(raw.into_iter().map(map_gh_pr).collect())
+}
+
 #[tauri::command]
 pub async fn pr_list(repo: String, state: String) -> CmdResult<PrListResult> {
     tauri::async_runtime::spawn_blocking(move || {
         let repo_dir = v::dir(&repo)?;
         let remote = detect_remote(&repo_dir);
-        let gh_state = match state.as_str() {
-            "open" | "closed" | "merged" | "all" => state.as_str(),
-            _ => "all",
-        };
         let Some(ref rem) = remote else {
             return Ok(PrListResult {
                 source: "none".into(),
@@ -358,35 +452,38 @@ pub async fn pr_list(repo: String, state: String) -> CmdResult<PrListResult> {
                 error: Some("gh_not_found".into()),
             });
         };
-        let mut cmd = Command::new(&gh);
-        git::hide_window(&mut cmd);
-        cmd.current_dir(&repo_dir)
-            .env("PATH", env::shell_path())
-            .args([
-                "pr",
-                "list",
-                "--repo",
-                &format!("{}/{}", rem.owner, rem.repo),
-                "--state",
-                gh_state,
-                "--limit",
-                "50",
-                "--json",
-                "number,title,state,isDraft,author,headRefName,baseRefName,headRefOid,baseRefOid,additions,deletions,changedFiles,updatedAt,body,url,reviewDecision,reviews,statusCheckRollup",
-            ]);
-        let out = cmd.output().map_err(|e| format!("无法执行 gh: {e}"))?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Ok(PrListResult {
-                source: "none".into(),
-                remote,
-                prs: vec![],
-                error: Some(if err.is_empty() { "gh_failed".into() } else { err }),
-            });
+
+        // Query open PRs independently from merged PRs when listing "all", so 50 newer
+        // closed/merged PRs can never crowd older open PRs out of the Open tab or search.
+        let mut prs = Vec::new();
+        let mut seen = HashSet::new();
+        let queries: &[(&str, &str)] = match state.as_str() {
+            "open" => &[("open", "50")],
+            "closed" => &[("closed", "50")],
+            "merged" => &[("merged", "50")],
+            _ => &[("open", "50"), ("merged", "30")],
+        };
+        for &(st, lim) in queries {
+            match run_gh_pr_list(&gh, &repo_dir, rem, st, lim) {
+                Ok(batch) => {
+                    for p in batch {
+                        if seen.insert(p.number) {
+                            prs.push(p);
+                        }
+                    }
+                }
+                Err(err) => {
+                    if prs.is_empty() {
+                        return Ok(PrListResult {
+                            source: "none".into(),
+                            remote,
+                            prs: vec![],
+                            error: Some(err),
+                        });
+                    }
+                }
+            }
         }
-        let raw: Vec<GhPr> =
-            serde_json::from_slice(&out.stdout).map_err(|e| format!("解析 gh 输出失败: {e}"))?;
-        let prs = raw.into_iter().map(map_gh_pr).collect();
         Ok(PrListResult {
             source: "gh".into(),
             remote,
@@ -477,12 +574,15 @@ fn parse_commits(raw: &str) -> Vec<PrCommit> {
         .filter_map(|rec| {
             let mut it = rec.trim_matches('\n').split('\0');
             let sha = it.next()?.to_string();
+            let parents = it.next()?;
+            let parent_sha = parents.split_whitespace().next().map(ToString::to_string);
             let author = it.next()?.to_string();
             let email = it.next()?.to_string();
             let time = it.next()?.parse::<i64>().unwrap_or(0);
             let subject = it.next().unwrap_or("").to_string();
             Some(PrCommit {
                 sha,
+                parent_sha,
                 author,
                 email,
                 time,
@@ -492,42 +592,109 @@ fn parse_commits(raw: &str) -> Vec<PrCommit> {
         .collect()
 }
 
+/// For a merged PR whose `head_sha` is already an ancestor of `remote_base`, find the merge
+/// commit on `remote_base` that merged `head_sha` (i.e. has `head_sha` as a non-first parent)
+/// and return the merge-base between its first parent and `head_sha`.
+fn find_merged_pr_base(repo_dir: &Path, remote_base: &str, head_sha: &str) -> Option<String> {
+    let range = format!("{head_sha}..{remote_base}");
+    let out = git::try_run(
+        repo_dir,
+        &[
+            "rev-list",
+            "--merges",
+            "--ancestry-path",
+            "--reverse",
+            "--parents",
+            "--max-count=100",
+            &range,
+        ],
+    )?;
+    for line in out.lines() {
+        let mut parts = line.split_whitespace();
+        let _merge = parts.next()?;
+        let Some(first_parent) = parts.next() else {
+            continue;
+        };
+        if parts.any(|p| p == head_sha) {
+            return git::try_run(repo_dir, &["merge-base", first_parent, head_sha])
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && s != head_sha)
+                .or_else(|| Some(first_parent.to_string()));
+        }
+    }
+    None
+}
+
 #[tauri::command]
 pub async fn pr_fetch(
     repo: String,
     remote: String,
     number: u64,
     base_ref: String,
+    base_sha_hint: Option<String>,
 ) -> CmdResult<PrLocalDiff> {
     tauri::async_runtime::spawn_blocking(move || {
         let repo_dir = v::dir(&repo)?;
         let remote = v::remote(&remote)?;
         let base_ref = v::refspec_part(&base_ref)?;
+        let base_hint = base_sha_hint
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(v::sha)
+            .transpose()?;
         if number == 0 {
             return Err("无效的 PR 编号".into());
         }
         let local_pr_ref = format!("refs/gitdiff/pr/{number}");
-        let fetch_spec = format!("+refs/pull/{number}/head:{local_pr_ref}");
-        git::run_verbose(&repo_dir, &["fetch", "--no-tags", &remote, &fetch_spec])?;
+        let fetch_pr_spec = format!("+refs/pull/{number}/head:{local_pr_ref}");
+        let remote_base = format!("refs/remotes/{remote}/{base_ref}");
+        let fetch_base_spec = format!("+refs/heads/{base_ref}:{remote_base}");
+
+        // Always fetch both PR head and its base branch together so a stale local
+        // remote-tracking ref never adds unrelated base commits to an open PR.
+        // Fall back to fetching PR head alone if the base branch was deleted remotely.
+        if git::run_verbose(
+            &repo_dir,
+            &["fetch", "--no-tags", &remote, &fetch_pr_spec, &fetch_base_spec],
+        )
+        .is_err()
+        {
+            git::run_verbose(&repo_dir, &["fetch", "--no-tags", &remote, &fetch_pr_spec])?;
+        }
 
         let head_sha = git::run(&repo_dir, &["rev-parse", &local_pr_ref])?
             .trim()
             .to_string();
 
-        // Ensure remote base branch exists locally so merge-base is accurate.
-        let remote_base = format!("refs/remotes/{remote}/{base_ref}");
-        if git::try_run(&repo_dir, &["rev-parse", "--verify", &remote_base]).is_none() {
-            let base_spec = format!("+refs/heads/{base_ref}:{remote_base}");
-            let _ = git::run_verbose(&repo_dir, &["fetch", "--no-tags", &remote, &base_spec]);
-        }
-
-        let base_sha = git::try_run(&repo_dir, &["merge-base", &remote_base, &head_sha])
+        let mut base_sha = git::try_run(&repo_dir, &["merge-base", &remote_base, &head_sha])
             .or_else(|| git::try_run(&repo_dir, &["merge-base", &base_ref, &head_sha]))
             .or_else(|| git::try_run(&repo_dir, &["merge-base", "HEAD", &head_sha]))
-            .or_else(|| git::try_run(&repo_dir, &["rev-parse", &format!("{head_sha}^")]))
-            .ok_or_else(|| "无法计算 PR 的 merge-base".to_string())?
-            .trim()
-            .to_string();
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+
+        // When a PR was merged via a regular merge commit, `remote_base` contains `head_sha`,
+        // so `merge-base` returns `head_sha` itself. Derive the pre-merge base from the merge
+        // commit's first parent (or the API's base_sha_hint) instead of diffing head with itself.
+        if base_sha.is_empty() || base_sha == head_sha {
+            if let Some(hist_base) = find_merged_pr_base(&repo_dir, &remote_base, &head_sha) {
+                base_sha = hist_base;
+            } else if let Some(ref hint) = base_hint {
+                let verify = format!("{hint}^{{commit}}");
+                if git::try_run(&repo_dir, &["cat-file", "-e", &verify]).is_some()
+                    && hint != &head_sha
+                {
+                    base_sha = git::try_run(&repo_dir, &["merge-base", hint, &head_sha])
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty() && s != &head_sha)
+                        .unwrap_or_else(|| hint.clone());
+                }
+            }
+        }
+        if base_sha.is_empty() || base_sha == head_sha {
+            base_sha = git::try_run(&repo_dir, &["rev-parse", &format!("{head_sha}^")])
+                .map(|s| s.trim().to_string())
+                .ok_or_else(|| "无法计算 PR 的 merge-base".to_string())?;
+        }
 
         let range = format!("{base_sha}..{head_sha}");
         let log_raw = git::run(
@@ -536,7 +703,7 @@ pub async fn pr_fetch(
                 "log",
                 "--reverse",
                 "--max-count=250",
-                "--format=%H%x00%an%x00%ae%x00%at%x00%s%x1e",
+                "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x1e",
                 &range,
             ],
         )
@@ -579,6 +746,8 @@ pub async fn pr_commit_files(repo: String, sha: String) -> CmdResult<Vec<PrFileC
                 "--no-commit-id",
                 "-r",
                 "-M",
+                "-m",
+                "--first-parent",
                 "-z",
                 "--name-status",
                 &sha,
@@ -591,6 +760,8 @@ pub async fn pr_commit_files(repo: String, sha: String) -> CmdResult<Vec<PrFileC
                 "--no-commit-id",
                 "-r",
                 "-M",
+                "-m",
+                "--first-parent",
                 "-z",
                 "--numstat",
                 &sha,
@@ -607,24 +778,64 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_github_urls() {
+    fn parse_remote_urls_and_reject_non_github_https() {
         assert_eq!(
-            parse_github_remote("https://github.com/acme/atlas.git"),
-            Some(("github.com".into(), "acme".into(), "atlas".into()))
+            parse_remote_url("https://github.com/acme/atlas.git"),
+            Some(ParsedRemote {
+                host: "github.com".into(),
+                owner: "acme".into(),
+                repo: "atlas".into(),
+                is_ssh: false,
+            })
         );
         assert_eq!(
-            parse_github_remote("git@github.com:acme/atlas.git"),
-            Some(("github.com".into(), "acme".into(), "atlas".into()))
+            parse_remote_url("git@github.com:acme/atlas.git"),
+            Some(ParsedRemote {
+                host: "github.com".into(),
+                owner: "acme".into(),
+                repo: "atlas".into(),
+                is_ssh: true,
+            })
         );
         assert_eq!(
-            parse_github_remote("git@github-work:acme/atlas"),
-            Some(("github-work".into(), "acme".into(), "atlas".into()))
+            parse_remote_url("ssh://git@github.com/acme/atlas.git"),
+            Some(ParsedRemote {
+                host: "github.com".into(),
+                owner: "acme".into(),
+                repo: "atlas".into(),
+                is_ssh: true,
+            })
+        );
+        assert_eq!(parse_remote_url("not-a-url"), None);
+
+        // Non-GitHub HTTPS hosts must never resolve to github.com.
+        assert_eq!(resolve_github_com_host("gitlab.com", false), None);
+        assert_eq!(
+            resolve_github_com_host("github.enterprise.local", false),
+            None
         );
         assert_eq!(
-            parse_github_remote("ssh://git@github.com/acme/atlas.git"),
-            Some(("github.com".into(), "acme".into(), "atlas".into()))
+            resolve_github_com_host("github.com", false),
+            Some("github.com".into())
         );
-        assert_eq!(parse_github_remote("not-a-url"), None);
+        assert_eq!(
+            resolve_github_com_host("ssh.github.com", true),
+            Some("github.com".into())
+        );
+    }
+
+    #[test]
+    fn parse_commits_extracts_first_parent() {
+        let raw = concat!(
+            "aaa\x00p1 p2\x00Alice\x00a@x\x001700\x00merge feat\x1e",
+            "bbb\x00\x00Bob\x00b@x\x001701\x00root\x1e",
+        );
+        let commits = parse_commits(raw);
+        assert_eq!(commits.len(), 2);
+        assert_eq!(commits[0].sha, "aaa");
+        assert_eq!(commits[0].parent_sha.as_deref(), Some("p1"));
+        assert_eq!(commits[1].sha, "bbb");
+        assert_eq!(commits[1].parent_sha, None);
     }
 
     #[test]

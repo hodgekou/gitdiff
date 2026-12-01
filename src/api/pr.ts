@@ -51,6 +51,7 @@ export interface PrListResult {
 
 export interface PrCommit {
   sha: string;
+  parentSha: string | null;
   author: string;
   email: string;
   time: number;
@@ -90,14 +91,24 @@ interface GithubApiPr {
 }
 
 async function fetchPublicGithubPrs(remote: PrRemote): Promise<PullRequest[]> {
-  const url = `https://api.github.com/repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.repo)}/pulls?state=all&per_page=50&sort=updated&direction=desc`;
-  const r = await fetch(url, { headers: { Accept: "application/vnd.github+json" } });
-  if (!r.ok) throw new Error(`GitHub API ${r.status}`);
-  const rows = (await r.json()) as GithubApiPr[];
-  if (!Array.isArray(rows)) return [];
-  return rows.map((p): PullRequest => {
+  if (remote.host.toLowerCase() !== "github.com") return [];
+  const base = `https://api.github.com/repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.repo)}/pulls`;
+  const headers = { Accept: "application/vnd.github+json" };
+  // Query open and closed separately so 50 newer merged/closed PRs never hide older open PRs.
+  const [openRes, closedRes] = await Promise.all([
+    fetch(`${base}?state=open&per_page=50&sort=updated&direction=desc`, { headers }),
+    fetch(`${base}?state=closed&per_page=30&sort=updated&direction=desc`, { headers }),
+  ]);
+  if (!openRes.ok) throw new Error(`GitHub API ${openRes.status}`);
+  const openRows = (await openRes.json()) as GithubApiPr[];
+  const closedRows = closedRes.ok ? ((await closedRes.json()) as GithubApiPr[]) : [];
+  const seen = new Set<number>();
+  const out: PullRequest[] = [];
+  for (const p of [...(Array.isArray(openRows) ? openRows : []), ...(Array.isArray(closedRows) ? closedRows : [])]) {
+    if (seen.has(p.number)) continue;
+    seen.add(p.number);
     const state: PrState = p.merged_at ? "merged" : p.state === "closed" ? "closed" : p.draft ? "draft" : "open";
-    return {
+    out.push({
       number: p.number,
       title: p.title,
       state,
@@ -117,15 +128,16 @@ async function fetchPublicGithubPrs(remote: PrRemote): Promise<PullRequest[]> {
       ci: "none",
       reviewers: [],
       checks: [],
-    };
-  });
+    });
+  }
+  return out;
 }
 
 export const prApi = {
-  /** List PRs via `gh` CLI first; if `gh` is unavailable or unauthenticated, fall back to public GitHub API. */
+  /** List PRs via `gh` CLI first; if `gh` is unavailable or unauthenticated, fall back to public GitHub.com API. */
   async list(repo: string, state: "open" | "closed" | "all" = "all"): Promise<PrListResult> {
     const res = await invoke<PrListResult>("pr_list", { repo, state });
-    if (res.source === "gh" || !res.remote) return res;
+    if (res.source === "gh" || !res.remote || res.remote.host.toLowerCase() !== "github.com") return res;
     try {
       const prs = await fetchPublicGithubPrs(res.remote);
       return { source: "api", remote: res.remote, prs, error: null };
@@ -138,8 +150,8 @@ export const prApi = {
       };
     }
   },
-  fetch: (repo: string, remote: string, number: number, baseRef: string) =>
-    invoke<PrLocalDiff>("pr_fetch", { repo, remote, number, baseRef }),
+  fetch: (repo: string, remote: string, number: number, baseRef: string, baseShaHint?: string | null) =>
+    invoke<PrLocalDiff>("pr_fetch", { repo, remote, number, baseRef, baseShaHint: baseShaHint ?? null }),
   commitFiles: (repo: string, sha: string) =>
     invoke<PrFileChange[]>("pr_commit_files", { repo, sha }),
 };
