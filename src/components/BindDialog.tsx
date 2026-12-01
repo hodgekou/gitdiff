@@ -55,7 +55,7 @@ function BindDialog({ req }: { req: BindDialogReq }) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [nameTouched, setNameTouched] = useState(false);
-  const [emailTouched, setEmailTouched] = useState(false);
+  const emailDrafts = useRef(new Map<string, string>());
   const [hint, setHint] = useState<string | null>(null);
   const [fetching, setFetching] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -71,13 +71,19 @@ function BindDialog({ req }: { req: BindDialogReq }) {
 
   const account = findAccount(options, login);
 
-  // Account changed: alias, name and email defaults follow it (unless the user edited them).
+  // Keep a manually edited name across accounts and an email draft for each login.
   useEffect(() => {
     if (!account) return;
     const sameAsBound = sameLogin(binding?.login, account.login);
     setAlias(sameAsBound && binding && account.aliases.includes(binding.alias) ? binding.alias : account.aliases[0] ?? "");
     if (!nameTouched) setName(sameAsBound && binding?.userName ? binding.userName : account.login);
-    if (emailTouched) return;
+    const key = account.login.toLowerCase();
+    const draft = emailDrafts.current.get(key);
+    if (draft !== undefined) {
+      setEmail(draft);
+      setHint(null);
+      return;
+    }
     if (sameAsBound && binding?.expectedEmail) {
       setEmail(binding.expectedEmail);
       setHint(null);
@@ -90,6 +96,7 @@ function BindDialog({ req }: { req: BindDialogReq }) {
     void fetchNoreply(account.login).then((noreply) => {
       if (!live) return;
       setFetching(false);
+      if (emailDrafts.current.has(key)) return;
       const s = suggestedEmail(noreply);
       setEmail((cur) => cur || s.email);
       setHint(s.hint);
@@ -225,7 +232,8 @@ function BindDialog({ req }: { req: BindDialogReq }) {
                 maxLength={254}
                 placeholder="ID+login@users.noreply.github.com"
                 onChange={(e) => {
-                  setEmailTouched(true);
+                  emailDrafts.current.set(login.toLowerCase(), e.target.value);
+                  setHint(null);
                   setEmail(e.target.value);
                 }}
               />
