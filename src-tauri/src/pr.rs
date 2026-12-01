@@ -655,7 +655,13 @@ pub async fn pr_fetch(
         // Fall back to fetching PR head alone if the base branch was deleted remotely.
         if git::run_verbose(
             &repo_dir,
-            &["fetch", "--no-tags", &remote, &fetch_pr_spec, &fetch_base_spec],
+            &[
+                "fetch",
+                "--no-tags",
+                &remote,
+                &fetch_pr_spec,
+                &fetch_base_spec,
+            ],
         )
         .is_err()
         {
