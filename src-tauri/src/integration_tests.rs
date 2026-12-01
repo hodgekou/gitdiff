@@ -982,9 +982,8 @@ fn log_and_history_survive_record_separator_bytes() {
     assert_eq!(commits[0]["subject"], "sub\u{1e}ject");
     assert_eq!(commits[1]["subject"], "first");
     assert_eq!(commits[0]["parents"][0], commits[1]["sha"]);
-    let hist =
-        serde_json::to_value(block(file_history(r.clone(), "f".into(), 50, None)).unwrap())
-            .unwrap();
+    let hist = serde_json::to_value(block(file_history(r.clone(), "f".into(), 50, None)).unwrap())
+        .unwrap();
     let hist = hist.as_array().unwrap();
     assert_eq!(hist.len(), 2, "{hist:?}");
     assert_eq!(hist[0]["author"], "Odd\u{1e}Author");
