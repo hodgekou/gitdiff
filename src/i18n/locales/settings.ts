@@ -172,8 +172,13 @@ export const m = defineMessages({
 
     // about
     aboutVersion: "版本 {version}",
-    aboutRepo: "GitHub 仓库",
-    aboutOpenRepo: "在 GitHub 上查看",
+    aboutSupport: "支持 GitDiff",
+    aboutSupportDesc: "觉得好用？在 GitHub 点个 Star，帮助更多人发现它",
+    aboutStar: "点个 Star",
+    aboutStarring: "正在点 Star…",
+    aboutStarred: "已点 Star",
+    aboutOpenRepoBrowser: "在浏览器中打开 GitHub 仓库",
+    aboutStarSuccess: "感谢支持！已为 GitDiff 点亮 Star",
     aboutMore: "hodgekou 的更多作品",
     aboutMoreDesc: "同一作者的其他开源项目",
     aboutAllProjects: "hodgekou 的全部项目",
@@ -341,8 +346,13 @@ export const m = defineMessages({
 
     // about
     aboutVersion: "Version {version}",
-    aboutRepo: "GitHub repository",
-    aboutOpenRepo: "View on GitHub",
+    aboutSupport: "Support GitDiff",
+    aboutSupportDesc: "Enjoying GitDiff? A GitHub star helps others discover it.",
+    aboutStar: "Star on GitHub",
+    aboutStarring: "Starring…",
+    aboutStarred: "Starred",
+    aboutOpenRepoBrowser: "Open repository in browser",
+    aboutStarSuccess: "Thanks! Starred GitDiff on GitHub.",
     aboutMore: "More from hodgekou",
     aboutMoreDesc: "Other open-source projects by the same author",
     aboutAllProjects: "All projects by hodgekou",

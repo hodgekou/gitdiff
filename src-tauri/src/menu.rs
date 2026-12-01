@@ -48,6 +48,7 @@ mod mac {
     const REDO: &str = "app-redo";
     const CHECK_UPDATE: &str = "app-check-update";
     const ABOUT: &str = "app-about";
+    const STAR_REPO: &str = "app-star-repo";
     /// Menu ids of browser links are this prefix plus a catalog id (see links.rs).
     const LINK_PREFIX: &str = "link:";
 
@@ -88,19 +89,21 @@ mod mac {
 
     pub fn on_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         let id = event.id().as_ref();
-        // "GitHub Repository" and the "More from hodgekou" items open in the browser.
+        // The "More from hodgekou" items open in the browser.
         if let Some(link) = id.strip_prefix(LINK_PREFIX) {
             let _ = links::open(app, link);
             return;
         }
         // Custom Undo/Redo items: the frontend decides between text undo in a focused
         // input and git undo/redo. "Check for Updates…" opens Settings and checks there,
-        // "About GitDiff" opens Settings ▸ About.
+        // "About GitDiff" opens Settings ▸ About, and "Star GitDiff on GitHub" runs the
+        // shared star-or-open-browser flow in the frontend.
         let action = match id {
             UNDO => "undo",
             REDO => "redo",
             CHECK_UPDATE => "check-update",
             ABOUT => "about",
+            STAR_REPO => "star-repo",
             _ => return,
         };
         // These two show something in the window, so bring it back if it is minimized
@@ -127,9 +130,9 @@ mod mac {
     /// in inputs and the terminal.
     ///
     /// "About GitDiff" is a custom item too: the native About panel cannot show a
-    /// clickable link, so it opens Settings ▸ About, which has the repository link.
-    /// "GitHub Repository" and the "More from hodgekou" submenu open catalog links
-    /// (links.rs) in the browser.
+    /// clickable link, so it opens Settings ▸ About, which has the Star / repository row.
+    /// "Star GitDiff on GitHub" emits a `menu-action` so the frontend runs the shared
+    /// `gh` star-or-browser flow, and "More from hodgekou" opens catalog links (links.rs).
     pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         let table = tables().get(INITIAL_LOCALE);
         let text = |key: &'static str| -> &str {
@@ -151,10 +154,10 @@ mod mac {
         let undo = item(UNDO.into(), "undo", Some("CmdOrCtrl+Z"))?;
         let redo = item(REDO.into(), "redo", Some("CmdOrCtrl+Shift+Z"))?;
         let catalog = links::catalog();
-        let repo = match catalog.and_then(|c| c.own()) {
-            Some(own) => Some(item(format!("{LINK_PREFIX}{}", own.id), "repo", None)?),
-            None => None,
-        };
+        let repo = catalog
+            .and_then(|c| c.own())
+            .map(|_| item(STAR_REPO.into(), "repo", None))
+            .transpose()?;
         let all_projects = item(
             format!("{LINK_PREFIX}{}", links::PROFILE),
             "allProjects",
@@ -278,6 +281,8 @@ mod tests {
         let tables = tables();
         assert_eq!(tables["en"]["about"], "About GitDiff");
         assert_eq!(tables["zh-CN"]["about"], "关于 GitDiff");
+        assert_eq!(tables["en"]["repo"], "Star GitDiff on GitHub");
+        assert_eq!(tables["zh-CN"]["repo"], "给 GitDiff 点个 Star");
         assert_eq!(tables["en"]["more"], "More from hodgekou");
         assert_eq!(tables["zh-CN"]["more"], "hodgekou 的更多作品");
     }

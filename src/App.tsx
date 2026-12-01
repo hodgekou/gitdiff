@@ -23,6 +23,7 @@ import StatusBar from "./components/StatusBar";
 import Welcome from "./components/Welcome";
 import BindDialogHost from "./components/BindDialog";
 import { loadAccounts } from "./store/accounts";
+import { starSelf } from "./components/appMenu";
 import { isMac, openSettings, routeUndo, useShortcuts } from "./components/shortcuts";
 import { checkForUpdates } from "./store/updates";
 import { resolveLocale, setLocale } from "./i18n";
@@ -157,8 +158,10 @@ function useBoot() {
           openSettings("general");
           void checkForUpdates();
         }
-        // "About GitDiff" in the app menu: the About page has the version and the repository link
+        // "About GitDiff" in the app menu: the About page has the version and the Star / repo row
         else if (action === "about") openSettings("about");
+        // "Star GitDiff on GitHub" in the app menu: shared one-click gh star with browser fallback
+        else if (action === "star-repo") void starSelf();
       }),
       // unload the heavy data of tabs left inactive for long (one interval for all tabs)
       startTabSweep(),

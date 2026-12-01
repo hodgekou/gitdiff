@@ -80,6 +80,8 @@ export interface Settings {
   prFilterGlobal: PrFilterConfig;
   /** repo root -> project-specific PR file type filter override (absent = inherit global) */
   prFilterProjects: Record<string, PrFilterConfig>;
+  /** whether this app's own GitHub repository has been starred via one-click gh star */
+  starredSelf: boolean;
 }
 
 export const DEFAULTS: Settings = {
@@ -116,6 +118,7 @@ export const DEFAULTS: Settings = {
   accountDefaultExcluded: [],
   prFilterGlobal: clonePrFilterConfig(DEFAULT_PR_FILTER_CONFIG),
   prFilterProjects: {},
+  starredSelf: false,
 };
 
 // ---------------------------------------------------------------- editors
@@ -271,6 +274,7 @@ export function migrateSettings(raw: unknown): Settings {
     accountDefaultExcluded: strList(p.accountDefaultExcluded, 10_000),
     prFilterGlobal: sanitizePrFilterConfig(p.prFilterGlobal),
     prFilterProjects,
+    starredSelf: bool(p.starredSelf, d.starredSelf),
   };
 }
 

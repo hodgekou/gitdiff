@@ -1,7 +1,7 @@
 {
   "zh-CN": {
     "about": "关于 GitDiff",
-    "repo": "GitHub 仓库",
+    "repo": "给 GitDiff 点个 Star",
     "checkUpdate": "检查更新…",
     "more": "hodgekou 的更多作品",
     "allProjects": "hodgekou 的全部项目",
@@ -21,7 +21,7 @@
   },
   "en": {
     "about": "About GitDiff",
-    "repo": "GitHub Repository",
+    "repo": "Star GitDiff on GitHub",
     "checkUpdate": "Check for Updates…",
     "more": "More from hodgekou",
     "allProjects": "All projects by hodgekou",

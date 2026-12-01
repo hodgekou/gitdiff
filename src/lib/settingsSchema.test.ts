@@ -190,3 +190,12 @@ test("worktree column settings: width clamped, hidden columns sanitised", () => 
   const all = migrateSettings({ hiddenColumns: ["worktree", "ref", "graph", "message", "author", "date", "sha"] });
   assert.deepEqual(all.hiddenColumns, []);
 });
+
+test("starredSelf: defaults to false, keeps boolean, rejects wrong types", () => {
+  assert.equal(DEFAULTS.starredSelf, false);
+  assert.equal(migrateSettings({}).starredSelf, false);
+  assert.equal(migrateSettings({ starredSelf: true }).starredSelf, true);
+  assert.equal(migrateSettings({ starredSelf: "yes" }).starredSelf, false);
+  assert.equal(migrateSettings({ starredSelf: 1 }).starredSelf, false);
+  assert.equal(migrateSettings({ starredSelf: null }).starredSelf, false);
+});
