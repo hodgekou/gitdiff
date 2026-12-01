@@ -1,5 +1,5 @@
 // Compact 1-line PR header bar above DiffView + on-demand PR Info overlay drawer.
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { ChevronDown, ExternalLink, FolderGit2, GitBranch, Info, LoaderCircle, RefreshCw, X } from "lucide-react";
 import { openLink } from "../../api/links";
 import { analyzePrFiles, FILE_ROLES, isPrDiffOutdated, type FileRole } from "../../lib/prFilter";
@@ -46,6 +46,21 @@ export default function PrHeaderBar({ root, number }: { root: string; number: nu
   const infoOpen = !!repoPr?.infoOpen;
   const commitScope = repoPr?.commitScope[number] ?? null;
   const hasRemoteUpdate = !!pr && !!diff && !fetching && isPrDiffOutdated(pr, diff, fetchedBaseRef);
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const infoBtnRef = useRef<HTMLButtonElement>(null);
+
+  // Close PR Info drawer when clicking anywhere outside it (except the PR Info toggle button itself).
+  useEffect(() => {
+    if (!infoOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (drawerRef.current?.contains(target) || infoBtnRef.current?.contains(target)) return;
+      setInfoOpen(root, false);
+    };
+    window.addEventListener("mousedown", onDown, true);
+    return () => window.removeEventListener("mousedown", onDown, true);
+  }, [infoOpen, root, setInfoOpen]);
 
   // Keyboard shortcut: `I` toggles PR Info drawer; `Escape` closes it.
   useEffect(() => {
@@ -128,7 +143,9 @@ export default function PrHeaderBar({ root, number }: { root: string; number: nu
         )}
         <span className="spacer" />
         <button
+          ref={infoBtnRef}
           className={`pr-bar-btn${infoOpen ? " active" : ""}`}
+          aria-expanded={infoOpen}
           title={t("prInfoTip")}
           onClick={() => setInfoOpen(root, !infoOpen)}
         >
@@ -160,7 +177,7 @@ export default function PrHeaderBar({ root, number }: { root: string; number: nu
       </div>
 
       {infoOpen && (
-        <div className="pr-drawer">
+        <div ref={drawerRef} className="pr-drawer">
           <div className="pr-drawer-top">
             <b style={{ color: "var(--fg)" }}>@{pr.author}</b>
             <span>{t("wantsToMerge", { n: diff?.commits.length ?? 0 })}</span>
