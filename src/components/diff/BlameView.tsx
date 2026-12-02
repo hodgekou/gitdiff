@@ -9,6 +9,7 @@ import { formatDate, relativeTime, shortSha } from "../../lib/format";
 import { visualWidth } from "../../lib/diff";
 import { Code, MAX_DISPLAY_CHARS, charWidth, lineHeight, useHighlighted } from "./Code";
 import { VirtualScroller, prefixOffsets } from "./Virtual";
+import { useCodeSelectAll } from "../selectAll";
 import { blameRev, contentPath } from "./FileView";
 import { useT } from "../../i18n";
 import { m } from "../../i18n/locales/diff";
@@ -55,6 +56,7 @@ function BlameLines({ res, path, showWs }: { res: BlameResult; path: string; sho
   const lines = useMemo(() => res.lines.map((l) => l.text), [res]);
   const tokens = useHighlighted(lines, path);
   const offsets = useMemo(() => prefixOffsets(lines.length, () => lineH), [lines, lineH]);
+  const [allSel, paneRef] = useCodeSelectAll<HTMLDivElement>(() => lines.join("\n"));
 
   const meta = useMemo(() => {
     // group start index for every line + age (0 oldest .. 1 newest)
@@ -87,7 +89,7 @@ function BlameLines({ res, path, showWs }: { res: BlameResult; path: string; sho
       {({ first, last, offsetY }) => {
         const firstVisible = Math.min(lines.length - 1, first + Math.max(0, Math.floor(-offsetY / lineH)));
         return (
-          <div className="dv-pane">
+          <div className={`dv-pane${allSel ? " dv-allsel" : ""}`} ref={paneRef}>
             <div className="dv-pane-inner" style={{ minWidth: meta.width, marginTop: offsetY }}>
               {res.lines.slice(first, last).map((l, k) => {
                 const i = first + k;

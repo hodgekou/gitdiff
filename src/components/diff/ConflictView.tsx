@@ -8,6 +8,7 @@ import { useRepos } from "../../store/repo";
 import { ConflictPart, conflictRegions, visualWidth } from "../../lib/diff";
 import { Code, MAX_DISPLAY_CHARS, charWidth, lineHeight, useHighlighted } from "./Code";
 import { VirtualScroller, prefixOffsets, type VirtualHandle } from "./Virtual";
+import { useCodeSelectAll } from "../selectAll";
 import { splitLines } from "./FileView";
 import type { DiffNav } from "./DiffBody";
 import { useT } from "../../i18n";
@@ -223,6 +224,7 @@ function ConflictLines({
   const handle = useRef<VirtualHandle | null>(null);
   const tokens = useHighlighted(lines, path);
   const { parts, starts } = useMemo(() => conflictRegions(lines), [lines]);
+  const [allSel, paneRef] = useCodeSelectAll<HTMLDivElement>(() => lines.join("\n"));
   const offsets = useMemo(() => prefixOffsets(lines.length, () => lineH), [lines, lineH]);
   const { lnW, width } = useMemo(() => {
     let cols = 0;
@@ -270,7 +272,7 @@ function ConflictLines({
       <ConflictBar label={label} count={starts.length} sides={sides} />
       <VirtualScroller offsets={offsets} count={lines.length} handle={handle} className={`dv-body dv-file dv-conflict${showWs ? " dv-showws" : ""}`}>
         {({ first, last, offsetY }) => (
-          <div className="dv-pane">
+          <div className={`dv-pane${allSel ? " dv-allsel" : ""}`} ref={paneRef}>
             <div className="dv-pane-inner" style={{ minWidth: width, marginTop: offsetY }}>
               {lines.slice(first, last).map((l, k) => {
                 const i = first + k;

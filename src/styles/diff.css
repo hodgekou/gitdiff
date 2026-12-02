@@ -232,3 +232,7 @@
   display: inline-block; padding: 0 2px; margin: 0 1px; border-radius: 2px; font-size: 11px;
   background: color-mix(in srgb, var(--danger) 22%, var(--bg)); color: var(--danger); unicode-bidi: isolate;
 }
+
+/* Select All in a code pane (see components/selectAll.ts): the text sits in a hidden textarea, the pane
+   draws the selection over every rendered row's code. */
+.dv-allsel .dv-code { background: var(--bg-selected); }

@@ -6,6 +6,7 @@ import { ChevronDown, ChevronRight, Folder, List, ListTree } from "lucide-react"
 import { buildTree, compactTree, type TreeNode } from "../../lib/tree";
 import { splitPath } from "../../lib/format";
 import { useSettings } from "../../store/settings";
+import { useSelectAllTarget } from "../selectAll";
 import { useT } from "../../i18n";
 import { m } from "../../i18n/locales/panel";
 
@@ -171,6 +172,8 @@ export default function FileList<T extends FileRow>({ files, isActive, selected,
   }, [files, tree, collapsed]);
 
   const listRef = useRef<HTMLDivElement>(null);
+  // ⌘A / Ctrl+A after a click in the list selects all of its files (lists without multi-select: nothing)
+  const selectAllRef = useSelectAllTarget(onSelect ? () => onSelect(new Set(files.map((f) => f.path))) : undefined, listRef);
   const rowH = rowHeight();
   const virtual = rows.length > VIRTUAL_MIN;
   const [first, last] = useVisibleRows(listRef, rows.length, rowH, virtual);
@@ -241,7 +244,7 @@ export default function FileList<T extends FileRow>({ files, isActive, selected,
 
   const shown = virtual ? rows.slice(first, last) : rows;
   return (
-    <div className="fl" ref={listRef} style={virtual ? { height: rows.length * rowH, boxSizing: "content-box" } : undefined}>
+    <div className="fl" ref={selectAllRef} style={virtual ? { height: rows.length * rowH, boxSizing: "content-box" } : undefined}>
       {virtual && <div style={{ height: first * rowH }} />}
       {shown.map((r) => {
         if (r.kind === "folder") {

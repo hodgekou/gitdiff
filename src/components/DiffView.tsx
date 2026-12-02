@@ -35,7 +35,7 @@ import { m as pm } from "../i18n/locales/panel";
 import { confirmDialog, showMenu, toast, type MenuItem } from "./ui";
 import { openInEditor, useChosenEditor } from "../store/editors";
 import { editorIcon, editorPickItems } from "./editorMenu";
-import { formatKeys } from "./shortcuts";
+import { formatKeys, isTyping } from "./shortcuts";
 import { shortSha, splitPath } from "../lib/format";
 import { conflictRegions } from "../lib/diff";
 import { isImeKey } from "../lib/keys";
@@ -212,8 +212,7 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || isImeKey(e)) return;
-      const el = e.target as HTMLElement | null;
-      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
+      if (isTyping(e.target)) return;
       if (document.querySelector(".dialog-backdrop, .pr-modal-backdrop, .menu")) return;
       if (e.key === "Escape") {
         closeDiff(root);

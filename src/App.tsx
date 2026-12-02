@@ -25,7 +25,7 @@ import Welcome from "./components/Welcome";
 import BindDialogHost from "./components/BindDialog";
 import { loadAccounts } from "./store/accounts";
 import { starSelf } from "./components/appMenu";
-import { isMac, openSettings, routeUndo, useShortcuts } from "./components/shortcuts";
+import { isMac, openSettings, routeSelectAll, routeUndo, useShortcuts } from "./components/shortcuts";
 import { checkForUpdates, dismissUpdatePrompt, installUpdate, startupUpdateCheck, useUpdates } from "./store/updates";
 import { resolveLocale, setLocale, useT } from "./i18n";
 import { setMenuLocale } from "./api/menu";
@@ -153,9 +153,10 @@ function useBoot() {
       subscribe<{ repo: string; refs: boolean; worktree: boolean; files?: boolean }>("repo-changed", (p) =>
         scheduleRefresh(p.repo, p.refs, p.worktree, p.files),
       ),
-      // macOS Edit menu (⌘Z / ⌘⇧Z are taken by the native menu, the page never sees the keydown).
+      // macOS Edit menu (⌘Z / ⌘⇧Z / ⌘A are taken by the native menu, the page never sees the keydown).
       subscribe<string>("menu-action", (action) => {
         if (action === "undo" || action === "redo") routeUndo(action, true);
+        else if (action === "select-all") routeSelectAll(true);
         // "Check for Updates…" in the app menu: show the result where the install button is
         else if (action === "check-update") {
           // (asked for by name: Settings may already be open on another page)
