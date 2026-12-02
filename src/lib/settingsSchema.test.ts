@@ -209,3 +209,11 @@ test("autoUpdate: defaults to true, respects false, rejects wrong types", () => 
   assert.equal(migrateSettings({ autoUpdate: 0 }).autoUpdate, true);
   assert.equal(migrateSettings({ autoUpdate: null }).autoUpdate, true);
 });
+
+test("profiles stay independent when two SSH aliases authenticate as the same login", () => {
+  const work = { login: "Octocat", alias: "gh-work", name: "Work", email: "work@example.com" };
+  const home = { ...work, alias: "gh-home", name: "Home", email: "home@example.com" };
+  const settings = migrateSettings({ defaultAccount: work, accountProfiles: { octocat: home } });
+  assert.deepEqual(settings.accountProfiles, { "octocat:gh-work": work, "octocat:gh-home": home });
+  assert.deepEqual(parseSettings(JSON.stringify(settings)), settings);
+});

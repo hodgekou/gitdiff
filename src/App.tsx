@@ -6,7 +6,10 @@ import { UiLayer, Splitter } from "./components/ui";
 import { backgroundLimit, useRepos, scheduleRefresh, setBootOrder, startTabSweep } from "./store/repo";
 import { useSettings } from "./store/settings";
 import { git } from "./api/git";
-import { fetchAll, isBusy } from "./store/ops";
+import { fetchAll, isBackgroundFetching, isBusy } from "./store/ops";
+import { lastGitSync, remoteCheckDue } from "./lib/autoFetch";
+import { usePrStore } from "./store/pr";
+import { remotesConfigSignature } from "./lib/prFilter";
 import { gitInstallHint, loadSystemInfo, useSystem } from "./store/system";
 import { toast } from "./components/ui";
 import { killOrphanTerminals } from "./components/TerminalPanel";
@@ -174,19 +177,33 @@ function useBoot() {
     return () => subs.forEach((dispose) => dispose());
   }, []);
 
-  // Background auto-fetch for the active repo (skipped while any op runs or is queued; it runs outside
-  // the op queue, so local work goes on meanwhile).
   const minutes = useSettings((s) => s.autoFetchMinutes);
+  const root = useRepos((s) => s.active);
+  const hasRemotes = useRepos((s) => !!(s.active && s.repos[s.active]?.state?.remotes.length));
+
   useEffect(() => {
-    if (!minutes) return;
-    const id = window.setInterval(() => {
+    if (!root || !hasRemotes || minutes <= 0) return;
+    const check = () => {
       const { active, repos } = useRepos.getState();
-      const r = active ? repos[active] : null;
-      if (!active || !r || r.busy || isBusy(active) || !r.state?.remotes.length) return;
-      void fetchAll(active, true);
-    }, minutes * 60_000);
-    return () => window.clearInterval(id);
-  }, [minutes]);
+      const repo = repos[root];
+      if (active !== root || document.hidden || !repo?.state?.remotes.length || repo.busy || isBusy(root)) return;
+      const prStore = usePrStore.getState();
+      const pr = prStore.byRepo[root];
+      const checkPr = !pr?.loaded || pr.remote || pr.error || pr.checkedRemotesSig !== remotesConfigSignature(repo.state.remotes);
+      if (checkPr && !pr?.loading && !pr?.refreshing && remoteCheckDue(pr?.lastLoadedAt, minutes)) {
+        void prStore.loadPrs(root, { force: true, silent: true });
+      }
+      if (!isBackgroundFetching(root) && remoteCheckDue(lastGitSync.get(root), minutes)) void fetchAll(root, true);
+    };
+    const initial = window.setTimeout(check, 2500);
+    const timer = window.setInterval(check, 30_000);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      window.clearTimeout(initial);
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [root, hasRemotes, minutes]);
 
   // Periodic background update check & pre-download (every 4 hours while autoUpdate is enabled).
   const autoUpdate = useSettings((s) => s.autoUpdate);

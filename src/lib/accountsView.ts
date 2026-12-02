@@ -25,7 +25,7 @@ export function badgeState(b: RepoBinding | null | undefined): BadgeState {
 }
 
 /** Binding only matters when there is a choice: two or more detected accounts. */
-export const hasMultipleAccounts = (report: AccountsReport | null | undefined) => (report?.accounts.length ?? 0) >= 2;
+export const hasMultipleAccounts = (report: AccountsReport | null | undefined) => (report?.accounts.reduce((n, a) => n + a.aliases.length, 0) ?? 0) >= 2;
 
 /**
  * Whether the toolbar shows the account badge. A bound repo always does (so a mismatch stays visible
@@ -194,4 +194,16 @@ export function listPaths(paths: readonly string[], max = 12): string {
 /** Whether `alias` authenticated as `login` in the last detection (what applying a default account needs). */
 export function aliasConfirmed(accounts: readonly GithubAccount[] | undefined, login: string, alias: string): boolean {
   return !!findAccount(accounts ?? [], login)?.aliases.includes(alias);
+}
+
+/** The backend groups aliases by authenticated login. The UI offers one identity per SSH alias. */
+export function sshAccounts(report: AccountsReport | null) {
+  const probes = new Map(report?.probes.map((p) => [p.alias, p]));
+  return report?.accounts.flatMap(({ login, aliases }) =>
+    aliases.map((alias) => ({ login, alias, identityFiles: probes.get(alias)?.identityFiles ?? [] })),
+  ) ?? [];
+}
+
+export function profileKey(account: Pick<BindRequest, "login" | "alias">): string {
+  return [account.login, account.alias].join(":").toLowerCase();
 }

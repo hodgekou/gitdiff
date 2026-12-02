@@ -88,8 +88,11 @@ export interface BindDialogReq {
   root: string | null;
   /** preselected login (from the toolbar submenu or a suggestion) */
   login?: string;
+  alias?: string;
+  profile?: boolean;
 }
 export const useBindDialog = create<{ req: BindDialogReq | null }>(() => ({ req: null }));
-export const openBindDialog = (root: string, login?: string) => useBindDialog.setState({ req: { root, login } });
-export const openDefaultAccountDialog = (login?: string) => useBindDialog.setState({ req: { root: null, login } });
+export const openBindDialog = (root: string, login?: string, alias?: string) => useBindDialog.setState({ req: { root, login, alias } });
+export const openDefaultAccountDialog = (login?: string, alias?: string) => useBindDialog.setState({ req: { root: null, login, alias } });
 export const closeBindDialog = () => useBindDialog.setState({ req: null });
+export const openAccountProfileDialog = (login: string, alias: string) => useBindDialog.setState({ req: { root: null, login, alias, profile: true } });

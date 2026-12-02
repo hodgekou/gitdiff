@@ -1,5 +1,7 @@
 // Pure PR file classification, dynamic type analysis, 3-state chip + glob filter engine,
+// PR state counting, stale-diff detection, auto-refresh throttling,
 // and Global / Per-Project filter config defaults & sanitization (unit-tested).
+import type { PrLocalDiff, PrState, PullRequest } from "../api/pr.ts";
 
 export type FileRole = "source" | "test" | "mock" | "generated" | "config" | "docs";
 
@@ -228,4 +230,75 @@ export function clonePrFilterConfig(c: PrFilterConfig): PrFilterConfig {
     excludeGlob: c.excludeGlob,
     rules: { ...c.rules },
   };
+}
+
+// ---------------------------------------------------------------- PR counts & search
+
+export interface PrStateCounts {
+  open: number;
+  draft: number;
+  merged: number;
+  closed: number;
+}
+
+/** Count pull requests grouped by `open`, `draft`, `merged`, and `closed`. */
+export function countPrsByState(prs: readonly { state: PrState }[]): PrStateCounts {
+  const counts: PrStateCounts = { open: 0, draft: 0, merged: 0, closed: 0 };
+  for (const p of prs) {
+    if (p.state === "open") counts.open++;
+    else if (p.state === "draft") counts.draft++;
+    else if (p.state === "merged") counts.merged++;
+    else if (p.state === "closed") counts.closed++;
+  }
+  return counts;
+}
+
+/**
+ * Count active (unmerged, unclosed) pull requests (`open + draft`) shown in the sidebar
+ * section badge and collapsed icon rail, excluding already merged or closed PRs.
+ */
+export function activePrCount(prs: readonly { state: PrState }[]): number {
+  const c = countPrsByState(prs);
+  return c.open + c.draft;
+}
+
+/** Match a pull request against the sidebar filter query (`title`, `headRef`, `author`, `#number`). */
+export function matchesPrQuery(
+  pr: Pick<PullRequest, "number" | "title" | "headRef" | "author">,
+  query: string,
+): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  return (
+    pr.title.toLowerCase().includes(q) ||
+    pr.headRef.toLowerCase().includes(q) ||
+    pr.author.toLowerCase().includes(q) ||
+    `#${pr.number}`.includes(q)
+  );
+}
+
+// ---------------------------------------------------------------- PR stale diff & auto-refresh scheduling
+
+/**
+ * Determine whether an open PR's locally cached diff (`diffs[number]`) is behind the latest
+ * remote PR metadata (`headSha` or `baseSha` changed due to a new push, force-push, or rebase).
+ * `fetchedBaseSha` (when recorded at `pr_fetch` time) avoids false positives when `diff.baseSha`
+ * is a `git merge-base` older than the remote base branch tip `pr.baseSha`.
+ */
+export function isPrDiffOutdated(
+  pr: Pick<PullRequest, "headSha" | "baseSha"> | null | undefined,
+  diff: Pick<PrLocalDiff, "headSha" | "baseSha"> | null | undefined,
+  fetchedBaseSha?: string | null,
+): boolean {
+  if (!pr || !diff) return false;
+  if (pr.headSha && diff.headSha && pr.headSha !== diff.headSha) return true;
+  const baselineBase = fetchedBaseSha === undefined ? diff.baseSha : fetchedBaseSha;
+  if (pr.baseSha && baselineBase && pr.baseSha !== baselineBase) return true;
+  return false;
+}
+
+/** Stable signature of configured remote names (sorted). */
+export function remotesConfigSignature(remotes: readonly string[] | null | undefined): string {
+  if (!remotes || remotes.length === 0) return "";
+  return [...remotes].sort().join(",");
 }

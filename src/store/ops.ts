@@ -7,12 +7,14 @@ import { settings } from "./settings";
 import { toast, promptDialog, confirmDialog, chooseDialog, openDialog } from "../components/ui";
 import { isLeaseFailure, isNonFastForward } from "../lib/pushErrors";
 import { createGitOpGate } from "../lib/gitOpGate";
+import { lastGitSync } from "../lib/autoFetch";
 import { opCanContinue, opCanSkip, opLabel } from "../lib/operation";
 import { basename } from "../lib/format";
 import { accounts, ACCOUNT_MISMATCH, type ApplyResult, type BindRequest, type RepoBinding } from "../api/accounts";
 import { aliasConfirmed, applySummary, countApply, listPaths, fixRequest, identityLine, mismatchDetail } from "../lib/accountsView";
 import { loadAccounts, useAccounts } from "./accounts";
 import { m } from "../i18n/locales/ops";
+import { m as tm } from "../i18n/locales/toolbar";
 import { m as wm } from "../i18n/locales/worktree";
 import { baseName, branchOwner, samePath } from "../lib/worktree";
 import { common } from "../i18n/locales/common";
@@ -962,10 +964,11 @@ export async function addRemote(root: string) {
   if (!ok) return false;
   void repos().refreshBinding(root);
   if (r.checks.fetch) {
-    await run(root, m.t("fetchNamed", { remote: name }), () => act(root, { type: "fetch", remote: name, prune: true }), {
+    const fetched = await run(root, m.t("fetchNamed", { remote: name }), () => act(root, { type: "fetch", remote: name, prune: true }), {
       success: m.t("fetchedNamed", { remote: name }),
       network: true,
     });
+    if (fetched) lastGitSync.set(root, Date.now());
   }
   return true;
 }
@@ -1104,6 +1107,7 @@ async function backgroundFetch(root: string): Promise<boolean> {
   } finally {
     bgFetches.delete(root);
   }
+  lastGitSync.set(root, Date.now());
   // Refresh refs promptly after fetch. Watcher events are coalesced during this refresh.
   const r = repos();
   if (ok && r.repos[root]) await refreshAfterWrite(root, { refs: true, worktree: false }, () => r.refreshRefs(root));
@@ -1113,13 +1117,17 @@ async function backgroundFetch(root: string): Promise<boolean> {
 /** `background`: the periodic auto fetch (see backgroundFetch). */
 export async function fetchAll(root: string, background = false) {
   if (background) return backgroundFetch(root);
-  return run(root, m.t("fetch"), () => act(root, { type: "fetch", remote: null, prune: true }), { success: m.t("fetched"), network: true });
+  const ok = await run(root, m.t("fetch"), () => act(root, { type: "fetch", remote: null, prune: true }), { success: m.t("fetched"), network: true });
+  if (ok) lastGitSync.set(root, Date.now());
+  return ok;
 }
 
 export async function pull(root: string, mode = settings().pullMode) {
   const label = m.t(({ "ff-only": "pullFf", merge: "pullMerge", rebase: "pullRebase" } as const)[mode]);
   // moves the current branch without an undo entry: a barrier for the undo history
-  return run(root, label, () => act(root, { type: "pull", mode }), { success: m.t("pulled"), network: true, barrier: true });
+  const ok = await run(root, label, () => act(root, { type: "pull", mode }), { success: m.t("pulled"), network: true, barrier: true });
+  if (ok) lastGitSync.set(root, Date.now());
+  return ok;
 }
 
 export async function push(root: string, branchName?: string, forceAsk = false) {
@@ -1130,6 +1138,14 @@ export async function push(root: string, branchName?: string, forceAsk = false) 
     return false;
   }
   const ref = s.refs.find((r) => r.kind === "local" && r.name === branch);
+  if ((!branchName && !s.head.sha) || !ref) {
+    toast.info(tm.t("pushNoCommitsToast"));
+    return false;
+  }
+  if (s.remotes.length === 0) {
+    toast.error(m.t("noRemote"));
+    return false;
+  }
   let remote: string;
   let remoteBranch: string;
   let setUp = false;
@@ -1160,8 +1176,8 @@ export async function push(root: string, branchName?: string, forceAsk = false) 
     lease
       ? m.t("leaseKnown", { remoteBranch: `${remote}/${remoteBranch}`, sha: short(lease) })
       : m.t("leaseAbsent", { remoteBranch: `${remote}/${remoteBranch}` });
-  const forcePush = (lease: string | null) =>
-    run(
+  const forcePush = async (lease: string | null) => {
+    const pushed = await run(
       root,
       m.t("forcePush"),
       async () => {
@@ -1175,6 +1191,9 @@ export async function push(root: string, branchName?: string, forceAsk = false) 
       },
       { success: m.t("forcePushed", { branch }), network: true },
     );
+    if (pushed) lastGitSync.set(root, Date.now());
+    return pushed;
+  };
   if (forceAsk) {
     const lease = seenRemote();
     const ok = await confirmDialog({
@@ -1205,6 +1224,7 @@ export async function push(root: string, branchName?: string, forceAsk = false) 
   );
   if (!ok) return false;
   if (rejected === null) {
+    lastGitSync.set(root, Date.now());
     toast.ok(m.t("pushed", { branch, remoteBranch: `${remote}/${remoteBranch}` }));
     return true;
   }
@@ -1397,6 +1417,7 @@ export async function closeTab(root: string, force = false) {
   // per-repo bookkeeping (queues / bgFetches remove their own entries when they settle)
   cancelled.delete(root);
   fetchSkipToldFor.delete(root);
+  lastGitSync.delete(root);
   repos().closeTab(root);
 }
 

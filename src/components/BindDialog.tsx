@@ -4,12 +4,11 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { LoaderCircle } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import type { GithubAccount } from "../api/accounts";
 import { closeBindDialog, ensureAccounts, fetchNoreply, useAccounts, useBindDialog, type BindDialogReq } from "../store/accounts";
 import { useRepos } from "../store/repo";
 import { useSettings } from "../store/settings";
 import * as ops from "../store/ops";
-import { findAccount, identityNames, isNoreplyEmail, sameLogin, suggestedEmail, validateBind } from "../lib/accountsView";
+import { isNoreplyEmail, profileKey, sshAccounts, sameLogin, suggestedEmail, validateBind } from "../lib/accountsView";
 import { isImeKey } from "../lib/keys";
 import { basename } from "../lib/format";
 import { Modal } from "./SettingsDialog";
@@ -21,7 +20,7 @@ import { m } from "../i18n/locales/chrome";
 export default function BindDialogHost() {
   const req = useBindDialog((s) => s.req);
   // key: every open starts from fresh defaults
-  return req ? <BindDialog key={`${req.root ?? ""}\n${req.login ?? ""}`} req={req} /> : null;
+  return req ? <BindDialog key={`${req.root ?? ""}\n${req.alias ?? req.login ?? ""}`} req={req} /> : null;
 }
 
 function BindDialog({ req }: { req: BindDialogReq }) {
@@ -29,6 +28,7 @@ function BindDialog({ req }: { req: BindDialogReq }) {
   const repoBinding = useRepos((s) => (root ? s.repos[root]?.binding : undefined));
   const repoName = useRepos((s) => (root ? s.repos[root]?.info.name ?? basename(root) : ""));
   const defaultAccount = useSettings((s) => s.defaultAccount);
+  const profiles = useSettings((s) => s.accountProfiles);
   // What the form starts from: the repo's binding, or the stored default account.
   const binding = useMemo(
     () =>
@@ -44,17 +44,25 @@ function BindDialog({ req }: { req: BindDialogReq }) {
   }, []);
 
   // Detected accounts, plus the currently bound one if it is no longer detected (so re-binding works).
-  const options = useMemo<GithubAccount[]>(() => {
-    const list = [...(report?.accounts ?? [])];
-    if (binding && !findAccount(list, binding.login)) list.push({ login: binding.login, aliases: [binding.alias], identityFiles: [] });
+  const options = useMemo(() => {
+    const list = sshAccounts(report);
+    if (binding && !list.some((a) => profileKey(a) === profileKey(binding))) {
+      list.push({ login: binding.login, alias: binding.alias, identityFiles: [] });
+    }
     return list;
   }, [report, binding]);
-
-  const [login, setLogin] = useState<string>("");
-  const [alias, setAlias] = useState("");
+  const [selected, setSelected] = useState("");
+  const account = options.find((a) => profileKey(a) === selected)
+    ?? options.find((a) => a.alias === req.alias && sameLogin(a.login, req.login))
+    ?? options.find((a) => sameLogin(a.login, req.login))
+    ?? options.find((a) => binding && profileKey(a) === profileKey(binding))
+    ?? options[0];
+  const login = account?.login ?? "";
+  const alias = account?.alias ?? "";
+  const key = profileKey({ login, alias });
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
-  const [nameTouched, setNameTouched] = useState(false);
+  const nameDrafts = useRef(new Map<string, string>());
   const emailDrafts = useRef(new Map<string, string>());
   const [hint, setHint] = useState<string | null>(null);
   const [fetching, setFetching] = useState(false);
@@ -62,30 +70,20 @@ function BindDialog({ req }: { req: BindDialogReq }) {
   const [saving, setSaving] = useState(false);
   const t = useT(m);
 
-  // Initial account once the options are known: requested > bound > first detected.
-  useEffect(() => {
-    if (login || options.length === 0) return;
-    const pick = findAccount(options, req.login) ?? findAccount(options, binding?.login) ?? options[0];
-    setLogin(pick.login);
-  }, [options, login, req.login, binding]);
-
-  const account = findAccount(options, login);
-
-  // Keep a manually edited name across accounts and an email draft for each login.
   useEffect(() => {
     if (!account) return;
-    const sameAsBound = sameLogin(binding?.login, account.login);
-    setAlias(sameAsBound && binding && account.aliases.includes(binding.alias) ? binding.alias : account.aliases[0] ?? "");
-    if (!nameTouched) setName(sameAsBound && binding?.userName ? binding.userName : account.login);
-    const key = account.login.toLowerCase();
+    const current = binding && profileKey(binding) === key ? binding : null;
+    const profile = profiles[key];
+    setName(nameDrafts.current.get(key) ?? current?.userName ?? profile?.name ?? login);
+    const savedEmail = current?.expectedEmail ?? profile?.email;
     const draft = emailDrafts.current.get(key);
     if (draft !== undefined) {
       setEmail(draft);
       setHint(null);
       return;
     }
-    if (sameAsBound && binding?.expectedEmail) {
-      setEmail(binding.expectedEmail);
+    if (savedEmail) {
+      setEmail(savedEmail);
       setHint(null);
       return;
     }
@@ -106,7 +104,7 @@ function BindDialog({ req }: { req: BindDialogReq }) {
       setFetching(false);
     };
     // defaults follow the chosen account only (not every binding refresh)
-  }, [account?.login]);
+  }, [key]);
 
   // First control gets focus once the accounts are known (the modal box has it until then).
   const selectRef = useRef<HTMLSelectElement>(null);
@@ -129,8 +127,8 @@ function BindDialog({ req }: { req: BindDialogReq }) {
     if (err) return setError(err);
     setError(null);
     if (!root) {
-      useSettings.getState().set({ defaultAccount: bind });
-      toast.ok(t("bindDefaultSaved", { login }));
+      useSettings.getState().saveAccountProfile(bind, !req.profile);
+      toast.ok(t(req.profile ? "bindProfileSaved" : "bindDefaultSaved", { login }));
       closeBindDialog();
       return;
     }
@@ -144,7 +142,7 @@ function BindDialog({ req }: { req: BindDialogReq }) {
   const emailHintText = !isNoreplyEmail(email) && email.trim() ? t("bindNoreplyAdvice") : hint;
 
   return (
-    <Modal title={root ? t("bindTitle", { repo: repoName }) : t("bindDefaultTitle")} onClose={close} width={480}>
+    <Modal title={root ? t("bindTitle", { repo: repoName }) : req.profile ? t("bindProfileTitle", { login }) : t("bindDefaultTitle")} onClose={close} width={480}>
       <form
         className="acc-form"
         onSubmit={(e) => void submit(e)}
@@ -153,7 +151,7 @@ function BindDialog({ req }: { req: BindDialogReq }) {
         }}
       >
         <div className="dialog-message">
-          {t(root ? "bindIntro" : "bindDefaultIntro")}
+          {t(root ? "bindIntro" : req.profile ? "bindProfileIntro" : "bindDefaultIntro")}
         </div>
         {options.length === 0 && loading && (
           <div className="faint small" role="status">
@@ -178,32 +176,13 @@ function BindDialog({ req }: { req: BindDialogReq }) {
         {options.length > 0 && (
           <>
             <label className="dialog-field">
-              <span>{t("bindAccount")}</span>
-              <select className="gd-select" value={login} onChange={(e) => setLogin(e.target.value)} ref={selectRef}>
+              <span>{t("bindSshAlias")}</span>
+              <select className="gd-select" value={key} onChange={(e) => setSelected(e.target.value)} ref={selectRef}>
                 {options.map((a) => (
-                  <option key={a.login} value={a.login}>
-                    @{a.login}
-                    {identityNames(a.identityFiles).length ? t("bindIdentityList", { names: identityNames(a.identityFiles).join(t("bindIdentitySep")) }) : ""}
-                  </option>
+                  <option key={profileKey(a)} value={profileKey(a)}>{a.alias} (@{a.login})</option>
                 ))}
               </select>
             </label>
-            {account && account.aliases.length > 1 && (
-              <label className="dialog-field">
-                <span>{t("bindSshAlias")}</span>
-                <select className="gd-select" value={alias} onChange={(e) => setAlias(e.target.value)}>
-                  {account.aliases.map((a) => (
-                    <option key={a} value={a}>{a}</option>
-                  ))}
-                </select>
-              </label>
-            )}
-            {account && account.aliases.length === 1 && (
-              <div className="small">
-                <span className="faint">{t("bindSshAlias")} </span>
-                <code className="acc-code">{alias}</code>
-              </div>
-            )}
             <label className="dialog-field">
               <span>{t("bindUserName")}</span>
               <input
@@ -211,7 +190,7 @@ function BindDialog({ req }: { req: BindDialogReq }) {
                 spellCheck={false}
                 maxLength={200}
                 onChange={(e) => {
-                  setNameTouched(true);
+                  nameDrafts.current.set(key, e.target.value);
                   setName(e.target.value);
                 }}
               />
@@ -232,7 +211,7 @@ function BindDialog({ req }: { req: BindDialogReq }) {
                 maxLength={254}
                 placeholder="ID+login@users.noreply.github.com"
                 onChange={(e) => {
-                  emailDrafts.current.set(login.toLowerCase(), e.target.value);
+                  emailDrafts.current.set(key, e.target.value);
                   setHint(null);
                   setEmail(e.target.value);
                 }}
@@ -245,7 +224,7 @@ function BindDialog({ req }: { req: BindDialogReq }) {
         <div className="dialog-buttons">
           <button type="button" className="btn" onClick={close} disabled={saving}>{t("bindCancel")}</button>
           <button type="submit" className="btn btn-primary" disabled={saving || !account}>
-            {saving ? t("bindSaving") : t(root ? "bindSubmit" : "bindDefaultSubmit")}
+            {saving ? t("bindSaving") : t(root ? "bindSubmit" : req.profile ? "bindProfileSubmit" : "bindDefaultSubmit")}
           </button>
         </div>
       </form>

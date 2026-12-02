@@ -164,6 +164,16 @@
   color: var(--accent);
   font-weight: 600;
 }
+.pr-bar-btn.pr-update-btn {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-weight: 600;
+  animation: pr-fade-in 160ms ease-out;
+}
+.pr-bar-btn.pr-update-btn:hover {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+}
 .pr-commit-sel {
   height: 26px;
   padding: 0 6px;
@@ -877,7 +887,8 @@
   .pr-skel-code,
   .pr-diff-enter,
   .pr-fetch-card,
-  .pr-panel-loading {
+  .pr-panel-loading,
+  .pr-bar-btn.pr-update-btn {
     animation: none;
   }
 }

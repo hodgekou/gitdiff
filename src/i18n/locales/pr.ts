@@ -4,6 +4,7 @@ export const m = defineMessages({
   "zh-CN": {
     section: "Pull Requests",
     railTitle: "Pull Requests",
+    manualRefreshHint: "点击刷新以加载 Pull Requests",
     refresh: "刷新 Pull Requests",
     stateOpen: "Open",
     stateDraft: "Draft",
@@ -96,8 +97,11 @@ export const m = defineMessages({
     checkedOutBranch: "已创建并切换到分支 {branch}",
     checkedOutWorktree: "已创建 Worktree：{path}",
     fetchedToast: "已拉取 PR #{n}（{files} 个文件）",
+    remoteUpdatedAction: "远端有新提交 · 点击更新",
+    remoteUpdatedTip: "远端 PR 分支已有新提交或已变基，点击拉取最新改动",
   },
   en: {
+    manualRefreshHint: "Refresh to load pull requests",
     section: "Pull Requests",
     railTitle: "Pull Requests",
     refresh: "Refresh Pull Requests",
@@ -192,5 +196,7 @@ export const m = defineMessages({
     checkedOutBranch: "Checked out local branch {branch}",
     checkedOutWorktree: "Created worktree: {path}",
     fetchedToast: "Fetched PR #{n} ({files} files)",
+    remoteUpdatedAction: "Remote updated · Click to update",
+    remoteUpdatedTip: "Remote PR has new commits or was rebased; click to fetch latest changes",
   },
 });

@@ -1,13 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  activePrCount,
   analyzePrFiles,
   classifyFile,
+  countPrsByState,
   cycleChip,
   DEFAULT_PR_FILTER_CONFIG,
   DEFAULT_PR_FILTER_RULES,
   initialFilterState,
+  isPrDiffOutdated,
   matchesPrFilter,
+  matchesPrQuery,
   sanitizePrFilterConfig,
 } from "./prFilter.ts";
 
@@ -80,4 +84,71 @@ test("sanitizePrFilterConfig handles malformed data and initialFilterState seeds
   assert.equal(st.glob, "!vendor/**");
 
   assert.deepEqual(sanitizePrFilterConfig(null), DEFAULT_PR_FILTER_CONFIG);
+});
+
+test("countPrsByState and activePrCount exclude merged and closed PRs from sidebar badge", () => {
+  // Exact user scenario: Open 0 | Draft 0 | Merged 30 -> active badge must be 0, not 30.
+  const onlyMerged = Array.from({ length: 30 }, () => ({ state: "merged" as const }));
+  assert.deepEqual(countPrsByState(onlyMerged), { open: 0, draft: 0, merged: 30, closed: 0 });
+  assert.equal(activePrCount(onlyMerged), 0);
+
+  const mixed = [
+    { state: "open" as const },
+    { state: "open" as const },
+    { state: "draft" as const },
+    { state: "merged" as const },
+    { state: "merged" as const },
+    { state: "closed" as const },
+  ];
+  assert.deepEqual(countPrsByState(mixed), { open: 2, draft: 1, merged: 2, closed: 1 });
+  assert.equal(activePrCount(mixed), 3);
+  assert.equal(activePrCount([]), 0);
+});
+
+test("matchesPrQuery matches title, branch, author, and #number case-insensitively", () => {
+  const pr = {
+    number: 142,
+    title: "Feat: Add DDD domain service for webhooks",
+    headRef: "feat/webhook-ddd",
+    author: "hodgekou",
+  };
+  assert.equal(matchesPrQuery(pr, ""), true);
+  assert.equal(matchesPrQuery(pr, "   "), true);
+  assert.equal(matchesPrQuery(pr, "DDD"), true);
+  assert.equal(matchesPrQuery(pr, "webhook-ddd"), true);
+  assert.equal(matchesPrQuery(pr, "HODGE"), true);
+  assert.equal(matchesPrQuery(pr, "#142"), true);
+  assert.equal(matchesPrQuery(pr, "142"), true);
+  assert.equal(matchesPrQuery(pr, "#999"), false);
+});
+
+test("isPrDiffOutdated detects remote headSha / baseSha changes while respecting merge-base baseline", () => {
+  assert.equal(isPrDiffOutdated(null, null), false);
+  assert.equal(
+    isPrDiffOutdated({ headSha: "aaa111", baseSha: "bbb222" }, { headSha: "aaa111", baseSha: "bbb222" }),
+    false,
+  );
+  // Remote force-push / new commit changed headSha.
+  assert.equal(
+    isPrDiffOutdated({ headSha: "aaa999", baseSha: "bbb222" }, { headSha: "aaa111", baseSha: "bbb222" }),
+    true,
+  );
+  // Base branch tip advanced beyond merge-base at initial fetch: not outdated right after fetch,
+  // becomes outdated only if remote baseSha changes afterward.
+  assert.equal(
+    isPrDiffOutdated(
+      { headSha: "aaa111", baseSha: "main_tip_v1" },
+      { headSha: "aaa111", baseSha: "merge_base_v0" },
+      "main_tip_v1",
+    ),
+    false,
+  );
+  assert.equal(
+    isPrDiffOutdated(
+      { headSha: "aaa111", baseSha: "main_tip_v2" },
+      { headSha: "aaa111", baseSha: "merge_base_v0" },
+      "main_tip_v1",
+    ),
+    true,
+  );
 });
