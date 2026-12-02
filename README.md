@@ -44,13 +44,9 @@ GitDiff detects the editors you have installed (VS Code, Cursor, Zed, Sublime Te
 
 ![Toolbar editor menu listing Visual Studio Code, Cursor, Zed, GoLand, WebStorm and Sublime Text](docs/screenshots/en/open-in-editor.png)
 
-### GitHub accounts per repository
+### SSH connections to GitHub
 
-Use more than one GitHub account on the same computer? GitDiff finds the accounts behind the host aliases in your `~/.ssh/config`, binds a repository to one of them, sets its commit name and email, and refuses a commit made with the wrong identity. The badge in the toolbar always shows which account a repository uses.
-
-| Bind a repository | Accounts in Settings |
-| --- | --- |
-| ![Dialog for binding a repository to a GitHub account, with SSH alias, commit name and noreply email](docs/screenshots/en/accounts.png) | ![Settings dialog open at GitHub accounts, listing two detected accounts](docs/screenshots/en/settings.png) |
+Settings → SSH connections lists the `Host` entries of your `~/.ssh/config` that reach GitHub and the account each one signs in as. Add a connection without leaving the app: GitDiff generates a key (or uses one you already have), appends the `Host` block you previewed to the config file you choose, and opens GitHub's "New SSH key" page so you can paste the public key. A broken connection offers one fix: tighten the key's permissions, switch to port 443, or check GitHub's host key fingerprints. When GitHub refuses a push, pick the connection of the right account and GitDiff points the remote at it and pushes again. GitDiff stores nothing about your accounts and creates no files of its own.
 
 ### Built-in terminal and the `gd` command
 

@@ -44,13 +44,9 @@ GitDiff 会检测电脑上安装的编辑器（VS Code、Cursor、Zed、Sublime 
 
 ![工具栏的编辑器菜单，列出 Visual Studio Code、Cursor、Zed、GoLand、WebStorm 和 Sublime Text](docs/screenshots/open-in-editor.png)
 
-### 按仓库绑定 GitHub 账号
+### 连接 GitHub 的 SSH
 
-同一台电脑上用多个 GitHub 账号？GitDiff 会从 `~/.ssh/config` 的 Host 别名里检测出对应的账号，把仓库绑定到其中一个，设置好提交姓名和邮箱，并拦下身份不对的提交。工具栏上的徽章随时显示当前仓库用的是哪个账号。
-
-| 绑定仓库 | 设置中的账号列表 |
-| --- | --- |
-| ![把仓库绑定到 GitHub 账号的对话框，包含 SSH 别名、提交姓名和 noreply 邮箱](docs/screenshots/accounts.png) | ![设置对话框的 GitHub 账号页，列出检测到的两个账号](docs/screenshots/settings.png) |
+设置 → SSH 连接列出 `~/.ssh/config` 里通往 GitHub 的 Host，以及每个 Host 登录的是哪个账号。不用离开软件就能新增连接：GitDiff 生成密钥（或使用你已有的密钥），把预览过的 Host 块追加到你选的配置文件，再打开 GitHub 的“New SSH key”页面让你粘贴公钥。连接有问题时，会给出对应的修复：收紧私钥权限、改用 443 端口，或核对 GitHub 公布的主机指纹。推送被 GitHub 拒绝时，选一个有权限的账号的连接，GitDiff 会把 remote 改过去并重新推送。GitDiff 不保存任何账号信息，也不创建属于自己的文件。
 
 ### 内置终端和 `gd` 命令
 
