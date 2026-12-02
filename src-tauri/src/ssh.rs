@@ -1399,7 +1399,7 @@ fn append_host_block(path: &Path, block: &str) -> Result<(), String> {
     write_atomic(&target, &append_block_text(&existing, block), 0o600)
 }
 
-/// In the Host block whose `Host` line is `host_line` (1-based, must name `alias`), set
+/// In the Host block whose `Host` line is `host_line` (1-based, must name only `alias`), set
 /// `HostName ssh.github.com` and `Port 443`: existing lines (any case) are replaced, keeping
 /// their indentation; missing ones are inserted right after the Host line with the
 /// block's indentation (two spaces in an empty block). The block ends at the next
@@ -1410,7 +1410,16 @@ fn set_port_443(text: &str, host_line: usize, alias: &str) -> Result<String, Str
     let changed = || format!("SSH 配置已变化：第 {host_line} 行不再是 Host {alias}");
     let host = lines.get(idx).ok_or_else(changed)?;
     match split_config_line(host) {
-        Some((k, args)) if k.eq_ignore_ascii_case("host") && args.iter().any(|a| a == alias) => {}
+        Some((k, args)) if k.eq_ignore_ascii_case("host") && args.iter().any(|a| a == alias) => {
+            // the block's settings apply to every pattern on the line: changing them would
+            // redirect the other aliases (or a wildcard's hosts) too
+            if args.len() != 1 {
+                return Err(format!(
+                    "第 {host_line} 行的 Host 同时匹配 {}，改端口会影响其他连接。请先把 {alias} 拆成单独的 Host 块。未做任何改动。",
+                    args.join(" ")
+                ));
+            }
+        }
         _ => return Err(changed()),
     }
     let nl = if host.ends_with("\r\n") { "\r\n" } else { "\n" };
@@ -1928,13 +1937,23 @@ pub(crate) fn repo_remotes_in(ctx: &Ctx, dir: &Path) -> Result<Vec<RepoRemote>, 
         if v::remote(name).is_err() {
             continue;
         }
-        let Some(url) = config_values(dir, &format!("remote.{name}.url"), false)?
-            .into_iter()
-            .next()
-        else {
+        // where `git push <name>` goes: pushurl if set, else url, after insteadOf / pushInsteadOf
+        let Ok(pushes) = git::run(dir, &["remote", "get-url", "--push", "--all", name]) else {
             continue;
         };
-        let p = parse_url(&url);
+        let pushes: Vec<&str> = pushes.lines().filter(|l| !l.is_empty()).collect();
+        let Some(&url) = pushes.first() else {
+            continue;
+        };
+        let mut p = parse_url(url);
+        if pushes.len() > 1 {
+            // several destinations: a refusal can't be tied to one of them
+            p = ParsedUrl {
+                kind: RemoteKind::Other,
+                host: None,
+                path: None,
+            };
+        }
         let github = gh.points_at_github(&p);
         let (owner, repo) = match (&p.path, github) {
             (Some((o, r, _)), true) => (Some(o.clone()), Some(r.clone())),
@@ -1942,7 +1961,7 @@ pub(crate) fn repo_remotes_in(ctx: &Ctx, dir: &Path) -> Result<Vec<RepoRemote>, 
         };
         out.push(RepoRemote {
             name: name.to_string(),
-            url: display_url(&url),
+            url: display_url(url),
             kind: p.kind,
             host: if p.kind == RemoteKind::Ssh {
                 p.host
@@ -2012,12 +2031,38 @@ pub(crate) fn set_remote_host_in(
         }
         push_changes.push((p.clone(), np));
     }
+    // git has no multi-key transaction: apply one by one and undo the applied ones if a later
+    // write fails (e.g. another git process holds the config lock), so the remote is never
+    // left half rewritten
     let redact = |e: String| crate::commands::redact_credentials(&e);
-    git::run_verbose(dir, &["remote", "set-url", &name, &new_url]).map_err(redact)?;
-    for (old, new) in push_changes {
-        let pat = exact_value_regex(&old);
-        git::run_verbose(dir, &["remote", "set-url", "--push", &name, &new, &pat])
-            .map_err(redact)?;
+    let set = |push: bool, value: &str, current: &str| -> Result<(), String> {
+        if push {
+            let pat = exact_value_regex(current);
+            git::run_verbose(dir, &["remote", "set-url", "--push", &name, value, &pat])
+        } else {
+            git::run_verbose(dir, &["remote", "set-url", &name, value])
+        }
+        .map(drop)
+        .map_err(redact)
+    };
+    let mut changes = vec![(false, urls[0].clone(), new_url.clone())];
+    changes.extend(push_changes.into_iter().map(|(o, n)| (true, o, n)));
+    for (i, (push, old, new)) in changes.iter().enumerate() {
+        if let Err(e) = set(*push, new, old) {
+            let undo: Vec<String> = changes[..i]
+                .iter()
+                .rev()
+                .filter_map(|(push, old, new)| set(*push, old, new).err())
+                .collect();
+            return Err(if undo.is_empty() {
+                format!("{e}\n未做任何改动。")
+            } else {
+                format!(
+                    "{e}\n撤销已做的修改也失败了，请检查 remote {name} 的 URL：{}",
+                    undo.join("; ")
+                )
+            });
+        }
     }
     Ok(new_url)
 }
@@ -2733,10 +2778,10 @@ mod tests {
         );
         // missing lines are inserted after the Host line with the block's indentation;
         // the block ends at Match
-        let text = "Host x gh\n\tUser git\n\tIdentityFile ~/.ssh/id\nMatch host y\n  Port 22\n";
+        let text = "Host gh\n\tUser git\n\tIdentityFile ~/.ssh/id\nMatch host y\n  Port 22\n";
         assert_eq!(
             set_port_443(text, 1, "gh").unwrap(),
-            "Host x gh\n\tHostName ssh.github.com\n\tPort 443\n\tUser git\n\tIdentityFile ~/.ssh/id\nMatch host y\n  Port 22\n"
+            "Host gh\n\tHostName ssh.github.com\n\tPort 443\n\tUser git\n\tIdentityFile ~/.ssh/id\nMatch host y\n  Port 22\n"
         );
         // only HostName present: Port inserted after the Host line
         let text = "# c\nHost gh\n  HostName github.com\n";
@@ -2757,6 +2802,9 @@ mod tests {
         assert!(set_port_443("Host other\n", 1, "gh").is_err());
         assert!(set_port_443("Host gh\n", 2, "gh").is_err());
         assert!(set_port_443("Host gh\n", 0, "gh").is_err());
+        // a block shared with other aliases or patterns is refused
+        assert!(set_port_443("Host x gh\n  User git\n", 1, "gh").is_err());
+        assert!(set_port_443("Host gh *.corp\n", 1, "gh").is_err());
     }
 
     #[test]

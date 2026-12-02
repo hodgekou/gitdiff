@@ -92,12 +92,15 @@ export interface AddResult {
   publicKey: string;
 }
 
-/** A repository remote and the SSH host it goes through. */
+/** A repository remote and the SSH host `git push` to it goes through. */
 export interface RepoRemote {
   name: string;
-  /** fetch URL as configured (before any insteadOf rewriting); credentials in it are redacted ("https://***@…") */
+  /** the URL `git push <name>` uses (`git remote get-url --push`: pushurl if set, else url, after insteadOf /
+   *  pushInsteadOf); credentials in it are redacted ("https://***@…"). With several push URLs: the first one, and
+   *  kind is "other" (a refused push to it is not diagnosed). */
   url: string;
-  /** "ssh": git@<host>:owner/repo or ssh://git@<host>[:port]/owner/repo; "https": https://github.com/…; else "other" */
+  /** of `url` — "ssh": git@<host>:owner/repo or ssh://git@<host>[:port]/owner/repo; "https": https://github.com/…;
+   *  else "other" */
   kind: "ssh" | "https" | "other";
   /** ssh: the host part of the URL (an alias or github.com) */
   host: string | null;
@@ -124,7 +127,8 @@ export const ssh = {
   /** chmod 600 the key SSH refused for this host (Unix; only a key in that host's identityFiles), then probe. */
   fixKeyPermissions: (alias: string) => invoke<SshHost>("ssh_fix_key_permissions", { alias }),
   /** In the host's own Host block: HostName ssh.github.com, Port 443 (replacing / adding those lines), then probe.
-   *  Not for the implicit github.com entry (source null). */
+   *  Not for the implicit github.com entry (source null), nor for a Host line that also names other aliases or
+   *  patterns (refused: the change would redirect them too). */
   usePort443: (alias: string) => invoke<SshHost>("ssh_use_port_443", { alias }),
   /** Windows: start the ssh-agent service (asks for elevation). Error elsewhere. */
   startAgent: () => invoke<void>("ssh_start_agent"),
@@ -133,7 +137,8 @@ export const ssh = {
   /** The repository's remotes. */
   repoRemotes: (repo: string) => invoke<RepoRemote[]>("ssh_repo_remotes", { repo }),
   /** Point a GitHub remote at another SSH host: `git remote set-url <remote> git@<alias>:<owner>/<repo>[.git]`
-   *  (the ".git" suffix is kept as it was; a separate pushurl is rewritten the same way). Returns the new URL. */
+   *  (the ".git" suffix is kept as it was; every pushurl that points at GitHub is rewritten the same way). All or
+   *  nothing: if a write fails, the ones already made are undone. Returns the new URL. */
   setRemoteHost: (repo: string, remote: string, alias: string) =>
     invoke<string>("ssh_set_remote_host", { repo, remote, alias }),
 };

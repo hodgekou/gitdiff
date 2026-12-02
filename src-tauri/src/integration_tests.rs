@@ -1728,6 +1728,26 @@ fn ssh_remote_host_rewrites_url_and_pushurls() {
         &["remote", "add", "tok", "https://user:secret@github.com/o/r"],
     );
 
+    // fetch from GitHub, push somewhere else: the push destination is what gets described
+    sh(&dir, &["remote", "add", "split", "git@github.com:o/r.git"]);
+    sh(
+        &dir,
+        &["remote", "set-url", "--push", "split", "git@lab:o/r.git"],
+    );
+    // pushInsteadOf turns an https remote into an SSH push through an alias
+    sh(
+        &dir,
+        &["remote", "add", "pi", "https://github.com/pi/r.git"],
+    );
+    sh(
+        &dir,
+        &[
+            "config",
+            "url.git@gh-work:pi/.pushInsteadOf",
+            "https://github.com/pi/",
+        ],
+    );
+
     let remotes = crate::ssh::repo_remotes_in(&ctx, &dir).unwrap();
     let j = serde_json::to_value(&remotes).unwrap();
     let by = |n: &str| {
@@ -1738,9 +1758,18 @@ fn ssh_remote_host_rewrites_url_and_pushurls() {
             .unwrap()
             .clone()
     };
+    // two push URLs: not tied to one destination
     assert_eq!(
         by("origin"),
-        serde_json::json!({"name":"origin","url":"https://github.com/Owner/repo.git","kind":"https","host":null,"owner":"Owner","repo":"repo"})
+        serde_json::json!({"name":"origin","url":"git@gh-443:Owner/repo","kind":"other","host":null,"owner":null,"repo":null})
+    );
+    assert_eq!(
+        by("split"),
+        serde_json::json!({"name":"split","url":"git@lab:o/r.git","kind":"ssh","host":"lab","owner":null,"repo":null})
+    );
+    assert_eq!(
+        by("pi"),
+        serde_json::json!({"name":"pi","url":"git@gh-work:pi/r.git","kind":"ssh","host":"gh-work","owner":"pi","repo":"r"})
     );
     assert_eq!(
         by("lab"),

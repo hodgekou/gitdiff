@@ -96,10 +96,9 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
         "action" => val(block_on(c::action(arg(a, "repo")?, arg(a, "action")?))),
         "ssh_list" => val(block_on(ssh::ssh_list(arg(a, "refresh")?))),
         "ssh_verify" => val(block_on(ssh::ssh_verify(arg(a, "alias")?))),
-        "ssh_add" => val(block_on(ssh::ssh_add(arg(a, "req")?))),
+        // ssh_add / ssh_fix_key_permissions / ssh_use_port_443 are not exposed: they write the
+        // real ~/.ssh (keys, config, modes), which the bridge's --root sandbox cannot confine.
         "ssh_public_key" => val(block_on(ssh::ssh_public_key(arg(a, "alias")?))),
-        "ssh_fix_key_permissions" => val(block_on(ssh::ssh_fix_key_permissions(arg(a, "alias")?))),
-        "ssh_use_port_443" => val(block_on(ssh::ssh_use_port_443(arg(a, "alias")?))),
         "ssh_repo_remotes" => val(block_on(ssh::ssh_repo_remotes(arg(a, "repo")?))),
         "ssh_set_remote_host" => val(block_on(ssh::ssh_set_remote_host(
             arg(a, "repo")?,
