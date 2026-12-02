@@ -2,8 +2,8 @@
 // Mounted once (by TabBar) via <Overlays />. Strings: src/i18n/locales/settings.ts.
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
-  Code, Download, ExternalLink, FolderGit2, FolderOpen, Info, Keyboard, LoaderCircle, Monitor, Moon, Palette, Pencil, Plus, RefreshCw,
-  RotateCcw, Settings2, ShieldCheck, SquareTerminal, Star, Sun, Terminal, Trash2, UserRound, X, type LucideIcon,
+  Code, Download, KeyRound, ExternalLink, FolderGit2, FolderOpen, Info, Keyboard, LoaderCircle, Monitor, Moon, Palette, Pencil, Plus, RefreshCw,
+  RotateCcw, Settings2, ShieldCheck, SquareTerminal, Star, Sun, Terminal, Trash2, X, type LucideIcon,
 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useShallow } from "zustand/react/shallow";
@@ -31,7 +31,7 @@ import { errMsg } from "../api/git";
 import type { CustomEditor, EditorInfo } from "../api/editors";
 import { LOCALES, LOCALE_NAMES, resolveLocale, useLocale, useT, type LanguageSetting } from "../i18n";
 import { m } from "../i18n/locales/settings";
-import AccountsSection from "./AccountsSection";
+import SshSection from "./SshSection";
 import { openCatalogLink, starSelf, useStarring } from "./appMenu";
 import "../styles/toolbar.css";
 import "../styles/settings.css";
@@ -63,7 +63,7 @@ function useModalBehavior(box: RefObject<HTMLElement | null>, onClose: () => voi
     const onKey = (e: KeyboardEvent) => {
       if (isImeKey(e)) return;
       if (document.querySelector(".dialog-backdrop .dialog:not(.gd-modal)")) return;
-      // two modals stacked (the default-account form over Settings): only the top one, last in the DOM, reacts
+      // two modals stacked (an SSH dialog over Settings): only the top one, last in the DOM, reacts
       const modals = document.querySelectorAll(".dialog-backdrop .gd-modal");
       if (box.current && modals[modals.length - 1] !== box.current) return;
       if (e.key === "Tab") trapTab(e, box.current);
@@ -208,7 +208,7 @@ const NAV_META: Record<SettingsPage, { icon: LucideIcon; label: MsgKey }> = {
   appearance: { icon: Palette, label: "navAppearance" },
   terminal: { icon: SquareTerminal, label: "navTerminal" },
   editors: { icon: Code, label: "navEditors" },
-  accounts: { icon: UserRound, label: "navAccounts" },
+  ssh: { icon: KeyRound, label: "navSsh" },
   security: { icon: ShieldCheck, label: "navSecurity" },
   cli: { icon: Terminal, label: "navCli" },
   shortcuts: { icon: Keyboard, label: "navShortcuts" },
@@ -218,7 +218,7 @@ const NAV = SETTINGS_PAGES.map((id) => ({ id, ...NAV_META[id] }));
 
 export default function SettingsDialog({ onClose }: { onClose: () => void }) {
   const t = useT(m);
-  // openSettings("general" | "editors" | "accounts" | "about") selects that page; a later request while open switches to it
+  // openSettings("general" | "editors" | "ssh" | "about") selects that page; a later request while open switches to it
   // (`request` changes on every request, so asking for the same page again after moving away works)
   const section = useOverlay((s) => s.section);
   const request = useOverlay((s) => s.request);
@@ -297,7 +297,7 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
             {page === "appearance" && <AppearancePage />}
             {page === "terminal" && <TerminalPage />}
             {page === "editors" && <EditorSettings />}
-            {page === "accounts" && <AccountsSection />}
+            {page === "ssh" && <SshSection />}
             {page === "security" && <SecurityPage />}
             {page === "cli" && <CliPage />}
             {page === "shortcuts" && <ShortcutsPage />}

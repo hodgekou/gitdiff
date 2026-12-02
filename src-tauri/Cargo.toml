@@ -42,6 +42,9 @@ sha2 = "0.11"
 portable-pty = "0.9"
 notify-debouncer-mini = "0.8"
 tauri-plugin-updater = "2.14.1"
+# In-process Ed25519 key generation for "add SSH connection" (no ssh-keygen, so a passphrase
+# never appears on a command line). 0.6.x is the stable line; 0.7 is still a release candidate.
+ssh-key = { version = "0.6.7", default-features = false, features = ["std", "ed25519", "encryption", "getrandom"] }
 
 [profile.release]
 codegen-units = 1

@@ -1,15 +1,16 @@
 //! Dev-only JSON dispatcher over the git commands in `commands`, used by the
 //! `gitdiff-bridge` binary (feature "bridge") so the real frontend can run in a plain
 //! browser against the real backend code for E2E testing. Only the git commands are
-//! exposed (plus the GitHub account commands): no pty, file watcher or opener.
+//! exposed (plus the SSH connection commands that need no GUI): no pty, file watcher,
+//! opener or Windows service elevation.
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 use tauri::async_runtime::block_on;
 
-use crate::accounts as acc;
 use crate::commands as c;
+use crate::ssh;
 
 fn arg<T: DeserializeOwned>(args: &Value, key: &str) -> Result<T, String> {
     serde_json::from_value(args.get(key).cloned().unwrap_or(Value::Null))
@@ -93,19 +94,18 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
             arg(a, "pattern")?,
         ))),
         "action" => val(block_on(c::action(arg(a, "repo")?, arg(a, "action")?))),
-        "accounts_list" => val(block_on(acc::accounts_list(arg(a, "refresh")?))),
-        "accounts_binding" => val(block_on(acc::accounts_binding(arg(a, "repo")?))),
-        "accounts_bind" => val(block_on(acc::accounts_bind(
+        "ssh_list" => val(block_on(ssh::ssh_list(arg(a, "refresh")?))),
+        "ssh_verify" => val(block_on(ssh::ssh_verify(arg(a, "alias")?))),
+        // ssh_add / ssh_fix_key_permissions / ssh_use_port_443 are not exposed: they write the
+        // real ~/.ssh (keys, config, modes), which the bridge's --root sandbox cannot confine.
+        "ssh_public_key" => val(block_on(ssh::ssh_public_key(arg(a, "alias")?))),
+        "ssh_repo_remotes" => val(block_on(ssh::ssh_repo_remotes(arg(a, "repo")?))),
+        "ssh_set_remote_host" => val(block_on(ssh::ssh_set_remote_host(
             arg(a, "repo")?,
-            arg(a, "req")?,
+            arg(a, "remote")?,
+            arg(a, "alias")?,
+            arg(a, "expected")?,
         ))),
-        "accounts_apply_default" => val(block_on(acc::accounts_apply_default(
-            arg(a, "repos")?,
-            arg(a, "req")?,
-            arg(a, "overwrite")?,
-        ))),
-        "accounts_unbind" => val(block_on(acc::accounts_unbind(arg(a, "repo")?))),
-        "accounts_suggest" => val(block_on(acc::accounts_suggest(arg(a, "repo")?))),
         "initial_path" => Ok(Value::Null),
         _ => Err(format!("command not exposed by the bridge: {cmd}")),
     }

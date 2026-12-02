@@ -25,9 +25,8 @@ import PrCenterBody from "./components/pr/PrCenterBody";
 import TerminalPanel from "./components/TerminalPanel";
 import StatusBar from "./components/StatusBar";
 import Welcome from "./components/Welcome";
-import BindDialogHost from "./components/BindDialog";
 import BranchCleanupHost from "./components/BranchCleanupDialog";
-import { loadAccounts } from "./store/accounts";
+import SshDialogHost from "./components/SshDialogs";
 import { starSelf } from "./components/appMenu";
 import { isMac, openSettings, routeSelectAll, routeUndo, useShortcuts } from "./components/shortcuts";
 import { checkForUpdates, dismissUpdatePrompt, installUpdate, startupUpdateCheck, useUpdates } from "./store/updates";
@@ -114,10 +113,7 @@ async function boot() {
     const st = useRepos.getState();
     if (!st.active && st.tabs.length) setActive(st.tabs.includes(wantActive ?? "") ? wantActive : st.tabs[0]);
   }
-  // Low priority, after the repos: detect GitHub accounts (ssh probes, a few seconds) so the toolbar's
-  // account menu and the "bind this repo to @x?" suggestion have data.
-  window.setTimeout(() => void loadAccounts(), 1500);
-  // Low priority, after startup repo restoration & account probes settle: hydrate any cached update
+  // Low priority, after startup repo restoration settles: hydrate any cached update
   // and (when autoUpdate is enabled) check & pre-download in the background without interrupting Git.
   window.setTimeout(() => void startupUpdateCheck(), 3000);
 }
@@ -227,7 +223,7 @@ function UpdateReadyBanner() {
   const t = useT(m);
   if (phase !== "ready" || !update || dismissedVersion === update.version) return null;
   return (
-    <div className="op-banner acc-banner update-banner" role="status">
+    <div className="op-banner info-banner update-banner" role="status">
       <Download size={16} aria-hidden />
       <span>{t("updateBannerReady", { version: update.version })}</span>
       <span className="spacer" />
@@ -309,8 +305,8 @@ export default function App() {
       </div>
       {!active && <Welcome />}
       <StatusBar />
-      <BindDialogHost />
       <BranchCleanupHost />
+      <SshDialogHost />
       <UiLayer />
     </div>
   );

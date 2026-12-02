@@ -1,4 +1,4 @@
-// Text produced by the pure helpers in src/lib (format, operation, accountsView, settingsSchema).
+// Text produced by the pure helpers in src/lib (format, operation, settingsSchema).
 import { defineMessages } from "../index.ts";
 
 export const m = defineMessages({
@@ -19,39 +19,6 @@ export const m = defineMessages({
     opBisect: "bisect",
     opAbort: "中止",
     opEndBisect: "结束 bisect",
-
-    // accountsView.ts — toolbar badge
-    applyApplied: "已将 {n} 个仓库绑定到 @{login}",
-    applyBound: "{n} 个已绑定其他账号，保持不变",
-    applyOtherOwner: "{n} 个属于你的其他账号，保持不变（可在工具栏单独绑定）",
-    applyNoGithub: "{n} 个没有 GitHub 远程，已跳过",
-    applyExcluded: "{n} 个你手动解除过绑定，已跳过",
-    applyOwnIdentity: "{n} 个单独设置了提交身份（user.name / user.email），保持不变",
-    applyUndetected: "{n} 个暂未处理：有 SSH 别名没有通过验证，无法确认仓库不属于你的其他账号",
-    applyMore: "… 以及另外 {n} 个",
-    applyError: "{n} 个处理失败",
-    badgeUnbound: "未绑定账号",
-    badgeUnboundTitle: "此仓库未绑定 GitHub 账号\n点击绑定，提交时会校验作者邮箱",
-    badgeOkTitle: "已绑定 {who}（SSH 别名 {alias}）\n提交身份：{identity}",
-    badgeMismatch: "提交身份与绑定账号不一致",
-    badgeBadTitle: "绑定 {who} 的配置有问题：\n{problems}\n当前提交身份：{identity}\n点击修正",
-    noName: "（未设置姓名）",
-    noEmail: "未设置邮箱",
-    // accountsView.ts — SSH probe status
-    probeOk: "已连接",
-    probeDenied: "认证被拒绝",
-    probeHostkey: "主机密钥未确认",
-    probeUnreachable: "无法连接",
-    probeError: "出错",
-    // accountsView.ts — bind form
-    noreplyHint: "建议使用 noreply 邮箱，避免公开真实邮箱",
-    noreplyUnavailable: "无法获取 noreply 邮箱（网络或 GitHub API 不可用），请手动填写。建议使用 noreply 邮箱，避免公开真实邮箱",
-    bindNoAccount: "请选择账号",
-    bindNoAlias: "请选择 SSH 别名",
-    bindNoName: "请填写提交姓名",
-    bindBadName: "提交姓名不能以 - 开头，不能包含 < > 或换行，最多 200 个字符",
-    bindNoEmail: "请填写提交邮箱",
-    bindBadEmail: "提交邮箱格式不正确",
 
     // settingsSchema.ts — custom editor validation
     editorNoName: "请填写名称",
@@ -78,35 +45,6 @@ export const m = defineMessages({
     opAbort: "Abort",
     opEndBisect: "End bisect",
 
-    applyApplied: "Bound {n} repositories to @{login}",
-    applyBound: "{n} already bound to an account, left as they are",
-    applyOtherOwner: "{n} belong to another of your accounts, left as they are (bind them from the toolbar)",
-    applyNoGithub: "{n} have no GitHub remote, skipped",
-    applyExcluded: "{n} you unbound by hand, skipped",
-    applyOwnIdentity: "{n} have a commit identity of their own (user.name / user.email), left as they are",
-    applyUndetected: "{n} left for now: an SSH alias did not authenticate, so they may belong to another of your accounts",
-    applyMore: "… and {n} more",
-    applyError: "{n} failed",
-    badgeUnbound: "No account",
-    badgeUnboundTitle: "This repository isn't bound to a GitHub account\nClick to bind one; commits will then check the author email",
-    badgeOkTitle: "Bound to {who} (SSH alias {alias})\nCommit identity: {identity}",
-    badgeMismatch: "The commit identity doesn't match the bound account",
-    badgeBadTitle: "The binding to {who} has problems:\n{problems}\nCurrent commit identity: {identity}\nClick to fix",
-    noName: "(no name set)",
-    noEmail: "no email set",
-    probeOk: "Connected",
-    probeDenied: "Authentication denied",
-    probeHostkey: "Host key not confirmed",
-    probeUnreachable: "Unreachable",
-    probeError: "Error",
-    noreplyHint: "Use the noreply email to keep your real address private",
-    noreplyUnavailable: "Couldn't get the noreply email (network or GitHub API unavailable). Enter it manually. Use the noreply email to keep your real address private",
-    bindNoAccount: "Choose an account",
-    bindNoAlias: "Choose an SSH alias",
-    bindNoName: "Enter a commit name",
-    bindBadName: "The commit name can't start with -, contain <, > or line breaks, or exceed 200 characters",
-    bindNoEmail: "Enter a commit email",
-    bindBadEmail: "The commit email is not valid",
 
     editorNoName: "Enter a name",
     editorNameTooLong: "The name can't be longer than {max} characters",

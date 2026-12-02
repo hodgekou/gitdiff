@@ -1,5 +1,5 @@
-// Strings of the settings dialog, the GitHub accounts page and the shortcut-help modal
-// (SettingsDialog.tsx, AccountsSection.tsx).
+// Strings of the settings dialog and the shortcut-help modal (SettingsDialog.tsx).
+// The SSH connections page has its own table (locales/ssh.ts).
 import { defineMessages } from "../index.ts";
 
 export const m = defineMessages({
@@ -13,7 +13,7 @@ export const m = defineMessages({
     navAppearance: "外观",
     navTerminal: "终端",
     navEditors: "编辑器 / IDE",
-    navAccounts: "GitHub 账号",
+    navSsh: "SSH 连接",
     navSecurity: "安全",
     navCli: "命令行工具",
     navShortcuts: "快捷键",
@@ -139,34 +139,6 @@ export const m = defineMessages({
     add: "添加",
     save: "保存",
 
-    // accounts
-    accountsDesc: "从 SSH 配置的 Host 别名检测，用于按仓库绑定提交身份",
-    sshConfig: "SSH 配置：{path}",
-    noSshConfig: "未找到 SSH 配置文件",
-    probing: "正在逐个连接 GitHub 验证 SSH 别名（最多约 8 秒）…",
-    groupDefault: "默认账号",
-    defaultDesc: "没有单独绑定的 GitHub 仓库自动使用这个账号，不用逐个仓库设置",
-    noDefault: "未设置默认账号",
-    noDefaultHint: "在下方的账号上点「设为默认」",
-    defaultMissing: "未检测到",
-    defaultMissingTip: "当前没有检测到这个账号的 SSH 别名，自动绑定已暂停",
-    applyAll: "应用到所有仓库",
-    applyAllTip: "把默认账号绑定到所有已打开和最近打开的仓库",
-    editDefault: "修改",
-    clearDefault: "取消默认账号",
-    setDefault: "设为默认",
-    isDefault: "默认",
-    groupAccounts: "已检测到的账号",
-    noAccounts: "未检测到可用的 GitHub 账号",
-    noAccountsHint: "按下方说明添加 Host 别名后点「重新检测」",
-    aliases: "别名",
-    defaultAlias: "绑定时默认使用",
-    keys: "密钥",
-    groupFailed: "未通过验证的别名",
-    howToAdd: "如何添加账号",
-    howToAddText:
-      "在 ~/.ssh/config 中为每个 GitHub 账号加一个 Host 别名（HostName 为 github.com，IdentityFile 指向该账号的密钥），并把公钥添加到对应 GitHub 账号，然后点「重新检测」。",
-
     // security
     groupTrusted: "受信任的仓库",
     trustedDesc: "这些仓库的配置会让 git 运行外部程序（hook、fsmonitor 等），你已允许打开",
@@ -214,7 +186,7 @@ export const m = defineMessages({
     navAppearance: "Appearance",
     navTerminal: "Terminal",
     navEditors: "Editors / IDEs",
-    navAccounts: "GitHub Accounts",
+    navSsh: "SSH connections",
     navSecurity: "Security",
     navCli: "Command Line",
     navShortcuts: "Shortcuts",
@@ -335,32 +307,6 @@ export const m = defineMessages({
     add: "Add",
     save: "Save",
 
-    accountsDesc: "Detected from Host aliases in your SSH config; used to bind a commit identity per repository",
-    sshConfig: "SSH config: {path}",
-    noSshConfig: "No SSH config file found",
-    probing: "Verifying each SSH alias against GitHub (up to about 8 s)…",
-    groupDefault: "Default account",
-    defaultDesc: "GitHub repositories without a binding of their own use this account, so you don't set it per repository",
-    noDefault: "No default account",
-    noDefaultHint: "Click “Set as default” on an account below",
-    defaultMissing: "Not detected",
-    defaultMissingTip: "No SSH alias for this account is detected right now; automatic binding is paused",
-    applyAll: "Apply to all repositories",
-    applyAllTip: "Bind the default account to every open and recently opened repository",
-    editDefault: "Edit",
-    clearDefault: "Remove the default account",
-    setDefault: "Set as default",
-    isDefault: "Default",
-    groupAccounts: "Detected accounts",
-    noAccounts: "No usable GitHub accounts found",
-    noAccountsHint: "Add a Host alias as described below, then click “Rescan”",
-    aliases: "Aliases",
-    defaultAlias: "Used by default when binding",
-    keys: "Keys",
-    groupFailed: "Aliases that failed verification",
-    howToAdd: "How to add an account",
-    howToAddText:
-      "In ~/.ssh/config, add a Host alias for each GitHub account (HostName github.com, IdentityFile pointing to that account's key), add the public key to the matching GitHub account, then click “Rescan”.",
 
     groupTrusted: "Trusted repositories",
     trustedDesc: "Their own config makes git run external programs (hooks, fsmonitor, …), and you allowed opening them",

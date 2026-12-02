@@ -1,4 +1,3 @@
-mod accounts;
 #[cfg(feature = "bridge")]
 pub mod bridge;
 mod cleanup;
@@ -13,6 +12,7 @@ mod links;
 mod menu;
 mod pr;
 mod pty;
+mod ssh;
 mod updater;
 mod validate;
 mod watcher;
@@ -120,12 +120,16 @@ pub fn run() {
             git::cancel_network,
             git::system_info,
             pty::pty_kill_all,
-            accounts::accounts_list,
-            accounts::accounts_binding,
-            accounts::accounts_bind,
-            accounts::accounts_apply_default,
-            accounts::accounts_unbind,
-            accounts::accounts_suggest,
+            ssh::ssh_list,
+            ssh::ssh_verify,
+            ssh::ssh_add,
+            ssh::ssh_public_key,
+            ssh::ssh_fix_key_permissions,
+            ssh::ssh_use_port_443,
+            ssh::ssh_start_agent,
+            ssh::ssh_open_github,
+            ssh::ssh_repo_remotes,
+            ssh::ssh_set_remote_host,
             updater::update_status,
             updater::update_check,
             updater::update_download,

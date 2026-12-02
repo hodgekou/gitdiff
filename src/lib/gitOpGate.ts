@@ -4,9 +4,8 @@
 // Once the user confirms installation and the final `activeGitOps()` check reports idle,
 // `tryLockForUpdate` synchronously closes admission before `await install()` starts:
 // - repo op queues (`run`)
-// - global Git ops (`trackGlobalGitOp`: clone, worktree, PR fetch, apply-default-to-all)
+// - global Git ops (`trackGlobalGitOp`: clone, worktree, PR fetch)
 // - periodic `backgroundFetch`
-// - automatic `applyDefaultAccount`
 // Any non-installed outcome or error unlocks admission via `unlockForUpdate`.
 
 export interface GitOpGate {
