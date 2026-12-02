@@ -41,11 +41,11 @@ pub struct CleanupScan {
     pub base_refs: Vec<String>,
     pub branches: Vec<CleanupBranch>,
     /// Configured remotes (`git remote`).
-    /// Remotes whose branches can be cleaned up (see `cleanable_remotes`).
     pub remotes: Vec<String>,
     /// The remote `git push` uses for the current branch (`branch.<name>.pushRemote`,
     /// `remote.pushDefault`, `branch.<name>.remote`), else `remote.pushDefault`.
     pub push_remote: Option<String>,
+    pub head_upstream: Option<String>,
 }
 
 /// Never deleted on a remote, whatever the caller asks for (the frontend filters them too).
@@ -62,6 +62,14 @@ fn remote_of<'a>(rest: &str, remotes: &'a [String]) -> Option<&'a String> {
             rest.len() > r.len() && rest.starts_with(r.as_str()) && rest.as_bytes()[r.len()] == b'/'
         })
         .max_by_key(|r| r.len())
+}
+
+// A fetch pattern can name refs below this namespace, including through a broader wildcard.
+fn overlaps_namespace(pattern: &str, namespace: &str) -> bool {
+    pattern.starts_with(namespace)
+        || pattern
+            .split_once('*')
+            .is_some_and(|(prefix, _)| namespace.starts_with(prefix))
 }
 
 /// Remotes whose remote-tracking refs map 1:1 onto their branches: the default fetch refspec
@@ -95,9 +103,13 @@ fn cleanable_remotes(config: &str, remotes: &[String]) -> Vec<String> {
             for (name, spec) in &specs {
                 if *spec == standard && name == *r {
                     has_standard = true;
-                } else if spec
-                    .split_once(':')
-                    .is_some_and(|(_, dst)| dst.starts_with(&prefix))
+                } else if (name == *r && spec.starts_with('^'))
+                    || spec.split_once(':').is_some_and(|(src, dst)| {
+                        overlaps_namespace(dst, &prefix)
+                            || (name == *r
+                                && (!src.starts_with("refs/")
+                                    || overlaps_namespace(src, "refs/heads/")))
+                    })
                 {
                     return false;
                 }
@@ -120,6 +132,9 @@ fn parse_branches(out: &str, all: &[String], cleanable: &[String]) -> Vec<Cleanu
                 return None;
             }
             let full = f[0];
+            if full.contains(char::REPLACEMENT_CHARACTER) {
+                return None;
+            }
             let (kind, name, remote) = if let Some(n) = full.strip_prefix("refs/heads/") {
                 ("local", n.to_string(), None)
             } else {
@@ -167,7 +182,6 @@ fn base_refs(branches: &[CleanupBranch]) -> (Option<String>, Vec<String>) {
 fn remote_names(repo: &Path) -> CmdResult<Vec<String>> {
     Ok(git::run(repo, &["remote"])?
         .lines()
-        .map(str::trim)
         .filter(|l| !l.is_empty())
         .map(String::from)
         .collect())
@@ -180,11 +194,59 @@ fn cleanable(repo: &Path, all: &[String]) -> Vec<String> {
     )
     .unwrap_or_default();
     cleanable_remotes(&config, all)
+        .into_iter()
+        .filter(|rm| v::remote(rm).is_ok() && !rm.contains(char::REPLACEMENT_CHARACTER))
+        .filter(|rm| same_push_destination(repo, rm))
+        .collect()
 }
 
-fn scan(repo: &Path) -> CmdResult<CleanupScan> {
+// Compare effective URLs (including Git rewrites) without logging either URL.
+fn same_push_destination(repo: &Path, remote: &str) -> bool {
+    let urls = |args: &[&str]| {
+        git::exec(repo, args, None)
+            .ok()
+            .filter(|out| out.code == 0)
+            .map(|out| out.stdout)
+    };
+    let Some(fetch) = urls(&["remote", "get-url", "--all", remote]) else {
+        return false;
+    };
+    let Some(url) = fetch.strip_suffix(b"\n") else {
+        return false;
+    };
+    !url.is_empty()
+        && !url.contains(&b'\n')
+        && urls(&["remote", "get-url", "--push", "--all", remote]).as_ref() == Some(&fetch)
+}
+
+pub(crate) fn fetch_for_cleanup(repo: &Path) -> CmdResult<String> {
+    for rm in cleanable(repo, &remote_names(repo)?) {
+        let mapping = format!("+refs/heads/*:refs/remotes/{rm}/*");
+        git::run(
+            repo,
+            &[
+                "fetch",
+                "--no-tags",
+                "--no-prune-tags",
+                "--no-recurse-submodules",
+                "--prune",
+                "--refmap=",
+                &rm,
+                &mapping,
+            ],
+        )
+        .map_err(|e| redact_credentials(&e))?;
+    }
+    Ok(String::new())
+}
+
+fn scan(repo: &Path, include_remotes: bool) -> CmdResult<CleanupScan> {
     let all = remote_names(repo)?;
-    let remotes = cleanable(repo, &all);
+    let remotes = if include_remotes {
+        cleanable(repo, &all)
+    } else {
+        Vec::new()
+    };
     let out = git::run(
         repo,
         &["for-each-ref", SCAN_FORMAT, "refs/heads", "refs/remotes"],
@@ -203,41 +265,44 @@ fn scan(repo: &Path) -> CmdResult<CleanupScan> {
                 "refs/remotes",
             ],
         )?;
-        merged.extend(list.lines().map(|l| l.trim().to_string()));
+        merged.extend(list.lines().map(str::to_string));
     }
     for b in &mut branches {
         b.merged = merged.contains(&b.full);
     }
     // Where `git push` goes from the current branch, as git resolves it.
-    let head_push = git::try_run(
+    let heads = git::run(
         repo,
         &[
             "for-each-ref",
-            "--format=%(HEAD)%00%(push:remotename)",
+            "--format=%(HEAD)%00%(push:remotename)%00%(upstream)",
             "refs/heads",
         ],
-    )
-    .and_then(|out| {
-        out.lines()
-            .find_map(|l| l.strip_prefix("*\0").map(|r| r.trim().to_string()))
-    });
-    let push_remote = head_push
+    )?;
+    let (push, upstream) = heads
+        .lines()
+        .find_map(|line| line.strip_prefix("*\0")?.split_once('\0'))
+        .unwrap_or_default();
+    let push_remote = Some(push.to_string())
         .filter(|s| !s.is_empty())
-        .or_else(|| git::try_run(repo, &["config", "--get", "remote.pushDefault"]))
-        .map(|s| s.trim().to_string())
+        .or_else(|| {
+            git::try_run(repo, &["config", "--get", "remote.pushDefault"])
+                .map(|s| s.trim_end_matches(['\r', '\n']).to_string())
+        })
         .filter(|s| !s.is_empty());
     Ok(CleanupScan {
         base,
         base_refs: refs,
-        remotes,
+        remotes: all,
+        head_upstream: Some(upstream.to_owned()).filter(|s| !s.is_empty()),
         push_remote,
         branches,
     })
 }
 
 #[tauri::command]
-pub async fn cleanup_scan(repo: String) -> CmdResult<CleanupScan> {
-    blocking(move || scan(&v::dir(&repo)?)).await
+pub async fn cleanup_scan(repo: String, include_remotes: bool) -> CmdResult<CleanupScan> {
+    blocking(move || scan(&v::dir(&repo)?, include_remotes)).await
 }
 
 #[derive(Deserialize, Debug)]
@@ -305,41 +370,77 @@ fn delete_remote(
     // `<remote>/<x>` must mean the remote's `refs/heads/<x>`, or the wrong branch could go.
     if !cleanable(repo, &remote_names(repo)?).contains(&rm) {
         return Err(format!(
-            "远端 {rm} 的 fetch 映射不是默认的 refs/heads/*，不能批量清理"
+            "远端 {rm} 无法安全地将已扫描的分支映射到推送目标，不能批量清理"
         ));
     }
     let mut results = Vec::with_capacity(branches.len());
     let mut checked = Vec::with_capacity(branches.len());
-    for b in branches {
-        let name = v::refspec_part(&b.name)?;
+    for (index, b) in branches.iter().enumerate() {
+        // These names always appear inside a fully qualified destination ref. Git permits
+        // names such as "+release" here even though a standalone refspec cannot use them.
+        let name = v::refspec_part(&b.name).or_else(|error| {
+            if b.name.len() <= 1024
+                && git::try_run(
+                    repo,
+                    &["check-ref-format", &format!("refs/heads/{}", b.name)],
+                )
+                .is_some()
+            {
+                Ok(b.name.clone())
+            } else {
+                Err(error)
+            }
+        })?;
         let sha = v::sha(&b.sha)?;
         if PROTECTED.contains(&name.as_str()) {
-            results.push(DeleteResult {
-                name,
-                ok: false,
-                message: Some("受保护分支，未删除".into()),
-            });
+            results.push((
+                index,
+                DeleteResult {
+                    name,
+                    ok: false,
+                    message: Some("受保护分支，未删除".into()),
+                },
+            ));
         } else {
-            checked.push((name, sha));
+            checked.push((index, name, sha));
         }
     }
-    for chunk in checked.chunks(PUSH_CHUNK) {
+    let mut remaining = checked.as_slice();
+    while !remaining.is_empty() {
+        let (chunk, rest) = remaining.split_at(remaining.len().min(PUSH_CHUNK));
         // `--force-with-lease=<ref>:<sha>`: a branch someone pushed to since the scan is
         // rejected ("stale info") instead of deleted. Full refs: a same-named tag is never hit.
         let leases: Vec<String> = chunk
             .iter()
-            .map(|(n, sha)| format!("--force-with-lease=refs/heads/{n}:{sha}"))
+            .map(|(_, n, sha)| format!("--force-with-lease=refs/heads/{n}:{sha}"))
             .collect();
         let specs: Vec<String> = chunk
             .iter()
-            .map(|(n, _)| format!(":refs/heads/{n}"))
+            .map(|(_, n, _)| format!(":refs/heads/{n}"))
             .collect();
         let mut args: Vec<&str> = vec!["push", "--porcelain"];
         args.extend(leases.iter().map(String::as_str));
         args.push(&rm);
         args.extend(specs.iter().map(String::as_str));
-        let out = git::exec(repo, &args, None).map_err(|e| redact_credentials(&e))?;
-        let names: Vec<String> = chunk.iter().map(|(n, _)| n.clone()).collect();
+        let out = match git::exec(repo, &args, None) {
+            Ok(out) => out,
+            Err(error) => {
+                let message = redact_credentials(&error);
+                results.extend(remaining.iter().map(|(index, name, _)| {
+                    (
+                        *index,
+                        DeleteResult {
+                            name: name.clone(),
+                            ok: false,
+                            message: Some(message.clone()),
+                        },
+                    )
+                }));
+                break;
+            }
+        };
+        remaining = rest;
+        let names: Vec<String> = chunk.iter().map(|(_, n, _)| n.clone()).collect();
         let fallback = redact_credentials(out.stderr.trim());
         let fallback = if fallback.is_empty() {
             out.message()
@@ -350,13 +451,14 @@ fn delete_remote(
         for r in &mut chunk_results {
             r.message = r.message.as_deref().map(redact_credentials);
         }
-        results.extend(chunk_results);
+        results.extend(chunk.iter().map(|(index, _, _)| *index).zip(chunk_results));
     }
-    Ok(results)
+    results.sort_by_key(|(index, _)| *index);
+    Ok(results.into_iter().map(|(_, result)| result).collect())
 }
 
 /// Delete branches of one remote (`git push --porcelain --force-with-lease=… <remote> :refs/heads/<name>…`).
-/// One result per branch, in order; Err only when git could not run at all (or was cancelled).
+/// One result per branch in request order. Invalid requests are rejected before pushing.
 #[tauri::command]
 pub async fn delete_remote_branches(
     repo: String,
@@ -439,6 +541,12 @@ mod tests {
                       remote.mirror.fetch\n+refs/heads/*:refs/remotes/mirror/team/*\x00\
                       remote.single.fetch\n+refs/heads/main:refs/remotes/single/main\x00";
         assert_eq!(cleanable_remotes(config, &all), ["origin"]);
+        for extra in [
+            "remote.origin.fetch\n^refs/heads/private/*",
+            "remote.mirror.fetch\n+refs/*:refs/*",
+        ] {
+            assert!(cleanable_remotes(&format!("{config}{extra}\0"), &all).is_empty());
+        }
         // refs of a remote that isn't cleanable (or isn't configured) are left out
         let out = "refs/remotes/origin/a\x00x\x001\nrefs/remotes/fork/pr/1\x00y\x001\nrefs/remotes/stale/b\x00z\x001\n";
         let names: Vec<String> = parse_branches(out, &all, &cleanable_remotes(config, &all))

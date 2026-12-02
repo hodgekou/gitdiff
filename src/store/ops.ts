@@ -233,7 +233,7 @@ export async function cancelNetwork(root: string) {
 /** Actions that create commits or talk to the remote: the account they run as must be settled first. */
 const IDENTITY_ACTIONS: ReadonlySet<Action["type"]> = new Set<Action["type"]>([
   "merge", "rebase", "cherryPick", "revert", "continue", "skip", "stashPush", "createTag",
-  "fetch", "pull", "push", "pushTag", "deleteRemoteBranch", "deleteRemoteTag",
+  "fetchForCleanup", "fetch", "pull", "push", "pushTag", "deleteRemoteBranch", "deleteRemoteTag",
 ]);
 const act = async (root: string, a: Action) => {
   if (IDENTITY_ACTIONS.has(a.type)) await settleDefaultAccount(root);
@@ -1125,11 +1125,10 @@ export async function fetchAll(root: string, background = false) {
 }
 
 // ---------------------------------------------------------------- branch cleanup
-/** `fetch --all --prune` before a cleanup scan, without toasts. True when it ran and succeeded
+/** Refresh only the remote-tracking refs eligible for cleanup. True when this succeeded
  *  (or there is no remote to fetch). */
 export async function fetchForCleanup(root: string): Promise<boolean> {
-  if (!st(root)?.remotes.length) return true;
-  const ok = await run(root, m.t("fetch"), () => act(root, { type: "fetch", remote: null, prune: true }), { network: true, quiet: true });
+  const ok = await run(root, m.t("fetch"), () => act(root, { type: "fetchForCleanup" }), { network: true, quiet: true });
   if (ok) lastGitSync.set(root, Date.now());
   return ok;
 }
@@ -1174,13 +1173,22 @@ export async function deleteBranchesBulk(root: string, branches: CleanupBranch[]
         undo: () => {
           if (!deleted.length) return null;
           const list = [...deleted];
+          let restored = 0; // Keep the retry position if a later branch conflicts.
           return {
             label: cm.t("undoLabel", { n: list.length }),
             undo: async () => {
-              for (const d of list) await act(root, { type: "createBranch", name: d.name, start: d.sha, checkout: false });
+              while (restored < list.length) {
+                const d = list[restored];
+                await act(root, { type: "createBranch", name: d.name, start: d.sha, checkout: false });
+                restored++;
+              }
             },
             redo: async () => {
-              for (const d of list) await act(root, { type: "deleteBranch", name: d.name, force: true, expect: d.sha });
+              while (restored > 0) {
+                const d = list[restored - 1];
+                await act(root, { type: "deleteBranch", name: d.name, force: true, expect: d.sha });
+                restored--;
+              }
             },
           };
         },
@@ -1207,6 +1215,11 @@ export async function deleteBranchesBulk(root: string, branches: CleanupBranch[]
           return;
         }
         for (const [name, list] of byRemote) {
+          if (cancelled.has(root)) {
+            for (const b of list) set(b, false, m.t("cancelledOp", { label: cm.t("busyRemote") }));
+            onProgress((done += list.length));
+            continue;
+          }
           try {
             const res = await git.deleteRemoteBranches(root, name, list.map((b) => ({ name: shortName(b), sha: b.sha })));
             list.forEach((b, i) => set(b, res[i]?.ok ?? false, res[i]?.message ?? null));

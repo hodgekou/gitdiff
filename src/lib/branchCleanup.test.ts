@@ -22,6 +22,9 @@ const recent = day(2026, 11, 20);
 const old = day(2026, 5, 1);
 const scan: CleanupScan = {
   base: "master",
+  headUpstream: "refs/remotes/origin/current",
+  pushRemote: null,
+  remotes: ["origin", "team/fork"],
   baseRefs: ["refs/heads/master", "refs/remotes/origin/master"],
   branches: [
     br("master", recent, true),
@@ -37,7 +40,7 @@ const scan: CleanupScan = {
     br("team/fork/legacy", day(2025, 1, 1), false, "team/fork"),
   ],
 };
-const ctx: CleanupContext = { headBranch: "current", headUpstream: "origin/current", worktreeBranches: ["in-worktree"], now };
+const ctx: CleanupContext = { headBranch: "current", headUpstream: scan.headUpstream, worktreeBranches: ["in-worktree"], now };
 
 const view = (rows: { branch: CleanupBranch; skip: string | null }[]) => rows.map((r) => `${r.branch.name}${r.skip ? `:${r.skip}` : ""}`);
 
@@ -62,6 +65,7 @@ test("without a base branch nothing counts as merged", () => {
 
 test("stale cutoff is three calendar months", () => {
   assert.equal(staleCutoff(now), Math.floor(new Date(2026, 8, 2, 12).getTime() / 1000));
+  assert.equal(staleCutoff(new Date(2026, 4, 31, 12)), day(2026, 2, 28));
   assert.equal(monthsSince(day(2026, 9, 3), now), 2);
   assert.equal(monthsSince(day(2026, 9, 2), now), 3);
   assert.equal(monthsSince(day(2025, 12, 2), now), 12);
@@ -93,4 +97,15 @@ test("only the own remote's branches start selected; groups put it first", () =>
   assert.deepEqual(groupByRemote(r.remote, "team/fork").map((g) => g.remote), ["team/fork", "origin"]);
   assert.deepEqual(groupByRemote(r.remote, null).map((g) => g.remote), ["origin", "team/fork"]);
   assert.deepEqual(view(groupByRemote(r.remote, null)[0].rows), ["origin/feat/done", "origin/current:headUpstream", "origin/master:base"]);
+});
+
+test("changing cleanup rules preserves an explicit exclusion on either tab", () => {
+  const keep = "refs/remotes/origin/feat/done";
+  const overrides = new Map([[keep, false]]);
+  for (const stale of [true, false, true]) {
+    const { local, remote } = classify(scan, ctx, { merged: true, stale });
+    const selected = defaultSelection([...local, ...remote], "origin", overrides);
+    assert.equal(selected.has(keep), false);
+    assert.equal(selected.has("refs/heads/feat/done"), true);
+  }
 });

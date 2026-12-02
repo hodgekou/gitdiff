@@ -1,7 +1,7 @@
 // "清理分支" dialog (sidebar bottom button, Local / Remote section menus): fetch --prune, list the
 // branches merged into master / main or without commits for 3 months, delete the selected ones.
 // Mounted once in App; opened with openBranchCleanup(root, tab).
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
 import { AlertTriangle, ChevronDown, ChevronRight, Cloud, Laptop, LoaderCircle, Lock } from "lucide-react";
 import { errMsg, git, type CleanupBranch, type CleanupScan } from "../api/git";
@@ -43,22 +43,24 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
   const [scan, setScan] = useState<CleanupScan | null>(null);
   const [rules, setRules] = useState({ merged: true, stale: true });
   const [tab, setTab] = useState<Tab>(initialTab);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [overrides, setOverrides] = useState<Map<string, boolean>>(new Map());
   /** expanded remote groups (all collapsed at first) */
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [progress, setProgress] = useState(0);
   const [results, setResults] = useState<Map<string, ops.CleanupOutcome>>(new Map());
   const [now] = useState(() => new Date());
 
+  const fetchRequest = useRef<Promise<boolean> | null>(null);
   useEffect(() => {
     let live = true;
     void (async () => {
-      const fetched = await ops.fetchForCleanup(root);
-      if (!live) return;
-      setFetchOk(fetched);
-      setPhase("scanning");
       try {
-        const s = await git.cleanupScan(root);
+        fetchRequest.current ??= ops.fetchForCleanup(root);
+        const fetched = await fetchRequest.current;
+        if (!live) return;
+        setFetchOk(fetched);
+        setPhase("scanning");
+        const s = await git.cleanupScan(root, fetched);
         if (!live) return;
         setScan(s);
         setPhase("ready");
@@ -75,10 +77,9 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
 
   // Context from the state at scan time: the protections must not shift under the user's selection.
   const ctx = useMemo(() => {
-    const head = state?.refs.find((r) => r.kind === "local" && r.isHead) ?? null;
     return {
       headBranch: state?.head.branch ?? null,
-      headUpstream: head?.upstream ?? null,
+      headUpstream: scan?.headUpstream ?? null,
       worktreeBranches: (state?.worktrees ?? []).map((w) => w.branch).filter((b): b is string => !!b),
       now,
     };
@@ -88,10 +89,7 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
   // The remote the user pushes to; other remotes are usually shared and start unselected.
   const own = useMemo(() => (scan ? ownRemote(scan.remotes, scan.pushRemote) : null), [scan, ctx]);
 
-  // Newly matching branches start selected (rules changed / scan arrived): local ones and the own remote's.
-  useEffect(() => {
-    if (phase === "ready") setSelected(defaultSelection(deletable, own));
-  }, [deletable, own, phase === "ready"]);
+  const selected = useMemo(() => defaultSelection(deletable, own, overrides), [deletable, own, overrides]);
 
   const chosen = deletable.filter((r) => selected.has(r.branch.full));
   const nLocal = chosen.filter((r) => r.branch.kind === "local").length;
@@ -104,12 +102,7 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
     if (!busy) closeCleanup();
   };
   const toggle = (full: string, on: boolean) =>
-    setSelected((cur) => {
-      const next = new Set(cur);
-      if (on) next.add(full);
-      else next.delete(full);
-      return next;
-    });
+    setOverrides((cur) => new Map(cur).set(full, on));
 
   const start = async () => {
     const list: CleanupBranch[] = chosen.map((r) => r.branch);
@@ -125,12 +118,9 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
   const shown = list.filter((r) => r.skip === null);
   const kept = list.filter((r) => r.skip !== null);
   const setMany = (list: CleanupRow[], on: boolean) =>
-    setSelected((cur) => {
-      const next = new Set(cur);
-      for (const r of list) {
-        if (on) next.add(r.branch.full);
-        else next.delete(r.branch.full);
-      }
+    setOverrides((cur) => {
+      const next = new Map(cur);
+      for (const r of list) next.set(r.branch.full, on);
       return next;
     });
   const toggleGroup = (key: string) =>

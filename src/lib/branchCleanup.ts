@@ -20,7 +20,7 @@ export interface CleanupRow {
 export interface CleanupContext {
   /** checked-out branch of this worktree */
   headBranch: string | null;
-  /** its upstream ("origin/feat/x") */
+  /** its full upstream ref ("refs/remotes/origin/feat/x") */
   headUpstream: string | null;
   /** branches checked out in any worktree */
   worktreeBranches: readonly string[];
@@ -35,7 +35,8 @@ export interface CleanupRules {
 /** Unix seconds of "STALE_MONTHS calendar months before `now`". */
 export function staleCutoff(now: Date, months = STALE_MONTHS): number {
   const d = new Date(now.getTime());
-  d.setMonth(d.getMonth() - months);
+  const lastDay = new Date(d.getFullYear(), d.getMonth() - months + 1, 0).getDate();
+  d.setMonth(d.getMonth() - months, Math.min(d.getDate(), lastDay));
   return Math.floor(d.getTime() / 1000);
 }
 
@@ -51,7 +52,7 @@ function skipReason(b: CleanupBranch, base: string | null, ctx: CleanupContext):
   if (b.kind === "local") {
     if (n === ctx.headBranch) return "head";
     if (ctx.worktreeBranches.includes(n)) return "worktree";
-  } else if (ctx.headUpstream && b.name === ctx.headUpstream) {
+  } else if (ctx.headUpstream && b.full === ctx.headUpstream) {
     return "headUpstream";
   }
   return null;
@@ -90,9 +91,12 @@ export function ownRemote(remotes: readonly string[], pushRemote: string | null)
 
 /** Initially selected: every deletable local branch, and the deletable branches of `own` only
  *  (other remotes are usually shared: their branches are listed but must be ticked by hand). */
-export function defaultSelection(rows: readonly CleanupRow[], own: string | null): Set<string> {
+export function defaultSelection(rows: readonly CleanupRow[], own: string | null, overrides?: ReadonlyMap<string, boolean>): Set<string> {
   return new Set(
-    rows.filter((r) => r.skip === null && (r.branch.kind === "local" || (own !== null && r.branch.remote === own))).map((r) => r.branch.full),
+    rows.filter(({ branch, skip }) => {
+      const selected = overrides?.get(branch.full) ?? (branch.kind === "local" || (own !== null && branch.remote === own));
+      return skip === null && selected;
+    }).map(({ branch }) => branch.full),
   );
 }
 
