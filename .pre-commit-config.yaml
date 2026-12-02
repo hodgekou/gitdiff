@@ -1,0 +1,112 @@
+# Local checks that catch what CI would, before a commit or a push leaves the machine.
+#
+# Install once:             brew install pre-commit shellcheck actionlint && pre-commit install
+# Run the commit checks:    pre-commit run --all-files
+# Run the push checks:      pre-commit run --all-files --hook-stage pre-push
+# Skip them in a pinch:     git commit --no-verify / git push --no-verify (CI still runs everything)
+#
+# Before a commit only the quick checks run, when the commit touches what they cover. The
+# frontend build and tests, clippy and the Rust tests run before a push, when the pushed commits
+# touch what they cover. They need `npm ci` to have been run once, and bash, so on Windows run
+# them from Git Bash. A commit that only deletes files triggers none of the path-based checks;
+# run the push checks by hand after such a change.
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
+
+repos:
+  # Housekeeping that CI does not check. The two fixers rewrite the file and stop the commit;
+  # `git add` the fix and commit again. Some of these hooks would also run before a push unless
+  # told otherwise, hence the explicit stages.
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+        stages: [pre-commit]
+      - id: end-of-file-fixer
+        stages: [pre-commit]
+      - id: check-yaml
+        stages: [pre-commit]
+      - id: check-json
+        stages: [pre-commit]
+      - id: check-toml
+        stages: [pre-commit]
+      - id: check-merge-conflict
+        stages: [pre-commit]
+      - id: check-added-large-files
+        args: [--maxkb=2048]
+        stages: [pre-commit]
+      - id: detect-private-key
+        stages: [pre-commit]
+
+  - repo: local
+    hooks:
+      # ---- Before a commit ----
+
+      # The "cargo fmt" step of the check job.
+      - id: cargo-fmt
+        name: cargo fmt --check
+        entry: cargo fmt --manifest-path src-tauri/Cargo.toml --all --check
+        language: system
+        files: ^src-tauri/.*\.rs$
+        pass_filenames: false
+
+      # The "npm run typecheck" step of the check job. The JSON under src/ is imported by the
+      # TypeScript (resolveJsonModule), so a change to it is type-checked too.
+      - id: typecheck
+        name: npm run typecheck
+        entry: npm run typecheck
+        language: system
+        files: ^(src/.*\.(tsx?|json)|tsconfig\.json|package(-lock)?\.json)$
+        pass_filenames: false
+
+      # The "check (scripts)" job runs ShellCheck on scripts/*.sh and bin/gd.
+      - id: shellcheck
+        name: shellcheck
+        entry: shellcheck
+        language: system
+        files: ^(scripts/[^/]+\.sh|bin/gd)$
+
+      # Not in CI: catches mistakes in a workflow before it runs.
+      - id: actionlint
+        name: actionlint
+        entry: actionlint
+        language: system
+        files: ^\.github/workflows/[^/]+\.ya?ml$
+
+      # ---- Before a push ----
+
+      # The "npm test" step of the check job.
+      - id: npm-test
+        name: npm test
+        entry: npm test
+        language: system
+        files: ^(src/|package(-lock)?\.json$)
+        pass_filenames: false
+        stages: [pre-push]
+
+      # The "npm run build" step of the check job: tsc and the Vite build, a few seconds.
+      - id: npm-build
+        name: npm run build
+        entry: npm run build
+        language: system
+        files: ^(src/|index\.html$|vite\.config\.ts$|tsconfig\.json$|package(-lock)?\.json$)
+        pass_filenames: false
+        stages: [pre-push]
+
+      # The two clippy runs and cargo test of the check job. The Rust code embeds two JSON
+      # files from src/ with include_str!, and tauri.conf.json reads the version from
+      # package.json, so those trigger it too. Tauri's build script needs the frontend build
+      # in dist/, so it is built first when it is missing.
+      - id: cargo-clippy-and-test
+        name: cargo clippy (both feature sets) and cargo test
+        entry: >-
+          bash -c '{ [ -d dist ] || npm run build; }
+          && cd src-tauri
+          && cargo clippy --locked --all-targets -- -D warnings
+          && cargo clippy --locked --all-targets --features bridge -- -D warnings
+          && cargo test --locked'
+        language: system
+        files: ^(src-tauri/|src/lib/products\.json$|src/i18n/locales/menu\.json$|package\.json$)
+        pass_filenames: false
+        stages: [pre-push]
