@@ -42,8 +42,9 @@ jobs:
           starved=0
           for id in $(jq -r '.jobs[] | select(.conclusion == "cancelled") | .id' <<<"$jobs"); do
             # A job's id is also its check run id.
-            if gh api "repos/$GH_REPO/check-runs/$id/annotations" --jq '.[].message' |
-              grep -qF 'was not acquired by Runner'; then
+            # Read the messages first: `gh … | grep -q` can fail under pipefail when grep stops early.
+            messages=$(gh api "repos/$GH_REPO/check-runs/$id/annotations" --jq '.[].message')
+            if grep -qF 'was not acquired by Runner' <<<"$messages"; then
               starved=$((starved + 1))
             else
               echo "job $id was cancelled for another reason; not re-running."
