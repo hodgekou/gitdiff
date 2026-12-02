@@ -11,9 +11,9 @@ use tauri_plugin_opener::OpenerExt;
 use crate::git;
 use crate::validate as v;
 
-type CmdResult<T> = Result<T, String>;
+pub(crate) type CmdResult<T> = Result<T, String>;
 
-async fn blocking<T, F>(f: F) -> CmdResult<T>
+pub(crate) async fn blocking<T, F>(f: F) -> CmdResult<T>
 where
     T: Send + 'static,
     F: FnOnce() -> CmdResult<T> + Send + 'static,
@@ -2254,6 +2254,7 @@ pub enum Action {
     RemoveRemote {
         name: String,
     },
+    FetchForCleanup,
     Fetch {
         remote: Option<String>,
         prune: bool,
@@ -2904,6 +2905,7 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
                 }
                 git::run_verbose(r, &["remote", "remove", &n])
             }
+            Action::FetchForCleanup => crate::cleanup::fetch_for_cleanup(r),
             Action::Fetch { remote, prune, background } => {
                 if background {
                     match fetch_runs_program(r) {

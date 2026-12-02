@@ -1,6 +1,6 @@
 // Context-menu builders for sidebar items.
 import {
-  ArrowDownToLine, ArrowUpFromLine, Check, Copy, Eye, EyeOff, FolderGit2, GitBranchPlus, GitMerge, Pencil, CloudDownload, Plus, Trash2, Link,
+  ArrowDownToLine, ArrowUpFromLine, BrushCleaning, Check, Copy, Eye, EyeOff, FolderGit2, GitBranchPlus, GitMerge, Pencil, CloudDownload, Plus, Trash2, Link,
 } from "lucide-react";
 import { git, type RefInfo, type StashInfo } from "../../api/git";
 import { useRepos } from "../../store/repo";
@@ -8,6 +8,8 @@ import { useSettings } from "../../store/settings";
 import * as ops from "../../store/ops";
 import type { MenuItem } from "../ui";
 import { m } from "../../i18n/locales/sidebar";
+import { m as cm } from "../../i18n/locales/cleanup";
+import { openBranchCleanup } from "../BranchCleanupDialog";
 import { m as wm } from "../../i18n/locales/worktree";
 import { addWorktree } from "../../store/worktreeOps";
 
@@ -128,8 +130,17 @@ export function remoteNodeMenu(root: string, remote: string, fulls: string[], al
 }
 
 /** Context menu of the REMOTE section header. */
+export function localSectionMenu(root: string): MenuItem[] {
+  return [{ label: cm.t("openMenu"), icon: <BrushCleaning size={16} />, onClick: () => openBranchCleanup(root, "local") }];
+}
+
 export function remoteSectionMenu(root: string): MenuItem[] {
-  return [{ label: m.t("addRemote"), icon: <Plus size={16} />, onClick: () => void ops.addRemote(root) }];
+  const hasRemote = (useRepos.getState().repos[root]?.state?.remotes.length ?? 0) > 0;
+  return [
+    { label: m.t("addRemote"), icon: <Plus size={16} />, onClick: () => void ops.addRemote(root) },
+    "sep",
+    { label: cm.t("openMenu"), icon: <BrushCleaning size={16} />, disabled: !hasRemote, onClick: () => openBranchCleanup(root, "remote") },
+  ];
 }
 
 export function stashMenu(root: string, s: StashInfo): MenuItem[] {

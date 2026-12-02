@@ -13,7 +13,6 @@ export const m = defineMessages({
     expandSidebar: "展开侧边栏",
     // header / filter
     collapseSidebar: "收起侧边栏",
-    viewing: "可见",
     viewingHiddenTip: "{n} 个引用已在提交图中隐藏",
     viewingHiddenTipOne: "{n} 个引用已在提交图中隐藏",
     viewingAllTip: "全部引用可见",
@@ -81,7 +80,6 @@ export const m = defineMessages({
     railItemTitle: "{title} ({count})",
     expandSidebar: "Expand sidebar",
     collapseSidebar: "Collapse sidebar",
-    viewing: "Viewing",
     viewingHiddenTip: "{n} refs hidden in the graph",
     viewingHiddenTipOne: "{n} ref hidden in the graph",
     viewingAllTip: "All refs visible",

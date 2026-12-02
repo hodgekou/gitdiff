@@ -53,6 +53,8 @@ export interface Settings {
   hiddenColumns: GraphColumn[];
   sidebarWidth: number;
   sidebarCollapsed: boolean;
+  /** show item counts in the sidebar's section headers, remote rows and collapsed rail */
+  sidebarCounts: boolean;
   rightWidth: number;
   terminalHeight: number;
   recent: string[]; // repo roots, most recent first
@@ -104,6 +106,7 @@ export const DEFAULTS: Settings = {
   hiddenColumns: [],
   sidebarWidth: 260,
   sidebarCollapsed: false,
+  sidebarCounts: false,
   rightWidth: 380,
   terminalHeight: 260,
   recent: [],
@@ -271,6 +274,7 @@ export function migrateSettings(raw: unknown): Settings {
     hiddenColumns: cleanHiddenColumns(p.hiddenColumns),
     sidebarWidth: num(p.sidebarWidth, d.sidebarWidth, 180, 520),
     sidebarCollapsed: bool(p.sidebarCollapsed, d.sidebarCollapsed),
+    sidebarCounts: bool(p.sidebarCounts, d.sidebarCounts),
     rightWidth: num(p.rightWidth, d.rightWidth, 280, 720),
     terminalHeight: num(p.terminalHeight, d.terminalHeight, 120, 800),
     recent: strList(p.recent, 20),
