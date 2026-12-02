@@ -24,8 +24,19 @@ export function badgeState(b: RepoBinding | null | undefined): BadgeState {
   return { kind: "bad", label: who, title: m.t("badgeBadTitle", { who, problems, identity: ident }) };
 }
 
-/** Binding only matters when there is a choice: two or more detected accounts. */
-export const hasMultipleAccounts = (report: AccountsReport | null | undefined) => (report?.accounts.reduce((n, a) => n + a.aliases.length, 0) ?? 0) >= 2;
+/**
+ * Number of distinct SSH identities to choose from: each configured alias counts, but the plain
+ * `github.com` host (which the backend always probes) does not add a choice when the same login
+ * already has a configured alias, since it is usually the same default key.
+ */
+function identityChoices(account: GithubAccount): number {
+  const configured = account.aliases.filter((a) => a.toLowerCase() !== "github.com").length;
+  return Math.max(1, configured);
+}
+
+/** Binding only matters when there is a choice: two or more detected accounts / configured aliases. */
+export const hasMultipleAccounts = (report: AccountsReport | null | undefined) =>
+  (report?.accounts.reduce((n, a) => n + identityChoices(a), 0) ?? 0) >= 2;
 
 /**
  * Whether the toolbar shows the account badge. A bound repo always does (so a mismatch stays visible

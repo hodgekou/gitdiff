@@ -31,8 +31,8 @@ export interface RepoPrState {
   error: string | null;
   /** number -> fetched local git diff */
   diffs: Record<number, PrLocalDiff>;
-  /** number -> remote `pr.baseSha` snapshot recorded when `diffs[number]` was fetched */
-  fetchedBaseSha: Record<number, string | null>;
+  /** number -> base branch name `diffs[number]` was computed against */
+  fetchedBaseRef: Record<number, string>;
   /** number -> fetch currently running */
   fetching: Record<number, boolean>;
   /** number -> fetch error */
@@ -61,7 +61,7 @@ function emptyRepoPr(): RepoPrState {
     prs: [],
     error: null,
     diffs: {},
-    fetchedBaseSha: {},
+    fetchedBaseRef: {},
     fetching: {},
     fetchError: {},
     filters: {},
@@ -163,10 +163,12 @@ export const usePrStore = create<PrStore>((set, get) => ({
     const run = (async () => {
       const remotesSig = remotesConfigSignature(useRepos.getState().repos[root]?.state?.remotes);
       let result: Partial<RepoPrState>;
+      let threw = false;
       try {
         result = await prApi.list(root, "all");
       } catch (e) {
         result = { error: errMsg(e) };
+        threw = true;
       }
       set((s) => patchRepo(s, root, (r) => {
         const hasData = r.prs.length > 0 || r.source !== "none";
@@ -178,7 +180,8 @@ export const usePrStore = create<PrStore>((set, get) => ({
           refreshing: false,
           loaded: true,
           lastLoadedAt: Date.now(),
-          checkedRemotesSig: remotesSig,
+          // A thrown call never inspected the remotes; leave it unset so the auto-check retries.
+          checkedRemotesSig: threw ? null : remotesSig,
         };
       }));
     })().finally(() => {
@@ -202,8 +205,9 @@ export const usePrStore = create<PrStore>((set, get) => ({
     );
     try {
       const latestPr = get().byRepo[root]?.prs.find((p) => p.number === pr.number) ?? pr;
+      const fetchBaseRef = latestPr.baseRef || "main";
       const diff = await trackGlobalGitOp(`PR #${pr.number}`, () =>
-        prApi.fetch(root, remoteName, pr.number, latestPr.baseRef || "main", latestPr.baseSha),
+        prApi.fetch(root, remoteName, pr.number, fetchBaseRef, latestPr.baseSha),
       );
       const prevScope = get().byRepo[root]?.commitScope[pr.number] ?? null;
       const scopeStillValid = !!prevScope && diff.commits.some((c) => c.sha === prevScope);
@@ -211,7 +215,6 @@ export const usePrStore = create<PrStore>((set, get) => ({
 
       set((s) =>
         patchRepo(s, root, (r) => {
-          const curPr = r.prs.find((p) => p.number === pr.number) ?? latestPr;
           const filters = r.filters[pr.number]
             ? r.filters
             : { ...r.filters, [pr.number]: initialFilterState(activePrFilterConfig(root).config) };
@@ -222,7 +225,7 @@ export const usePrStore = create<PrStore>((set, get) => ({
             ...r,
             prs,
             diffs: { ...r.diffs, [pr.number]: diff },
-            fetchedBaseSha: { ...r.fetchedBaseSha, [pr.number]: curPr.baseSha },
+            fetchedBaseRef: { ...r.fetchedBaseRef, [pr.number]: fetchBaseRef },
             fetching: { ...r.fetching, [pr.number]: false },
             fetchError: { ...r.fetchError, [pr.number]: null },
             commitScope: { ...r.commitScope, [pr.number]: nextScope },

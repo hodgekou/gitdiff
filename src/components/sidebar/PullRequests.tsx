@@ -92,16 +92,18 @@ export const PullRequestsSection = memo(function PullRequestsSection({
     );
   }
 
+  // No GitHub remote (e.g. GitLab-only): pr_list returns `remote: null` together with an
+  // error, so this must win over the generic "install / sign in to gh" hint below.
+  if (repoPr?.loaded && !repoPr.remote) {
+    return <div className="pr-hint">{t("noRemote")}</div>;
+  }
+
   if (repoPr?.loaded && prs.length === 0 && repoPr.error) {
     return (
       <div className="pr-hint" title={repoPr.error}>
         {t("ghHint")}
       </div>
     );
-  }
-
-  if (repoPr?.loaded && !repoPr.remote) {
-    return <div className="pr-hint">{t("noRemote")}</div>;
   }
 
   return (

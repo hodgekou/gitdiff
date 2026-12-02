@@ -122,33 +122,13 @@ test("matchesPrQuery matches title, branch, author, and #number case-insensitive
   assert.equal(matchesPrQuery(pr, "#999"), false);
 });
 
-test("isPrDiffOutdated detects remote headSha / baseSha changes while respecting merge-base baseline", () => {
+test("isPrDiffOutdated flags head moves and base retargets, not base branch tip moves", () => {
   assert.equal(isPrDiffOutdated(null, null), false);
-  assert.equal(
-    isPrDiffOutdated({ headSha: "aaa111", baseSha: "bbb222" }, { headSha: "aaa111", baseSha: "bbb222" }),
-    false,
-  );
+  assert.equal(isPrDiffOutdated({ headSha: "aaa111", baseRef: "main" }, { headSha: "aaa111" }, "main"), false);
   // Remote force-push / new commit changed headSha.
-  assert.equal(
-    isPrDiffOutdated({ headSha: "aaa999", baseSha: "bbb222" }, { headSha: "aaa111", baseSha: "bbb222" }),
-    true,
-  );
-  // Base branch tip advanced beyond merge-base at initial fetch: not outdated right after fetch,
-  // becomes outdated only if remote baseSha changes afterward.
-  assert.equal(
-    isPrDiffOutdated(
-      { headSha: "aaa111", baseSha: "main_tip_v1" },
-      { headSha: "aaa111", baseSha: "merge_base_v0" },
-      "main_tip_v1",
-    ),
-    false,
-  );
-  assert.equal(
-    isPrDiffOutdated(
-      { headSha: "aaa111", baseSha: "main_tip_v2" },
-      { headSha: "aaa111", baseSha: "merge_base_v0" },
-      "main_tip_v1",
-    ),
-    true,
-  );
+  assert.equal(isPrDiffOutdated({ headSha: "aaa999", baseRef: "main" }, { headSha: "aaa111" }, "main"), true);
+  // PR retargeted to another base branch: the merge-base (and so the diff) changes.
+  assert.equal(isPrDiffOutdated({ headSha: "aaa111", baseRef: "develop" }, { headSha: "aaa111" }, "main"), true);
+  // Unknown fetched base ref (older cache entry): only headSha decides.
+  assert.equal(isPrDiffOutdated({ headSha: "aaa111", baseRef: "main" }, { headSha: "aaa111" }, undefined), false);
 });

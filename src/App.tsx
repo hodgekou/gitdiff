@@ -189,7 +189,9 @@ function useBoot() {
       if (active !== root || document.hidden || !repo?.state?.remotes.length || repo.busy || isBusy(root)) return;
       const prStore = usePrStore.getState();
       const pr = prStore.byRepo[root];
-      const checkPr = !pr?.loaded || pr.remote || pr.error || pr.checkedRemotesSig !== remotesConfigSignature(repo.state.remotes);
+      // `remote: null` means "no GitHub remote" (that result also carries an error), so only
+      // re-check such a repo when its remotes change, not on every interval.
+      const checkPr = !pr?.loaded || pr.remote || pr.checkedRemotesSig !== remotesConfigSignature(repo.state.remotes);
       if (checkPr && !pr?.loading && !pr?.refreshing && remoteCheckDue(pr?.lastLoadedAt, minutes)) {
         void prStore.loadPrs(root, { force: true, silent: true });
       }

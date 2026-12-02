@@ -41,11 +41,11 @@ export default function PrHeaderBar({ root, number }: { root: string; number: nu
 
   const pr = repoPr?.prs.find((p) => p.number === number) ?? null;
   const diff = repoPr?.diffs[number] ?? null;
-  const fetchedBaseSha = repoPr?.fetchedBaseSha[number];
+  const fetchedBaseRef = repoPr?.fetchedBaseRef[number];
   const fetching = !!repoPr?.fetching[number];
   const infoOpen = !!repoPr?.infoOpen;
   const commitScope = repoPr?.commitScope[number] ?? null;
-  const hasRemoteUpdate = !!pr && !!diff && !fetching && isPrDiffOutdated(pr, diff, fetchedBaseSha);
+  const hasRemoteUpdate = !!pr && !!diff && !fetching && isPrDiffOutdated(pr, diff, fetchedBaseRef);
 
   // Keyboard shortcut: `I` toggles PR Info drawer; `Escape` closes it.
   useEffect(() => {

@@ -281,19 +281,19 @@ export function matchesPrQuery(
 
 /**
  * Determine whether an open PR's locally cached diff (`diffs[number]`) is behind the latest
- * remote PR metadata (`headSha` or `baseSha` changed due to a new push, force-push, or rebase).
- * `fetchedBaseSha` (when recorded at `pr_fetch` time) avoids false positives when `diff.baseSha`
- * is a `git merge-base` older than the remote base branch tip `pr.baseSha`.
+ * remote PR metadata. The diff is `merge-base(base, head)..head`, so it only changes when the
+ * PR head moves (new push, force-push, rebase) or the PR is retargeted to another base branch.
+ * The base branch tip (`pr.baseSha`) advancing with unrelated merges does not change it.
+ * `fetchedBaseRef` is the base branch name the cached diff was computed against.
  */
 export function isPrDiffOutdated(
-  pr: Pick<PullRequest, "headSha" | "baseSha"> | null | undefined,
-  diff: Pick<PrLocalDiff, "headSha" | "baseSha"> | null | undefined,
-  fetchedBaseSha?: string | null,
+  pr: Pick<PullRequest, "headSha" | "baseRef"> | null | undefined,
+  diff: Pick<PrLocalDiff, "headSha"> | null | undefined,
+  fetchedBaseRef?: string | null,
 ): boolean {
   if (!pr || !diff) return false;
   if (pr.headSha && diff.headSha && pr.headSha !== diff.headSha) return true;
-  const baselineBase = fetchedBaseSha === undefined ? diff.baseSha : fetchedBaseSha;
-  if (pr.baseSha && baselineBase && pr.baseSha !== baselineBase) return true;
+  if (pr.baseRef && fetchedBaseRef && pr.baseRef !== fetchedBaseRef) return true;
   return false;
 }
 
