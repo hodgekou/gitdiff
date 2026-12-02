@@ -1,7 +1,6 @@
 // Open repositories (tabs) and their live data.
 import { create } from "zustand";
 import { git, errMsg, type Commit, type RepoInfo, type RepoState, type WorkStatus } from "../api/git";
-import { accounts, type RepoBinding } from "../api/accounts";
 import { flushSettings, settings, useSettings } from "./settings";
 import { confirmDialog, toast } from "../components/ui";
 import { m } from "../i18n/locales/ops";
@@ -65,8 +64,6 @@ export interface RepoData {
   search: string;
   /** bump to ask the graph to scroll the selected row into view */
   scrollToken: number;
-  /** GitHub account binding: undefined = not loaded (or backend unavailable), null = unbound */
-  binding: RepoBinding | null | undefined;
 }
 
 export interface OpenOpts {
@@ -103,8 +100,6 @@ interface RepoStore {
   refreshAll: (root: string, forceLog?: boolean) => Promise<void>;
   /** State, then the log / status only if what they depend on changed (refs / HEAD). */
   refreshRefs: (root: string) => Promise<void>;
-  /** re-read the account binding (cheap: git config only); failures are silent */
-  refreshBinding: (root: string) => Promise<RepoBinding | null | undefined>;
   loadMore: (root: string) => Promise<void>;
 
   select: (root: string, sel: Selection, scroll?: boolean) => void;
@@ -161,7 +156,6 @@ export const useRepos = create<RepoStore>((set, get) => ({
         redo: [],
         search: "",
         scrollToken: 0,
-        binding: undefined,
       };
       set({ repos: { ...get().repos, [root]: data } });
       // Not active: loads on first activation (watcher events meanwhile only mark it stale).
@@ -310,22 +304,6 @@ export const useRepos = create<RepoStore>((set, get) => ({
     }
     const work = () => refreshRefsThen(root, false, false);
     await (get().active === root ? work() : backgroundLimit.run(work));
-  },
-
-  refreshBinding: async (root) => {
-    if (!get().repos[root]) return undefined;
-    const seq = (bindingSeq[root] = (bindingSeq[root] ?? 0) + 1);
-    let binding: RepoBinding | null;
-    try {
-      binding = await accounts.binding(root);
-    } catch {
-      return get().repos[root]?.binding; // backend unavailable / git config unreadable: keep what we had
-    }
-    const cur = get().repos[root];
-    // dropped: tab closed meanwhile, or a newer request already started
-    if (!cur || bindingSeq[root] !== seq) return cur?.binding;
-    if (JSON.stringify(cur.binding ?? null) !== JSON.stringify(binding) || cur.binding === undefined) get().patch(root, { binding });
-    return binding;
   },
 
   loadMore: async (root) => {
@@ -526,15 +504,11 @@ function singleFlight<T>(root: string, kind: RefreshKind, fetch: () => Promise<T
   return f.running;
 }
 
-/** Sequence number of the last binding request per repo (drops out-of-order responses). */
-const bindingSeq: Record<string, number> = {};
-
 /** Drop refresh bookkeeping of a closed tab (in-flight responses are then ignored). */
 function forgetRefresh(root: string) {
   window.clearTimeout(countTimers[root]);
   delete countTimers[root];
   flights.delete(root);
-  delete bindingSeq[root];
   valueHashes.delete(root);
   logSigs.delete(root);
   statusKeys.delete(root);
@@ -619,17 +593,15 @@ interface Stale {
   /** forced (e.g. its log was cut back to the default length); otherwise decided by the ref signature */
   log: boolean;
   status: boolean;
-  binding: boolean;
 }
 const stale = new Map<string, Stale>();
-const allStale = (): Stale => ({ state: true, log: true, status: true, binding: true });
+const allStale = (): Stale => ({ state: true, log: true, status: true });
 function markStale(root: string, p: Partial<Stale>) {
-  const cur = stale.get(root) ?? { state: false, log: false, status: false, binding: false };
+  const cur = stale.get(root) ?? { state: false, log: false, status: false };
   stale.set(root, {
     state: cur.state || !!p.state,
     log: cur.log || !!p.log,
     status: cur.status || !!p.status,
-    binding: cur.binding || !!p.binding,
   });
 }
 
@@ -681,13 +653,11 @@ function ensureFresh(root: string): Promise<void> {
       if (!r.loading) s.patch(root, { loading: true });
       await s.refreshAll(root, true);
       s.patch(root, { loading: false, loaded: true });
-      void s.refreshBinding(root);
       return;
     }
     const st = stale.get(root);
     if (!st) return;
     stale.delete(root);
-    if (st.binding) void s.refreshBinding(root);
     if (st.state) await refreshRefsThen(root, st.status, st.log);
     else await Promise.all([st.log ? s.refreshLog(root) : null, st.status ? s.refreshStatus(root) : null]);
   })();
@@ -806,7 +776,7 @@ export function scheduleRefresh(root: string, refs: boolean, worktree: boolean, 
   if (!refs && !worktree) return;
   if (s0.active !== root) {
     noteBackgroundChange(root, files);
-    markStale(root, { state: refs, binding: refs, status: worktree });
+    markStale(root, { state: refs, status: worktree });
     if (files) scheduleBackgroundCount(root);
     return;
   }
@@ -823,12 +793,10 @@ export function scheduleRefresh(root: string, refs: boolean, worktree: boolean, 
     if (s.active !== root) {
       // switched away during the debounce
       noteBackgroundChange(root, what.files);
-      markStale(root, { state: what.refs, binding: what.refs, status: what.worktree });
+      markStale(root, { state: what.refs, status: what.worktree });
       return;
     }
     if (what.refs) {
-      // refs covers .git/config too: the binding lives there (also changed from a terminal)
-      void s.refreshBinding(root);
       await refreshRefsThen(root, what.worktree, false);
     } else {
       await s.refreshStatus(root);

@@ -107,12 +107,6 @@ test("customEditorProblem explains what is wrong", () => {
   assert.ok(customEditorProblem({ ...base, args: Array(65).fill("x") }));
 });
 
-test("accountSuggestDismissed: string list, sanitised", () => {
-  assert.deepEqual(migrateSettings({}).accountSuggestDismissed, []);
-  assert.deepEqual(migrateSettings({ accountSuggestDismissed: "x" }).accountSuggestDismissed, []);
-  assert.deepEqual(migrateSettings({ accountSuggestDismissed: ["/a", 1, "", "/a", "/b"] }).accountSuggestDismissed, ["/a", "/b"]);
-});
-
 test("customEditorProblem in English", () => {
   const base = { name: "Vim", command: "/usr/bin/vim", args: ["{path}"] };
   setLocale("en");
@@ -151,32 +145,20 @@ test("diff layout / range / context: defaults and migration from the old single 
   assert.equal(migrateSettings({ diffContext: "x" }).diffContext, 3);
 });
 
-test("default account: kept when well-formed, dropped otherwise", () => {
-  assert.equal(DEFAULTS.defaultAccount, null);
-  assert.deepEqual(DEFAULTS.accountDefaultExcluded, []);
+test("fields of the removed GitHub account binding are dropped", () => {
   const ok = { login: "octocat", alias: "github-octocat", name: "Octo Cat", email: "1+octocat@users.noreply.github.com" };
-  const s = migrateSettings({ defaultAccount: { ...ok, extra: 1 }, accountDefaultExcluded: ["/r", "/r", 3, ""] });
-  assert.deepEqual(s.defaultAccount, ok);
-  assert.deepEqual(s.accountDefaultExcluded, ["/r"]);
-  // logins the backend accepts (it only forbids a leading hyphen) survive a restart
-  assert.equal(migrateSettings({ defaultAccount: { ...ok, login: "a--b-" } }).defaultAccount?.login, "a--b-");
-  for (const bad of [
-    null,
-    "octocat",
-    { ...ok, login: "-bad" },
-    { ...ok, alias: "has space" },
-    { ...ok, alias: "" },
-    { ...ok, name: "a\nb" },
-    { ...ok, name: "<x>" },
-    { ...ok, name: "-n" },
-    { ...ok, name: " padded " },
-    { ...ok, email: "-x@a.b" },
-    { ...ok, email: "a@b..c" },
-    { ...ok, email: "nope" },
-    { ...ok, email: undefined },
-  ]) {
-    assert.equal(migrateSettings({ defaultAccount: bad }).defaultAccount, null, JSON.stringify(bad));
+  const s = migrateSettings({
+    defaultAccount: ok,
+    accountProfiles: { "octocat:github-octocat": ok },
+    accountDefaultExcluded: ["/r"],
+    accountSuggestDismissed: ["/r"],
+    theme: "dark",
+  });
+  for (const k of ["defaultAccount", "accountProfiles", "accountDefaultExcluded", "accountSuggestDismissed"]) {
+    assert.ok(!(k in s), `${k} should be dropped`);
   }
+  assert.equal(s.theme, "dark");
+  assert.deepEqual(parseSettings(JSON.stringify(s)), s);
 });
 
 test("worktree column settings: width clamped, hidden columns sanitised", () => {
@@ -208,12 +190,4 @@ test("autoUpdate: defaults to true, respects false, rejects wrong types", () => 
   assert.equal(migrateSettings({ autoUpdate: "no" }).autoUpdate, true);
   assert.equal(migrateSettings({ autoUpdate: 0 }).autoUpdate, true);
   assert.equal(migrateSettings({ autoUpdate: null }).autoUpdate, true);
-});
-
-test("profiles stay independent when two SSH aliases authenticate as the same login", () => {
-  const work = { login: "Octocat", alias: "gh-work", name: "Work", email: "work@example.com" };
-  const home = { ...work, alias: "gh-home", name: "Home", email: "home@example.com" };
-  const settings = migrateSettings({ defaultAccount: work, accountProfiles: { octocat: home } });
-  assert.deepEqual(settings.accountProfiles, { "octocat:gh-work": work, "octocat:gh-home": home });
-  assert.deepEqual(parseSettings(JSON.stringify(settings)), settings);
 });

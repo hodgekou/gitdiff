@@ -5,7 +5,8 @@ import { SETTINGS_PAGES, pageForSection, parseBoundedInt, tabKeyTarget } from ".
 
 test("pageForSection maps openSettings sections to pages", () => {
   assert.equal(pageForSection("editors"), "editors");
-  assert.equal(pageForSection("accounts"), "accounts");
+  assert.equal(pageForSection("ssh"), "ssh");
+  assert.equal(pageForSection("accounts"), "general"); // the removed GitHub accounts page
   assert.equal(pageForSection("about"), "about");
   assert.equal(pageForSection(null), "general");
   assert.equal(pageForSection(undefined), "general");

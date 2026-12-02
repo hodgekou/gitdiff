@@ -10,10 +10,11 @@ import { createGitOpGate } from "../lib/gitOpGate";
 import { lastGitSync } from "../lib/autoFetch";
 import { opCanContinue, opCanSkip, opLabel } from "../lib/operation";
 import { basename } from "../lib/format";
-import { accounts, ACCOUNT_MISMATCH, type ApplyResult, type BindRequest, type RepoBinding } from "../api/accounts";
-import { aliasConfirmed, applySummary, countApply, listPaths, fixRequest, identityLine, mismatchDetail } from "../lib/accountsView";
-import { loadAccounts, useAccounts } from "./accounts";
+import { ssh } from "../api/ssh";
+import { isGithubSshRemote, parsePushRefusal } from "../lib/sshView";
+import { askSwitchHost } from "./ssh";
 import { m } from "../i18n/locales/ops";
+import { m as sm } from "../i18n/locales/ssh";
 import { m as tm } from "../i18n/locales/toolbar";
 import { m as wm } from "../i18n/locales/worktree";
 import { baseName, branchOwner, samePath } from "../lib/worktree";
@@ -62,7 +63,7 @@ const gitOpGate = createGitOpGate();
 
 /**
  * Synchronously check if any Git business op is active; if idle, close admission for all
- * new Git operations (queues, trackGlobalGitOp, backgroundFetch, default account binding)
+ * new Git operations (queues, trackGlobalGitOp, backgroundFetch)
  * before invoking backend `update_install`.
  */
 export function tryLockGitOpsForUpdate(): string[] | null {
@@ -97,9 +98,6 @@ export function activeGitOps(): string[] {
   }
   for (const _root of bgFetches.keys()) {
     labels.push(m.t("fetch"));
-  }
-  for (const _root of defaultApplying.keys()) {
-    labels.push(m.t("bindAccount"));
   }
   for (const label of globalGitOps.values()) {
     labels.push(label);
@@ -230,15 +228,7 @@ export async function cancelNetwork(root: string) {
   }
 }
 
-/** Actions that create commits or talk to the remote: the account they run as must be settled first. */
-const IDENTITY_ACTIONS: ReadonlySet<Action["type"]> = new Set<Action["type"]>([
-  "merge", "rebase", "cherryPick", "revert", "continue", "skip", "stashPush", "createTag",
-  "fetchForCleanup", "fetch", "pull", "push", "pushTag", "deleteRemoteBranch", "deleteRemoteTag",
-]);
-const act = async (root: string, a: Action) => {
-  if (IDENTITY_ACTIONS.has(a.type)) await settleDefaultAccount(root);
-  return git.action(root, a);
-};
+const act = (root: string, a: Action) => git.action(root, a);
 
 /** HEAD as git sees it right now (inside a queued op the store may lag behind the ops before it). */
 async function freshHead(root: string): Promise<HeadInfo | null> {
@@ -663,23 +653,14 @@ export async function reset(root: string, sha: string, mode: "soft" | "mixed" | 
   });
 }
 
-export async function commit(root: string, message: string, amend: boolean, retried = false): Promise<boolean> {
+export async function commit(root: string, message: string, amend: boolean): Promise<boolean> {
   // The backend reports where HEAD really was / is (the UI state may be stale), and undo / redo
   // only move HEAD if it is still there.
   let res = null as CommitResult | null;
-  let failure = null as string | null;
   const label = m.t(amend ? "amend" : "commit");
-  const ok = await run(root, label, async () => {
-    try {
-      // before the backend's email guard looks: a pending default-account binding decides the identity
-      await settleDefaultAccount(root);
-      res = await git.commit(root, message, amend);
-    } catch (e) {
-      failure = errMsg(e);
-      throw e;
-    }
+  return run(root, label, async () => {
+    res = await git.commit(root, message, amend);
   }, {
-    quiet: true, // errors reported below: an account mismatch gets its own dialog
     success: m.t(amend ? "amended" : "committed"),
     undo: () => {
       if (!res?.before) return null;
@@ -691,190 +672,6 @@ export async function commit(root: string, message: string, amend: boolean, retr
       };
     },
   });
-  if (ok || failure === null) return ok;
-  const detail = mismatchDetail(failure, ACCOUNT_MISMATCH);
-  if (detail === null || retried) {
-    toast.error(m.t("opFailed", { label, error: failure }));
-    return false;
-  }
-  return resolveAccountMismatch(root, detail, () => commit(root, message, amend, true));
-}
-
-// ---------------------------------------------------------------- account binding
-/**
- * The backend refused a commit because user.email ≠ the bound account's email. Explain, and offer to
- * restore the bound identity and commit again (`retry`).
- */
-async function resolveAccountMismatch(root: string, detail: string, retry: () => Promise<boolean>): Promise<boolean> {
-  const b = await repos().refreshBinding(root);
-  const req = fixRequest(b);
-  if (!b || !req) {
-    toast.error(m.t("mismatchIncomplete", { detail }));
-    return false;
-  }
-  const go = await confirmDialog({
-    title: m.t("mismatchTitle"),
-    message: [
-      m.t("mismatchIntro", { login: b.login, alias: b.alias }),
-      m.t("mismatchWhy"),
-      "",
-      m.t("mismatchExpected", { email: b.expectedEmail ?? "" }),
-      m.t("mismatchCurrent", { identity: identityLine(b.userName, b.userEmail) }),
-      ...(detail ? ["", detail] : []),
-      "",
-      m.t("mismatchFixExplain", { identity: identityLine(req.name, req.email) }),
-    ].join("\n"),
-    okText: m.t("fixAndCommit"),
-    danger: true,
-  });
-  if (!go) return false;
-  if (!(await bindAccount(root, req, "fix"))) return false;
-  return retry();
-}
-
-/** Bind (or re-bind) the repo to a GitHub account (`fix`: restore the bound identity). Returns success. */
-export async function bindAccount(root: string, req: BindRequest, mode: "bind" | "fix" = "bind"): Promise<boolean> {
-  let result = null as RepoBinding | null;
-  const ok = await run(root, m.t(mode === "bind" ? "bindAccount" : "fixIdentity"), async () => {
-    result = await accounts.bind(root, req);
-  }, { refresh: "status", barrier: false });
-  if (ok && result) {
-    const b: RepoBinding = result;
-    repos().patch(root, { binding: b });
-    if (b.ok) toast.ok(m.t(mode === "bind" ? "bound" : "fixed", { login: b.login, identity: identityLine(b.userName, b.userEmail) }));
-    else toast.error(m.t("boundWithProblems", { login: b.login, problems: b.problems.map((p) => `• ${p}`).join("\n") }));
-  }
-  void repos().refreshBinding(root);
-  return ok;
-}
-
-/** Remove the repo's account binding (after confirmation). */
-export async function unbindAccount(root: string): Promise<boolean> {
-  const b = repos().repos[root]?.binding;
-  const ok = await confirmDialog({
-    title: b ? m.t("unbindTitleLogin", { login: b.login }) : m.t("unbindTitle"),
-    message: m.t("unbindMsg"),
-    okText: m.t("unbind"),
-    danger: true,
-  });
-  if (!ok) return false;
-  const done = await run(root, m.t("unbind"), () => accounts.unbind(root), { refresh: "status", barrier: false, success: m.t("unbound") });
-  if (done) {
-    repos().patch(root, { binding: null });
-    // unbound by hand: the default account must not bind it again behind the user's back
-    const s = settings();
-    if (s.defaultAccount && !s.accountDefaultExcluded.includes(root)) s.set({ accountDefaultExcluded: [...s.accountDefaultExcluded, root] });
-  }
-  void repos().refreshBinding(root);
-  return done;
-}
-
-/** Automatic default-account bindings in flight, per repo (callers share one). */
-const defaultApplying = new Map<string, Promise<void>>();
-/** `root\nlogin\nalias` whose automatic binding failed: reported once, not on every commit. */
-const defaultFailed = new Set<string>();
-
-/**
- * Bind an unbound repo to the default account (Settings → GitHub accounts), when there is one and the
- * repo qualifies (see accounts.applyDefault). Runs on its own when a repo is shown, and before every
- * operation that commits or uses the remote (settleDefaultAccount). A failure is reported once.
- */
-export function applyDefaultAccount(root: string): Promise<void> {
-  if (!gitOpGate.canStartGitOp()) return Promise.resolve();
-  const running = defaultApplying.get(root);
-  if (running) return running;
-  const s = settings();
-  const def = s.defaultAccount;
-  if (!def || s.accountDefaultExcluded.includes(root) || repos().repos[root]?.binding !== null) return Promise.resolve();
-  // Only an account GitHub confirmed in the last detection (the backend refuses anything else; an alias
-  // gone from the ssh config would also make it detect again, for seconds, for every repo).
-  if (!aliasConfirmed(useAccounts.getState().report?.accounts, def.login, def.alias)) return Promise.resolve();
-  const fail = (error: string) => {
-    const key = `${root}\n${def.login}\n${def.alias}`;
-    if (defaultFailed.has(key)) return;
-    defaultFailed.add(key);
-    toast.error(m.t("defaultApplyFailed", { login: def.login, error }));
-  };
-  const p = (async () => {
-    try {
-      const [res] = await accounts.applyDefault([root], def);
-      if (res?.status === "error") fail(res.detail ?? "");
-      if (res?.status !== "applied" && res?.status !== "error") return;
-      // also after an error: the identity may be written while a remote still bypasses the alias
-      const b = await repos().refreshBinding(root);
-      if (b && res.status === "applied") toast.ok(m.t("defaultApplied", { login: b.login, identity: identityLine(b.userName, b.userEmail) }));
-    } catch (e) {
-      fail(errMsg(e));
-    } finally {
-      defaultApplying.delete(root);
-    }
-  })();
-  defaultApplying.set(root, p);
-  return p;
-}
-
-/**
- * Wait until the default account is applied to `root` (or found not to apply). Awaited inside the
- * repo's op queue by everything that commits or uses the remote: at startup the repo is usable
- * before account detection has finished, and such an op must not run as the previous identity.
- */
-async function settleDefaultAccount(root: string): Promise<void> {
-  const s = settings();
-  if (!s.defaultAccount || s.accountDefaultExcluded.includes(root)) return;
-  let b = repos().repos[root]?.binding;
-  if (b === undefined) b = await repos().refreshBinding(root);
-  if (b !== null) return;
-  if (!useAccounts.getState().report) await loadAccounts();
-  await applyDefaultAccount(root);
-}
-
-/** "Apply to all repositories": bind every open and recent repo to the default account (after asking how). */
-export async function applyDefaultToAll(): Promise<void> {
-  const s = settings();
-  const def = s.defaultAccount;
-  if (!def) return;
-  const roots = [...new Set([...s.openTabs, ...Object.keys(repos().repos), ...s.recent])];
-  if (roots.length === 0) {
-    toast.error(m.t("applyAllNone"));
-    return;
-  }
-  const choice = await chooseDialog({
-    title: m.t("applyAllTitle", { login: def.login }),
-    message: `${m.t("applyAllMsg", { n: roots.length })}\n\n${listPaths(roots)}`,
-    choices: [
-      { value: "unbound", label: m.t("applyAllUnbound"), description: m.t("applyAllUnboundDesc") },
-      { value: "all", label: m.t("applyAllEvery"), description: m.t("applyAllEveryDesc", { login: def.login }) },
-    ],
-    okText: m.t("applyAllOk"),
-  });
-  if (!choice) return;
-  const all = choice === "all";
-  // "Unbound only" keeps the user's own decisions: a repo they unbound by hand stays unbound.
-  const excluded = all ? [] : roots.filter((r) => settings().accountDefaultExcluded.includes(r));
-  const targets = roots.filter((r) => !excluded.includes(r));
-  let results: ApplyResult[] = [];
-  try {
-    if (targets.length) results = await trackGlobalGitOp(m.t("bindAccount"), () => accounts.applyDefault(targets, def, all));
-  } catch (e) {
-    toast.error(m.t("applyAllFailed", { error: errMsg(e) }));
-    return;
-  }
-  const applied = new Set(results.filter((r) => r.status === "applied").map((r) => r.repo));
-  const cur = settings();
-  if (cur.accountDefaultExcluded.some((r) => applied.has(r))) cur.set({ accountDefaultExcluded: cur.accountDefaultExcluded.filter((r) => !applied.has(r)) });
-  for (const root of applied) if (repos().repos[root]) void repos().refreshBinding(root);
-  (countApply(results).error ? toast.error : toast.ok)(applySummary(results, def.login, excluded.length));
-}
-
-/** Restore the bound account's identity (user.name / user.email, insteadOf rules). */
-export async function fixIdentity(root: string): Promise<boolean> {
-  const b = await repos().refreshBinding(root);
-  const req = fixRequest(b);
-  if (!req) {
-    toast.error(m.t("fixIncomplete"));
-    return false;
-  }
-  return bindAccount(root, req, "fix");
 }
 
 // ---------------------------------------------------------------- tags
@@ -964,7 +761,6 @@ export async function addRemote(root: string) {
     barrier: false,
   });
   if (!ok) return false;
-  void repos().refreshBinding(root);
   if (r.checks.fetch) {
     const fetched = await run(root, m.t("fetchNamed", { remote: name }), () => act(root, { type: "fetch", remote: name, prune: true }), {
       success: m.t("fetchedNamed", { remote: name }),
@@ -1018,7 +814,6 @@ export async function editRemote(root: string, name: string) {
     // A rename moves refs/remotes/<name>/* and branch upstreams; URL changes are config only.
     { success: m.t("remoteSaved", { name: newName }), barrier: renamed },
   );
-  if (ok) void repos().refreshBinding(root);
   return ok;
 }
 
@@ -1033,7 +828,6 @@ export async function removeRemote(root: string, name: string) {
   const done = await run(root, m.t("removeRemote"), () => act(root, { type: "removeRemote", name }), {
     success: m.t("remoteRemoved", { name }),
   });
-  if (done) void repos().refreshBinding(root);
   return done;
 }
 
@@ -1050,9 +844,8 @@ async function pickRemote(root: string, title: string): Promise<string | null> {
 export async function pushTag(root: string, ref: RefInfo) {
   const remote = await pickRemote(root, m.t("pushTagTo", { name: ref.name }));
   if (!remote) return false;
-  return run(root, m.t("pushTag"), () => act(root, { type: "pushTag", remote, name: ref.name }), {
+  return runPush(root, m.t("pushTag"), remote, () => act(root, { type: "pushTag", remote, name: ref.name }), {
     success: m.t("tagPushed", { name: ref.name, remote }),
-    network: true,
   });
 }
 
@@ -1206,14 +999,6 @@ export async function deleteBranchesBulk(root: string, branches: CleanupBranch[]
       root,
       cm.t("busyRemote"),
       async () => {
-        try {
-          await settleDefaultAccount(root);
-        } catch (e) {
-          // Same rule as every other remote op: never push as the wrong identity.
-          for (const b of remote) set(b, false, errMsg(e));
-          onProgress((done += remote.length));
-          return;
-        }
         for (const [name, list] of byRemote) {
           if (cancelled.has(root)) {
             for (const b of list) set(b, false, m.t("cancelledOp", { label: cm.t("busyRemote") }));
@@ -1293,9 +1078,10 @@ export async function push(root: string, branchName?: string, forceAsk = false) 
       ? m.t("leaseKnown", { remoteBranch: `${remote}/${remoteBranch}`, sha: short(lease) })
       : m.t("leaseAbsent", { remoteBranch: `${remote}/${remoteBranch}` });
   const forcePush = async (lease: string | null) => {
-    const pushed = await run(
+    const pushed = await runPush(
       root,
       m.t("forcePush"),
+      remote,
       async () => {
         try {
           await doPush(true, lease);
@@ -1305,7 +1091,7 @@ export async function push(root: string, branchName?: string, forceAsk = false) 
           throw new Error(m.t("leaseRejected", { remoteBranch: `${remote}/${remoteBranch}`, error: errMsg(e) }));
         }
       },
-      { success: m.t("forcePushed", { branch }), network: true },
+      { success: m.t("forcePushed", { branch }) },
     );
     if (pushed) lastGitSync.set(root, Date.now());
     return pushed;
@@ -1324,20 +1110,16 @@ export async function push(root: string, branchName?: string, forceAsk = false) 
   // A non-fast-forward rejection is not an error toast: ask (outside the op lock) whether to force push.
   // Server-side refusals ([remote rejected]: hooks, protected branches) are errors – forcing can't help.
   let rejected = null as string | null; // (assigned in the callback: keep TS from narrowing it to null)
-  const ok = await run(
-    root,
-    m.t("push"),
-    async () => {
-      try {
-        await doPush(false);
-      } catch (e) {
-        const msg = errMsg(e);
-        if (!isNonFastForward(msg)) throw e;
-        rejected = msg;
-      }
-    },
-    { network: true },
-  );
+  const ok = await runPush(root, m.t("push"), remote, async () => {
+    rejected = null;
+    try {
+      await doPush(false);
+    } catch (e) {
+      const msg = errMsg(e);
+      if (!isNonFastForward(msg)) throw e;
+      rejected = msg;
+    }
+  });
   if (!ok) return false;
   if (rejected === null) {
     lastGitSync.set(root, Date.now());
@@ -1352,6 +1134,50 @@ export async function push(root: string, branchName?: string, forceAsk = false) 
     danger: true,
   });
   return force ? forcePush(lease) : false;
+}
+
+/**
+ * Run a push to `remote` (a network op). When GitHub refuses it over SSH (no write access, repository not
+ * visible to that account, key not accepted) and the remote is an SSH URL to a GitHub host, ask which SSH
+ * host to push through instead, point the remote at it and push again; any other failure is a plain error.
+ */
+async function runPush(root: string, label: string, remote: string, fn: () => Promise<unknown>, opts: { success?: string } = {}): Promise<boolean> {
+  let refused = null as string | null;
+  const ok = await run(
+    root,
+    label,
+    async () => {
+      refused = null;
+      try {
+        await fn();
+      } catch (e) {
+        const msg = errMsg(e);
+        if (cancelled.has(root) || !parsePushRefusal(msg)) throw e;
+        refused = msg;
+      }
+    },
+    { network: true },
+  );
+  if (!ok) return false;
+  if (refused === null) {
+    if (opts.success) toast.ok(opts.success);
+    return true;
+  }
+  if (!(await switchRemoteHost(root, remote, label, refused))) return false;
+  return runPush(root, label, remote, fn, opts);
+}
+
+/** The push-refused dialog for a GitHub SSH remote; true once the remote goes through the chosen host. */
+async function switchRemoteHost(root: string, remoteName: string, label: string, error: string): Promise<boolean> {
+  const refusal = parsePushRefusal(error);
+  const remote = refusal ? await ssh.repoRemotes(root).then((rs) => rs.find((r) => r.name === remoteName), () => undefined) : undefined;
+  if (!refusal || !isGithubSshRemote(remote)) {
+    toast.error(m.t("opFailed", { label, error }));
+    return false;
+  }
+  const alias = await askSwitchHost(remote, refusal);
+  if (!alias) return false;
+  return run(root, sm.t("setRemoteHost"), () => ssh.setRemoteHost(root, remote.name, alias), { barrier: false });
 }
 
 // ---------------------------------------------------------------- stash

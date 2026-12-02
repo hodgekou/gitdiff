@@ -117,14 +117,6 @@
 .cb-desc { display: block; width: 100%; border: none; outline: none; background: transparent; padding: 8px 10px; min-height: 64px; max-height: 220px; resize: vertical; line-height: 1.45; }
 .cb-submit { width: 100%; height: 34px; justify-content: center; font-weight: 600; }
 .cb-submit.idle { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
-.cb-warn {
-  display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px;
-  border: 1px solid var(--danger); background: var(--danger-soft); color: var(--danger); font-size: var(--fs-small);
-}
-.cb-warn > svg { flex: none; }
-.cb-warn-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.cb-warn-detail { color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cb-warn .btn { flex: none; }
 .cb-hint { font-size: var(--fs-small); color: var(--fg-faint); text-align: center; }
 
 .rp-loading { padding: 24px; color: var(--fg-faint); text-align: center; }

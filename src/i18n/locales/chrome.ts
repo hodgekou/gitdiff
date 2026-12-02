@@ -1,5 +1,5 @@
 // App chrome: startup messages (App), Welcome / clone dialog, tab bar, status bar, shared dialogs (ui),
-// error boundary, terminal panel, "bind GitHub account" dialog, "open in editor" menus.
+// error boundary, terminal panel, "open in editor" menus.
 import { defineMessages } from "../index.ts";
 
 export const m = defineMessages({
@@ -97,32 +97,6 @@ export const m = defineMessages({
     termStartFailed: "无法启动终端：{error}",
     termStartFailedHint: "可以在设置中修改终端 shell，按回车键重试",
     termClose: "关闭终端 (Ctrl+`)",
-
-    // Bind GitHub account dialog
-    bindTitle: "绑定 GitHub 账号 · {repo}",
-    bindIntro: "此仓库的提交会使用下面的身份，推送 / 拉取走所选的 SSH 别名。设置写入仓库自己的 git 配置，终端里的 git 同样生效；提交前会校验作者邮箱。",
-    bindDetecting: "正在检测账号（最多约 8 秒）…",
-    bindNoAccounts: "未检测到 GitHub 账号。先在 ~/.ssh/config 中添加 Host 别名，",
-    bindSeeHelp: "查看说明",
-    bindAccount: "账号",
-    bindIdentityList: "（{names}）",
-    bindIdentitySep: "、",
-    bindSshAlias: "SSH 别名",
-    bindUserName: "提交姓名（user.name）",
-    bindUserEmail: "提交邮箱（user.email）",
-    bindFetchingNoreply: "正在获取 noreply 邮箱…",
-    bindNoreplyAdvice: "建议使用 noreply 邮箱，避免公开真实邮箱",
-    bindCancel: "取消",
-    bindSaving: "绑定中…",
-    bindSubmit: "绑定",
-    bindDefaultTitle: "默认 GitHub 账号",
-    bindDefaultIntro: "没有单独绑定账号的 GitHub 仓库会自动绑定到这个账号，使用下面的提交身份；推送 / 拉取走所选的 SSH 别名。个别仓库仍可在工具栏改绑到其他账号。",
-    bindDefaultSubmit: "设为默认",
-    bindDefaultSaved: "已将 @{login} 设为默认账号",
-    bindProfileTitle: "编辑 GitHub 账号 · @{login}",
-    bindProfileIntro: "绑定仓库时，所选 SSH 别名会填入这里保存的提交姓名和邮箱。",
-    bindProfileSubmit: "保存",
-    bindProfileSaved: "已保存 @{login} 的账号设置",
 
     // Open-in-editor menus
     editorCustom: "自定义",
@@ -223,30 +197,6 @@ export const m = defineMessages({
     termStartFailedHint: "You can change the terminal shell in Settings. Press Enter to retry",
     termClose: "Close Terminal (Ctrl+`)",
 
-    bindTitle: "Bind GitHub Account · {repo}",
-    bindIntro: "Commits in this repository use the identity below, and push / pull go through the selected SSH alias. Settings are written to the repository's own git config, so git in the terminal uses them too; the author email is checked before each commit.",
-    bindDetecting: "Detecting accounts (up to ~8 seconds)…",
-    bindNoAccounts: "No GitHub accounts detected. Add a Host alias in ~/.ssh/config first. ",
-    bindSeeHelp: "Learn more",
-    bindAccount: "Account",
-    bindIdentityList: " ({names})",
-    bindIdentitySep: ", ",
-    bindSshAlias: "SSH alias",
-    bindUserName: "Commit name (user.name)",
-    bindUserEmail: "Commit email (user.email)",
-    bindFetchingNoreply: "Fetching noreply email…",
-    bindNoreplyAdvice: "A noreply email is recommended to keep your real email private",
-    bindCancel: "Cancel",
-    bindSaving: "Binding…",
-    bindSubmit: "Bind",
-    bindDefaultTitle: "Default GitHub Account",
-    bindDefaultIntro: "GitHub repositories without a binding of their own are bound to this account automatically and commit with the identity below; push / pull go through the selected SSH alias. A single repository can still be rebound to another account from the toolbar.",
-    bindDefaultSubmit: "Set as Default",
-    bindDefaultSaved: "@{login} is now the default account",
-    bindProfileTitle: "Edit GitHub Account · @{login}",
-    bindProfileIntro: "When binding a repository, the selected SSH alias supplies the commit name and email saved here.",
-    bindProfileSubmit: "Save",
-    bindProfileSaved: "Saved settings for @{login}",
 
     editorCustom: "Custom",
     editorDetecting: "Detecting editors…",

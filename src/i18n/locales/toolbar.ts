@@ -1,4 +1,4 @@
-// Toolbar (src/components/Toolbar.tsx): pickers, action buttons, search, operation / account banners.
+// Toolbar (src/components/Toolbar.tsx): pickers, action buttons, search, operation banner.
 import { defineMessages } from "../index.ts";
 
 export const m = defineMessages({
@@ -74,24 +74,6 @@ export const m = defineMessages({
     resolveConflictsFirst: "请先解决所有冲突",
     continue: "继续",
     skip: "跳过",
-    // GitHub account badge
-    detectFailed: "检测失败",
-    detectingAccounts: "正在检测账号…",
-    noGithubAccount: "未检测到 GitHub 账号",
-    boundTo: "已绑定 @{login}",
-    fixIdentity: "修正身份",
-    rebindAccount: "改绑到账号",
-    bindAccount: "绑定到账号",
-    unbind: "解除绑定",
-    manageAccounts: "管理账号…",
-    accountAria: "GitHub 账号：{label}",
-    accountAriaMismatch: "GitHub 账号：{label}（身份不一致）",
-    // account suggestion banner
-    suggestOwnedBy: "此仓库属于",
-    suggestBindQuestion: "，绑定到该账号提交？",
-    suggestHint: " 绑定后会校验提交邮箱，避免用错身份",
-    bind: "绑定",
-    ignore: "忽略",
   },
   en: {
     loading: "Loading",
@@ -157,21 +139,5 @@ export const m = defineMessages({
     resolveConflictsFirst: "Resolve all conflicts first",
     continue: "Continue",
     skip: "Skip",
-    detectFailed: "Detection failed",
-    detectingAccounts: "Detecting accounts…",
-    noGithubAccount: "No GitHub accounts detected",
-    boundTo: "Bound to @{login}",
-    fixIdentity: "Fix Identity",
-    rebindAccount: "Rebind to Account",
-    bindAccount: "Bind to Account",
-    unbind: "Unbind",
-    manageAccounts: "Manage Accounts…",
-    accountAria: "GitHub account: {label}",
-    accountAriaMismatch: "GitHub account: {label} (identity mismatch)",
-    suggestOwnedBy: "This repository belongs to",
-    suggestBindQuestion: ". Commit with this account?",
-    suggestHint: " Binding checks your commit email so you don't commit with the wrong identity",
-    bind: "Bind",
-    ignore: "Ignore",
   },
 });

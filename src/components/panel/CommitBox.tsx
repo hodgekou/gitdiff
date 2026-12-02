@@ -6,9 +6,6 @@ import * as ops from "../../store/ops";
 import { toast } from "../ui";
 import { isMac } from "../shortcuts";
 import { isImeKey } from "../../lib/keys";
-import { identityLine } from "../../lib/accountsView";
-import { useShallow } from "zustand/react/shallow";
-import { ShieldAlert } from "lucide-react";
 import { useT } from "../../i18n";
 import { m } from "../../i18n/locales/panel";
 
@@ -183,7 +180,6 @@ export default function CommitBox({ root, stagedCount }: { root: string; stagedC
           onKeyDown={onKeyDown}
         />
       </div>
-      <IdentityWarning root={root} />
       <button
         className={`btn cb-submit ${idle ? "idle" : "btn-primary"}`}
         disabled={!canCommit}
@@ -191,37 +187,6 @@ export default function CommitBox({ root, stagedCount }: { root: string; stagedC
         title={`${isMac ? "⌘" : "Ctrl"}+Enter`}
       >
         {committing ? t("committing") : label}
-      </button>
-    </div>
-  );
-}
-
-/** Shown above the commit button while the repo's commit identity doesn't match its bound account. */
-function IdentityWarning({ root }: { root: string }) {
-  const t = useT(m);
-  const w = useRepos(
-    useShallow((s) => {
-      const b = s.repos[root]?.binding;
-      if (!b || b.ok) return null;
-      return { login: b.login, current: identityLine(b.userName, b.userEmail), expected: b.expectedEmail ?? "", problems: b.problems.join("\n"), busy: !!s.repos[root]?.busy };
-    }),
-  );
-  if (!w) return null;
-  const [before, after = ""] = t("identityMismatch").split("{login}");
-  return (
-    <div className="cb-warn" role="alert" title={w.problems || undefined}>
-      <ShieldAlert size={16} aria-hidden />
-      <span className="cb-warn-text">
-        {before}
-        <b>@{w.login}</b>
-        {after}
-        <span className="cb-warn-detail">
-          {t("identityCurrent", { current: w.current })}
-          {w.expected && t("identityExpected", { expected: w.expected })}
-        </span>
-      </span>
-      <button className="btn btn-sm btn-danger-soft" disabled={w.busy} onClick={() => void ops.fixIdentity(root)}>
-        {t("fixIdentity")}
       </button>
     </div>
   );

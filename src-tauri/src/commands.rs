@@ -2060,8 +2060,6 @@ pub async fn commit(repo: String, message: String, amend: bool) -> CmdResult<Com
         if message.trim().is_empty() {
             return Err("提交信息不能为空".into());
         }
-        // A repo bound to a GitHub account must commit with that account's email.
-        crate::accounts::commit_guard(&repo)?;
         let mut args = vec!["commit", "-F", "-"];
         if amend {
             args.push("--amend");
@@ -3336,12 +3334,9 @@ mod tests {
         assert!(config_runs_program("core.fsmonitor", "x").is_none());
         assert!(config_runs_program("remote.a.b.uploadpack", "x").is_some());
         assert!(config_runs_program("remote.origin.url", "x").is_none());
-        // what an account binding writes (see accounts.rs)
+        // URL rewriting runs no program
         assert!(config_runs_program("url.git@gh-work:.insteadof", "https://github.com/").is_none());
         assert!(config_runs_program("url.git@gh-work:o/.insteadof", "git@github.com:o/").is_none());
-        assert!(config_runs_program("gitdiff.account", "x").is_none());
-        assert!(config_runs_program("gitdiff.sshalias", "gh-work").is_none());
-        assert!(config_runs_program("gitdiff.email", "a@b.c").is_none());
         assert!(!runs_on_fetch("url.git@gh-work:.insteadof"));
         assert!(runs_on_fetch("core.hooksPath"));
         assert!(runs_on_fetch("remote.origin.uploadpack"));

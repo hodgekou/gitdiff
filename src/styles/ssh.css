@@ -1,0 +1,75 @@
+/* SSH connections: Settings › SSH 连接 (SshSection) and the add / add-key / push-refused dialogs (SshDialogs).
+   Builds on the settings page classes (settings.css) and the generic dialog classes (app.css). */
+
+/* ---------------------------------------------------------------- settings page */
+.ssh-row .set-item-title { flex-wrap: wrap; row-gap: 2px; }
+.ssh-row .set-code { white-space: nowrap; }
+.ssh-status { display: inline-flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; font-weight: 400; }
+.ssh-status > svg { flex: none; }
+.ssh-status.ok { color: var(--ok); }
+.ssh-status.bad { color: var(--danger); }
+.ssh-row .set-item-actions { max-width: 50%; }
+.ssh-link {
+  align-self: flex-start; padding: 0 2px; border: none; background: none; cursor: pointer;
+  font: inherit; font-size: 12px; color: var(--accent);
+}
+.ssh-link:hover { text-decoration: underline; }
+.ssh-link:focus-visible { outline: none; border-radius: 4px; box-shadow: 0 0 0 3px var(--accent-soft); }
+.ssh-notice {
+  display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 14px; border-radius: var(--radius-lg);
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); background: var(--warn-soft);
+  color: var(--warn); font-size: var(--fs-small);
+}
+.ssh-notice > span { flex: 1; min-width: 0; }
+
+/* ---------------------------------------------------------------- dialogs */
+.ssh-dialog { display: flex; flex-direction: column; gap: 14px; }
+.ssh-form { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: start; gap: 10px 14px; }
+.ssh-label { padding-top: 6px; font-size: var(--fs-small); color: var(--fg-muted); }
+.ssh-ctl { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ssh-ctl input.input { height: 30px; padding: 0 10px; }
+.ssh-ctl .set-select { width: 100%; }
+.ssh-inline { display: flex; align-items: center; gap: 8px 14px; min-width: 0; flex-wrap: wrap; min-height: 30px; }
+.ssh-inline > input.input { flex: 1; min-width: 0; }
+.ssh-inline > .set-select { flex: 1; min-width: 140px; width: auto; }
+.ssh-radio { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-small); cursor: pointer; }
+.ssh-radio input { margin: 0; accent-color: var(--accent); }
+.ssh-radio:has(input:disabled) { opacity: 0.5; cursor: default; }
+.ssh-err { font-size: 12px; color: var(--danger); }
+.ssh-preview {
+  margin: 0; padding: 6px 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-soft);
+  font-family: var(--font-mono); font-size: 12px; line-height: 1.6; overflow-x: auto; user-select: text; -webkit-user-select: text;
+}
+.ssh-preview > span { display: block; position: relative; min-height: 1.6em; padding: 0 12px 0 26px; white-space: pre; background: var(--diff-add-bg); }
+.ssh-preview > span::before { content: "+"; position: absolute; left: 10px; color: var(--ok); user-select: none; -webkit-user-select: none; }
+
+/* add-key dialog */
+.ssh-key { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ssh-key > code {
+  flex: 1; min-width: 0; padding: 5px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-soft);
+  font-family: var(--font-mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; -webkit-user-select: text;
+}
+.ssh-key > .ssh-msg { flex: 1; }
+.ssh-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ssh-hint { font-size: 12px; color: var(--fg-faint); }
+.ssh-result { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--fs-small); }
+.ssh-result > svg { flex: none; }
+.ssh-result.ok { color: var(--ok); }
+.ssh-result.bad { color: var(--danger); }
+.ssh-result.muted { color: var(--fg-muted); }
+.ssh-msg { display: flex; align-items: center; gap: 8px; font-size: var(--fs-small); color: var(--fg-muted); }
+.ssh-msg.error { color: var(--danger); white-space: pre-wrap; word-break: break-word; }
+
+/* push refused dialog */
+.ssh-remote { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: var(--fs-small); }
+.ssh-remote > b { flex: none; font-weight: 600; }
+.ssh-remote > code { min-width: 0; font-family: var(--font-mono); font-size: 12px; color: var(--fg-muted); overflow-wrap: anywhere; }
+.ssh-refused { font-size: var(--fs-small); color: var(--danger); }
+.ssh-choice-main { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.ssh-choice-main > code { font-family: var(--font-mono); font-size: 12.5px; }
+.ssh-choice-main > span { color: var(--fg-muted); font-size: var(--fs-small); }
+.ssh-urls { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 10px; font-size: 12px; }
+.ssh-urls > span { color: var(--fg-muted); }
+.ssh-urls > code { font-family: var(--font-mono); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.ssh-url-old { color: var(--danger); text-decoration: line-through; }
+.ssh-url-new { color: var(--ok); }

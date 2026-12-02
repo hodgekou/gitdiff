@@ -1669,76 +1669,138 @@ fn background_fetch_ignores_non_fetch_settings_and_skips_submodules() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `ssh_set_remote_host` / `ssh_repo_remotes` against a throwaway repository and a
+/// throwaway SSH config (`ssh -G -F`, local only: no network, no key files).
 #[test]
-fn commit_refuses_email_of_another_account() {
-    let dir = temp_repo("acct-guard");
-    let r = s(&dir);
-    std::fs::write(dir.join("a.txt"), "1\n").unwrap();
-    block(stage(r.clone(), vec![])).unwrap();
-    sh(&dir, &["config", "gitdiff.account", "work-user"]);
-    sh(&dir, &["config", "gitdiff.email", "work@example.com"]);
-    let err = block(commit(r.clone(), "first".into(), false)).unwrap_err();
-    assert!(err.starts_with("ACCOUNT_MISMATCH:"), "{err}");
-    for part in ["work-user", "work@example.com", "t@example.com"] {
-        assert!(err.contains(part), "{part}: {err}");
+fn ssh_remote_host_rewrites_url_and_pushurls() {
+    let home = temp_repo("ssh-home");
+    let ctx = crate::ssh::test_ctx(&home);
+    if ctx.ssh.is_none() {
+        return;
     }
-    assert_ne!(sh_code(&dir, &["rev-parse", "-q", "--verify", "HEAD"]), 0);
-    // case-insensitive match commits
-    sh(&dir, &["config", "user.email", "Work@Example.COM"]);
-    block(commit(r.clone(), "first".into(), false)).unwrap();
-    // amend is guarded too
-    sh(&dir, &["config", "user.email", "t@example.com"]);
-    let err = block(commit(r.clone(), "amended".into(), true)).unwrap_err();
-    assert!(err.starts_with("ACCOUNT_MISMATCH:"), "{err}");
-    // without a repo-local user.email the effective (global / none) one doesn't match
-    sh(&dir, &["config", "--unset", "user.email"]);
-    let err = block(commit(r.clone(), "amended".into(), true)).unwrap_err();
-    assert!(err.starts_with("ACCOUNT_MISMATCH:"), "{err}");
-    // unbound repos are unaffected
-    sh(&dir, &["config", "user.email", "t@example.com"]);
-    sh(&dir, &["config", "--remove-section", "gitdiff"]);
-    block(commit(r.clone(), "amended".into(), true)).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// What an account binding writes (gitdiff.*, user.*, url.*.insteadOf) never makes the
-/// repository look like it runs programs, and doesn't stop background fetches.
-#[test]
-fn account_binding_is_not_a_trust_reason() {
-    let base = temp_repo("acct-origin");
-    std::fs::write(base.join("f"), "base\n").unwrap();
-    commit_all(&base, "base");
-    let dir = temp_repo("acct-trust");
-    sh(&dir, &["remote", "add", "origin", &s(&base)]);
-    crate::accounts::bind_for_test(
-        &dir,
-        "work-user",
-        "gh-work",
-        "Work User",
-        "1+work-user@users.noreply.github.com",
-    );
-    let cfg = std::fs::read_to_string(dir.join(".git/config")).unwrap();
-    assert!(
-        cfg.contains("[url \"git@gh-work:\"]") && cfg.contains("[gitdiff]"),
-        "{cfg}"
-    );
-    let r = s(&dir);
-    let reasons = block(trust_check(r.clone())).unwrap();
-    assert!(reasons.is_empty(), "{reasons:?}");
-    act(
-        &r,
-        serde_json::json!({"type":"fetch","remote":null,"prune":false,"background":true}),
+    std::fs::create_dir_all(&ctx.ssh_dir).unwrap();
+    std::fs::write(
+        &ctx.config,
+        "Host gh-work\n  HostName github.com\n  User git\n\
+         Host gh-443\n  HostName ssh.github.com\n  Port 443\n\
+         Host lab\n  HostName gitlab.com\n",
     )
     .unwrap();
-    assert_eq!(
-        sh_code(
-            &dir,
-            &["rev-parse", "-q", "--verify", "refs/remotes/origin/main"]
-        ),
-        0
+    let dir = temp_repo("ssh-remote");
+    sh(
+        &dir,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/Owner/repo.git",
+        ],
     );
-    let _ = std::fs::remove_dir_all(&base);
+    sh(
+        &dir,
+        &[
+            "remote",
+            "set-url",
+            "--add",
+            "--push",
+            "origin",
+            "git@gh-443:Owner/repo",
+        ],
+    );
+    sh(
+        &dir,
+        &[
+            "remote",
+            "set-url",
+            "--add",
+            "--push",
+            "origin",
+            "git@gitlab.com:o/mirror.git",
+        ],
+    );
+    sh(&dir, &["remote", "add", "lab", "git@lab:o/r.git"]);
+    sh(
+        &dir,
+        &["remote", "add", "up", "ssh://git@ssh.github.com:443/up/r"],
+    );
+    sh(
+        &dir,
+        &["remote", "add", "tok", "https://user:secret@github.com/o/r"],
+    );
+
+    let remotes = crate::ssh::repo_remotes_in(&ctx, &dir).unwrap();
+    let j = serde_json::to_value(&remotes).unwrap();
+    let by = |n: &str| {
+        j.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == n)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        by("origin"),
+        serde_json::json!({"name":"origin","url":"https://github.com/Owner/repo.git","kind":"https","host":null,"owner":"Owner","repo":"repo"})
+    );
+    assert_eq!(
+        by("lab"),
+        serde_json::json!({"name":"lab","url":"git@lab:o/r.git","kind":"ssh","host":"lab","owner":null,"repo":null})
+    );
+    assert_eq!(by("up")["host"], "ssh.github.com");
+    assert_eq!(by("up")["owner"], "up");
+    assert_eq!(by("tok")["url"], "https://***@github.com/o/r");
+
+    // url and the GitHub pushurl are rewritten, the GitLab pushurl is left alone
+    let new = crate::ssh::set_remote_host_in(&ctx, &dir, "origin", "gh-work").unwrap();
+    assert_eq!(new, "git@gh-work:Owner/repo.git");
+    assert_eq!(
+        sh(&dir, &["config", "--get", "remote.origin.url"]).trim(),
+        new
+    );
+    assert_eq!(
+        sh(&dir, &["config", "--get-all", "remote.origin.pushurl"]),
+        "git@gh-work:Owner/repo\ngit@gitlab.com:o/mirror.git\n"
+    );
+    // through an alias that resolves to GitHub; no ".git" stays without
+    let new = crate::ssh::set_remote_host_in(&ctx, &dir, "up", "gh-443").unwrap();
+    assert_eq!(new, "git@gh-443:up/r");
+    let back = crate::ssh::set_remote_host_in(&ctx, &dir, "origin", "github.com").unwrap();
+    assert_eq!(back, "git@github.com:Owner/repo.git");
+
+    // refusals change nothing
+    let before = std::fs::read_to_string(dir.join(".git/config")).unwrap();
+    for (remote, alias) in [
+        ("lab", "gh-work"),    // remote not on GitHub
+        ("origin", "lab"),     // alias not a GitHub host
+        ("origin", "missing"), // alias not in the config
+        ("origin", "-oX"),     // not an alias
+        ("nope", "gh-work"),   // no such remote
+        ("--all", "gh-work"),  // not a remote name
+    ] {
+        assert!(
+            crate::ssh::set_remote_host_in(&ctx, &dir, remote, alias).is_err(),
+            "{remote} {alias}"
+        );
+    }
+    sh(
+        &dir,
+        &[
+            "remote",
+            "set-url",
+            "--add",
+            "origin",
+            "git@github.com:Owner/second.git",
+        ],
+    );
+    let before2 = std::fs::read_to_string(dir.join(".git/config")).unwrap();
+    assert!(crate::ssh::set_remote_host_in(&ctx, &dir, "origin", "gh-work").is_err());
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".git/config")).unwrap(),
+        before2
+    );
+    assert_ne!(before, before2);
     let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 /// `maxBytes`: output above the soft limit isn't read and comes back `tooLarge`; the

@@ -43,10 +43,6 @@ export const m = defineMessages({
     commitFilesMany: "提交 {n} 个文件的改动",
     stageToCommit: "暂存文件或改动后即可提交",
     committing: "提交中…",
-    identityMismatch: "提交身份与绑定账号 {login} 不一致，提交会被阻止",
-    identityCurrent: "当前 {current}",
-    identityExpected: "，应为 {expected}",
-    fixIdentity: "修正身份",
 
     // WipPanel
     manyFiles: "{label}（{n} 个文件）",
@@ -166,10 +162,6 @@ export const m = defineMessages({
     commitFilesMany: "Commit changes to {n} files",
     stageToCommit: "Stage files/changes to commit",
     committing: "Committing…",
-    identityMismatch: "Commit identity doesn't match the bound account {login}; commits will be blocked",
-    identityCurrent: "Current: {current}",
-    identityExpected: "; expected {expected}",
-    fixIdentity: "Fix identity",
 
     // WipPanel
     manyFiles: "{label} ({n} files)",

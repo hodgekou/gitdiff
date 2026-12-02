@@ -383,7 +383,7 @@ pub(crate) fn active_ops_count() -> usize {
 }
 
 /// Acquire a transaction-level Git operation guard across multi-step backend commands
-/// (e.g. `rename_remote`, `discard_all`, `accounts_bind`). Reentrant with inner
+/// (e.g. `rename_remote`, `discard_all`, `ssh_set_remote_host`). Reentrant with inner
 /// `exec_inner` guards so update installation cannot interleave between steps or rollbacks.
 pub(crate) fn try_enter_git_op() -> Result<ActiveOpGuard<'static>, String> {
     GIT_GATE.try_enter_git_op()
@@ -536,7 +536,7 @@ pub(crate) fn kill_tree(pid: u32, _force: bool) {
 }
 
 #[cfg(windows)]
-fn system32() -> PathBuf {
+pub(crate) fn system32() -> PathBuf {
     let root = std::env::var_os("SystemRoot")
         .filter(|r| Path::new(r).is_absolute())
         .unwrap_or_else(|| r"C:\Windows".into());

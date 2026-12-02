@@ -16,15 +16,8 @@ import {
   LoaderCircle,
   Redo2,
   Search,
-  Link2Off,
-  Settings2,
-  ShieldAlert,
   SquareTerminal,
   Undo2,
-  UserCheck,
-  UserRound,
-  UserX,
-  Wrench,
   X,
 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
@@ -41,10 +34,6 @@ import { opAbortLabel, opCanContinue, opCanSkip, opLabel } from "../lib/operatio
 import { shortEditorName } from "../lib/editorChoice";
 import { openInEditor, useChosenEditor } from "../store/editors";
 import { editorIcon, editorMenuItems } from "./editorMenu";
-import { accounts } from "../api/accounts";
-import { badgeState, badgeVisible, hasMultipleAccounts, sameLogin, sshAccounts, shouldSuggest } from "../lib/accountsView";
-import { ensureAccounts, openBindDialog, useAccounts } from "../store/accounts";
-import { openSettingsAt } from "./shortcuts";
 import { useT } from "../i18n";
 import { m } from "../i18n/locales/toolbar";
 import "../styles/toolbar.css";
@@ -80,12 +69,10 @@ export default function Toolbar() {
         </div>
         <div className="tb-right">
           <BusyIndicator root={root} />
-          <AccountBadge root={root} />
           <SearchBox key={root} root={root} />
         </div>
       </div>
       {hasOp && <OpBanner root={root} />}
-      <AccountSuggestBanner key={root} root={root} />
     </>
   );
 }
@@ -635,123 +622,6 @@ function OpBanner({ root }: { root: string }) {
       )}
       <button className="btn btn-sm btn-danger-soft" disabled={busy} onClick={() => void ops.abortOp(root)}>
         {opAbortLabel(op)}
-      </button>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------- GitHub account binding
-/**
- * Bound GitHub account of the repo (or "未绑定账号"); red when the commit identity doesn't match it.
- * Binding only matters with several accounts: an unbound repo shows nothing when there is one or none.
- * An unbound repo is bound to the default account here, as soon as it is shown.
- */
-function AccountBadge({ root }: { root: string }) {
-  const binding = useRepos((s) => s.repos[root]?.binding);
-  const busy = useRepos((s) => !!s.repos[root]?.busy);
-  const report = useAccounts((s) => s.report);
-  const hasDefault = useSettings((s) => !!s.defaultAccount);
-  const excluded = useSettings((s) => s.accountDefaultExcluded.includes(root));
-  const badge = badgeState(binding);
-  const t = useT(m);
-  // after detection, so the backend checks the default's alias against a report that is already there
-  const applyDefault = binding === null && hasDefault && !excluded && !!report;
-  useEffect(() => {
-    if (applyDefault) void ops.applyDefaultAccount(root);
-  }, [root, applyDefault]);
-  if (!badgeVisible(binding, report, hasDefault)) return null;
-
-  const openMenu = (el: HTMLElement) => {
-    ensureAccounts();
-    const { loading, error } = useAccounts.getState();
-    const accountItems: MenuItem[] = report?.accounts.length
-      ? sshAccounts(report).map((a) => ({
-          label: a.alias,
-          hint: `@${a.login}`,
-          icon: sameLogin(binding?.login, a.login) && binding?.alias === a.alias ? <Check size={16} /> : undefined,
-          onClick: () => openBindDialog(root, a.login, a.alias),
-        }))
-      : [{ label: loading || !report ? (error ? t("detectFailed") : t("detectingAccounts")) : t("noGithubAccount"), disabled: true }];
-    const items: MenuItem[] = [];
-    if (binding) {
-      items.push({ label: t("boundTo", { login: binding.login }), hint: binding.alias, icon: <UserCheck size={16} />, disabled: true });
-      if (!binding.ok) items.push({ label: t("fixIdentity"), icon: <Wrench size={16} />, disabled: busy, onClick: () => void ops.fixIdentity(root) });
-      items.push("sep");
-    }
-    items.push({ label: binding ? t("rebindAccount") : t("bindAccount"), icon: <UserRound size={16} />, submenu: accountItems });
-    if (binding) items.push({ label: t("unbind"), icon: <Link2Off size={16} />, danger: true, disabled: busy, onClick: () => void ops.unbindAccount(root) });
-    items.push("sep", { label: t("manageAccounts"), icon: <Settings2 size={16} />, onClick: () => openSettingsAt("accounts") });
-    menuBelow(el, items);
-  };
-
-  const Icon = badge.kind === "bad" ? ShieldAlert : badge.kind === "ok" ? UserCheck : UserX;
-  return (
-    <button
-      className={`tb-account tb-account-${badge.kind}`}
-      title={badge.title}
-      aria-label={t(badge.kind === "bad" ? "accountAriaMismatch" : "accountAria", { label: badge.label })}
-      aria-haspopup="menu"
-      onClick={(e) => openMenu(e.currentTarget)}
-    >
-      <Icon size={16} aria-hidden />
-      <span className="ellipsis">{badge.label}</span>
-      <ChevronDown size={14} aria-hidden />
-    </button>
-  );
-}
-
-/**
- * Unbound repo whose github.com remote owner matches a detected account: offer to bind it (non-blocking).
- * Only with several accounts (with one there is nothing to choose), and not for the default account,
- * which gets bound without asking.
- * "忽略" is remembered per repo (settings.accountSuggestDismissed).
- */
-function AccountSuggestBanner({ root }: { root: string }) {
-  const binding = useRepos((s) => s.repos[root]?.binding);
-  const dismissed = useSettings((s) => s.accountSuggestDismissed);
-  // the backend's suggestion reads the cached accounts report: ask again once it is (re)loaded
-  const report = useAccounts((s) => s.report);
-  const defaultLogin = useSettings((s) => s.defaultAccount?.login);
-  const defaultExcluded = useSettings((s) => s.accountDefaultExcluded.includes(root));
-  const [login, setLogin] = useState<string | null>(null);
-  const t = useT(m);
-  const unbound = binding === null;
-  const isDismissed = dismissed.includes(root);
-
-  useEffect(() => {
-    if (!unbound || isDismissed) return;
-    let live = true;
-    accounts
-      .suggest(root)
-      .then((l) => live && setLogin(l))
-      .catch(() => live && setLogin(null));
-    return () => {
-      live = false;
-    };
-  }, [root, unbound, isDismissed, report]);
-
-  if (!shouldSuggest(binding, login, root, dismissed) || !login) return null;
-  if (!hasMultipleAccounts(report) || (defaultLogin && !defaultExcluded && sameLogin(defaultLogin, login))) return null;
-  return (
-    <div className="op-banner acc-banner" role="status">
-      <UserRound size={17} aria-hidden />
-      <span>
-        {t("suggestOwnedBy")} <b>@{login}</b>
-        {t("suggestBindQuestion")}
-        <span className="faint small">{t("suggestHint")}</span>
-      </span>
-      <span className="spacer" />
-      <button className="btn btn-sm btn-primary" onClick={() => openBindDialog(root, login)}>
-        {t("bind")}
-      </button>
-      <button
-        className="btn btn-sm"
-        onClick={() => {
-          const s = useSettings.getState();
-          if (!s.accountSuggestDismissed.includes(root)) s.set({ accountSuggestDismissed: [...s.accountSuggestDismissed, root] });
-        }}
-      >
-        {t("ignore")}
       </button>
     </div>
   );
