@@ -97,11 +97,14 @@ repos:
       # The two clippy runs and cargo test of the check job. The Rust code embeds two JSON
       # files from src/ with include_str!, and tauri.conf.json reads the version from
       # package.json, so those trigger it too. Tauri's build script needs the frontend build
-      # in dist/, so it is built first when it is missing.
+      # in dist/, so it is built first when it is missing. Git exports GIT_DIR (and friends)
+      # to hooks in a linked worktree; the tests' git commands would follow it and rewrite
+      # this repository's config and index instead of their temporary repositories.
       - id: cargo-clippy-and-test
         name: cargo clippy (both feature sets) and cargo test
         entry: >-
-          bash -c '{ [ -d dist ] || npm run build; }
+          bash -c 'unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_PREFIX;
+          { [ -d dist ] || npm run build; }
           && cd src-tauri
           && cargo clippy --locked --all-targets -- -D warnings
           && cargo clippy --locked --all-targets --features bridge -- -D warnings
