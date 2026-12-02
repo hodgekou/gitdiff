@@ -22,6 +22,7 @@ import {
 } from "../../lib/diff";
 import { Code, MAX_DISPLAY_CHARS, charWidth, lineHeight, useHighlighted } from "./Code";
 import { VirtualScroller, prefixOffsets, rowAt, type VirtualHandle } from "./Virtual";
+import { useCodeSelectAll } from "../selectAll";
 import { useT } from "../../i18n";
 import { m } from "../../i18n/locales/diff";
 
@@ -301,6 +302,24 @@ function DiffRows({
   const handle = useRef<VirtualHandle | null>(null);
   const showActions = target.source !== "commit";
 
+  // ---- split layout: keep the two panes' horizontal scroll in lockstep
+  const paneOld = useRef<HTMLDivElement>(null);
+  const paneNew = useRef<HTMLDivElement>(null);
+  /** the pane whose next scroll event we caused ourselves, so it isn't mirrored back */
+  const echo = useRef<HTMLDivElement | null>(null);
+  const syncPaneScroll = (src: HTMLDivElement) => {
+    if (echo.current === src) {
+      echo.current = null;
+      return;
+    }
+    const dst = src === paneOld.current ? paneNew.current : paneOld.current;
+    if (!dst) return;
+    const before = dst.scrollLeft;
+    dst.scrollLeft = src.scrollLeft;
+    // no scroll event fires when the value didn't change (already equal, or clamped to the same spot)
+    if (dst.scrollLeft !== before) echo.current = dst;
+  };
+
   // ---- rows
   const rows = useMemo(() => {
     const out: Row[] = [];
@@ -314,6 +333,22 @@ function DiffRows({
     });
     return out;
   }, [file, layout, range]);
+
+  // ⌘A / Ctrl+A after a click in a pane selects all of its code (every row, not only the rendered ones)
+  const paneText = (which: "old" | "new" | "unified") => () => {
+    const out: string[] = [];
+    for (const r of rows) {
+      if (r.k === "line") out.push(file.hunks[r.h].lines[r.i].text);
+      else if (r.k === "pair") {
+        const idx = which === "old" ? r.l : r.r;
+        if (idx >= 0) out.push(file.hunks[r.h].lines[idx].text);
+      }
+    }
+    return out.join("\n");
+  };
+  const [allUnified, unifiedRef] = useCodeSelectAll<HTMLDivElement>(paneText("unified"));
+  const [allOld, oldRef] = useCodeSelectAll(paneText("old"), paneOld);
+  const [allNew, newRef] = useCodeSelectAll(paneText("new"), paneNew);
 
   const hunkH = range === "hunks" ? HUNK_ROW_H : lineH;
   const offsets = useMemo(() => prefixOffsets(rows.length, (i) => (rows[i].k === "hunk" ? hunkH : lineH)), [rows, hunkH, lineH]);
@@ -550,8 +585,8 @@ function DiffRows({
   };
 
   const unifiedW = 2 * dims.lnW + 18 + dims.colsAll * chW + 32;
-  const oldW = dims.lnW + 18 + dims.colsOld * chW + 32;
-  const newW = dims.lnW + 18 + dims.colsNew * chW + 32;
+  // both split panes share one width so their scroll ranges match and columns stay aligned while synced
+  const splitW = dims.lnW + 18 + Math.max(dims.colsOld, dims.colsNew) * chW + 32;
 
   return (
     <VirtualScroller
@@ -565,7 +600,7 @@ function DiffRows({
         const slice = rows.slice(first, last);
         if (layout !== "split") {
           return (
-            <div className="dv-pane">
+            <div className={`dv-pane${allUnified ? " dv-allsel" : ""}`} ref={unifiedRef}>
               <div className="dv-pane-inner" style={{ minWidth: unifiedW, marginTop: offsetY }}>
                 {slice.map((r, k) => {
                   const key = String(first + k);
@@ -607,8 +642,12 @@ function DiffRows({
           );
         }
         const side = (which: "old" | "new") => (
-          <div className={`dv-pane dv-pane-${which}`}>
-            <div className="dv-pane-inner" style={{ minWidth: which === "old" ? oldW : newW, marginTop: offsetY }}>
+          <div
+            className={`dv-pane dv-pane-${which}${(which === "old" ? allOld : allNew) ? " dv-allsel" : ""}`}
+            ref={which === "old" ? oldRef : newRef}
+            onScroll={(e) => syncPaneScroll(e.currentTarget)}
+          >
+            <div className="dv-pane-inner" style={{ minWidth: splitW, marginTop: offsetY }}>
               {slice.map((r, k) => {
                 const key = String(first + k);
                 if (r.k === "hunk") return renderHunkRow(r.h, key, which);

@@ -4,6 +4,11 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Fixed
+
+- In the split diff, scrolling sideways now moves both sides together, as scrolling up and down already did. Both sides share one width, so their columns stay aligned.
+- ⌘A / Ctrl+A no longer selects the whole window. It selects within what you last clicked: the text of a text field, every file of a file list (unstaged, staged or conflicted), all the code of a diff, file, blame or conflict pane (⌘C copies all of it, not only the visible lines), or the terminal on macOS. Anywhere else it does nothing.
+
 ## [0.3.3] - 2026-12-01
 
 0.3.2 was tagged but never published; its changes ship in this release.

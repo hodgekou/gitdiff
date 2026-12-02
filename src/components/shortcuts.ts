@@ -9,6 +9,7 @@ import * as ops from "../store/ops";
 import { openInEditor } from "../store/editors";
 import { isModalOpen, toast } from "./ui";
 import { isImeKey } from "../lib/keys";
+import { isCopyBuffer, selectAllAtPointer } from "./selectAll";
 import { m } from "../i18n/locales/shortcuts";
 
 // ---------------------------------------------------------------- platform
@@ -18,6 +19,8 @@ export const isMac =
 /** Custom DOM events other components listen to. */
 export const FOCUS_SEARCH_EVENT = "gitdiff:focus-search";
 export const FOCUS_FILTER_EVENT = "gitdiff:focus-filter";
+/** Dispatched (bubbling) on the focused terminal element: select the whole terminal buffer. */
+export const TERMINAL_SELECT_ALL_EVENT = "gitdiff:terminal-select-all";
 
 /** Format a key combo: ["mod","shift","P"] -> "⌘⇧P" on macOS, "Ctrl+Shift+P" elsewhere. */
 export function formatKeys(keys: string[]): string {
@@ -119,8 +122,9 @@ export async function openRepoDialog() {
 }
 
 // ---------------------------------------------------------------- global keydown
-function isTyping(t: EventTarget | null): boolean {
-  if (!(t instanceof HTMLElement)) return false;
+/** A text field / contenteditable has the keys (not the hidden copy buffer of a code select-all). */
+export function isTyping(t: EventTarget | null): boolean {
+  if (!(t instanceof HTMLElement) || isCopyBuffer(t)) return false;
   return t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable;
 }
 /** The integrated terminal has focus (xterm's hidden textarea, or anything inside the xterm element). */
@@ -162,6 +166,37 @@ export function routeUndo(action: "undo" | "redo", fromMenu: boolean): void {
   const { active } = useRepos.getState();
   if (!active) return;
   void (action === "undo" ? ops.undo(active) : ops.redo(active));
+}
+
+// ---------------------------------------------------------------- select all
+let lastSelectAll = 0;
+/**
+ * Route Select All from the keyboard (⌘A / Ctrl+A keydown) or the native macOS Edit menu ("menu-action"),
+ * scoped to where the user is working instead of the whole page:
+ *  - text field → its own text (native),
+ *  - terminal → the terminal buffer (Windows/Linux: Ctrl+A stays the shell's start-of-line),
+ *  - a select-all target under the last click (file list, code pane) → that target (see selectAll.ts),
+ *  - anywhere else → nothing.
+ * `fromMenu`: the menu swallowed the key, so text select-all has to be triggered by hand.
+ * Returns false when the keydown should keep its default action.
+ */
+export function routeSelectAll(fromMenu: boolean): boolean {
+  const el = document.activeElement;
+  if (inTerminal(el)) {
+    if (!isMac) return false;
+    el!.dispatchEvent(new CustomEvent(TERMINAL_SELECT_ALL_EVENT, { bubbles: true }));
+    return true;
+  }
+  if (isTyping(el)) {
+    if (fromMenu) document.execCommand("selectAll");
+    return fromMenu;
+  }
+  // If both the keydown and the menu item fire for the same keystroke, act once.
+  const now = Date.now();
+  if (now - lastSelectAll < 250) return true;
+  lastSelectAll = now;
+  if (!isModalOpen()) selectAllAtPointer();
+  return true;
 }
 
 /** Ctrl-based keys that must work even while xterm has focus (it would otherwise swallow them). */
@@ -208,6 +243,14 @@ function onKey(e: KeyboardEvent) {
   const mod = isMac ? e.metaKey : e.ctrlKey;
   if (!mod) return;
   if (isMac && e.ctrlKey) return; // ⌘⌃ combos are not ours
+  // Select All: never the whole page (also behind a dialog)
+  if (e.code === "KeyA" && !e.shiftKey && !e.altKey) {
+    if (routeSelectAll(false)) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    return;
+  }
   // A dialog owns the keyboard: no tab switching / closing / repo actions behind it.
   if (isModalOpen()) return;
   const target = e.target as HTMLElement | null;

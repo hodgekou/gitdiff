@@ -46,6 +46,7 @@ mod mac {
 
     const UNDO: &str = "app-undo";
     const REDO: &str = "app-redo";
+    const SELECT_ALL: &str = "app-select-all";
     const CHECK_UPDATE: &str = "app-check-update";
     const ABOUT: &str = "app-about";
     const STAR_REPO: &str = "app-star-repo";
@@ -95,12 +96,13 @@ mod mac {
             return;
         }
         // Custom Undo/Redo items: the frontend decides between text undo in a focused
-        // input and git undo/redo. "Check for Updates…" opens Settings and checks there,
+        // input and git undo/redo; Select All is scoped the same way. "Check for Updates…" opens Settings and checks there,
         // "About GitDiff" opens Settings ▸ About, and "Star GitDiff on GitHub" runs the
         // shared star-or-open-browser flow in the frontend.
         let action = match id {
             UNDO => "undo",
             REDO => "redo",
+            SELECT_ALL => "select-all",
             CHECK_UPDATE => "check-update",
             ABOUT => "about",
             STAR_REPO => "star-repo",
@@ -126,7 +128,9 @@ mod mac {
     /// close the app instead of the current repo tab, and ⌘Z/⌘⇧Z to the native text undo,
     /// which would swallow our git undo/redo shortcuts. Instead ⌘Z/⌘⇧Z are custom items
     /// that emit `menu-action` ("undo" / "redo") to the frontend, which routes them to
-    /// the focused text field or to git. Clipboard items stay so copy/paste keep working
+    /// the focused text field or to git. ⌘A is a custom item too: the native Select All
+    /// selects the whole page, so the frontend scopes it (text field, terminal, file list or
+    /// code pane under the last click). Clipboard items stay so copy/paste keep working
     /// in inputs and the terminal.
     ///
     /// "About GitDiff" is a custom item too: the native About panel cannot show a
@@ -153,6 +157,7 @@ mod mac {
         let check_update = item(CHECK_UPDATE.into(), "checkUpdate", None)?;
         let undo = item(UNDO.into(), "undo", Some("CmdOrCtrl+Z"))?;
         let redo = item(REDO.into(), "redo", Some("CmdOrCtrl+Shift+Z"))?;
+        let select_all = item(SELECT_ALL.into(), "selectAll", Some("CmdOrCtrl+A"))?;
         let catalog = links::catalog();
         let repo = catalog
             .and_then(|c| c.own())
@@ -179,7 +184,6 @@ mod mac {
         let cut = predefined("cut", PredefinedMenuItem::cut)?;
         let copy = predefined("copy", PredefinedMenuItem::copy)?;
         let paste = predefined("paste", PredefinedMenuItem::paste)?;
-        let select_all = predefined("selectAll", PredefinedMenuItem::select_all)?;
         let minimize = predefined("minimize", PredefinedMenuItem::minimize)?;
         let fullscreen = predefined("fullscreen", PredefinedMenuItem::fullscreen)?;
 

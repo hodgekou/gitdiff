@@ -169,6 +169,8 @@ input, textarea, button, select { font: inherit; color: inherit; }
 input, textarea { user-select: text; -webkit-user-select: text; }
 button { cursor: pointer; }
 .selectable { user-select: text; -webkit-user-select: text; cursor: text; }
+/* hidden textarea holding a code pane's text after Select All (components/selectAll.ts) */
+.copy-buffer { position: fixed; left: -10000px; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; resize: none; }
 .mono { font-family: var(--font-mono); }
 /* Lucide icons: a lighter, uniform stroke (CSS beats the stroke-width attribute). */
 svg.lucide { stroke-width: 1.75px; }

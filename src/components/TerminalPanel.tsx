@@ -11,7 +11,7 @@ import { useSettings } from "../store/settings";
 import { loadSystemInfo } from "../store/system";
 import { isImeKey } from "../lib/keys";
 import { detachable } from "../lib/detachable";
-import { isMac } from "./shortcuts";
+import { TERMINAL_SELECT_ALL_EVENT, isMac } from "./shortcuts";
 import { useT } from "../i18n";
 import { m } from "../i18n/locales/chrome";
 
@@ -281,6 +281,9 @@ export default function TerminalPanel({ root, visible }: { root: string; visible
       if (!copySelection()) paste();
     };
     host.addEventListener("contextmenu", onContextMenu);
+    // macOS ⌘A / Edit ▸ Select All while the terminal has focus (routed by shortcuts.ts)
+    const onSelectAll = () => term.selectAll();
+    host.addEventListener(TERMINAL_SELECT_ALL_EVENT, onSelectAll);
 
     let raf = 0;
     const ro = new ResizeObserver(() => {
@@ -297,6 +300,7 @@ export default function TerminalPanel({ root, visible }: { root: string; visible
       detachPty?.();
       detachPty = null;
       host.removeEventListener("contextmenu", onContextMenu);
+      host.removeEventListener(TERMINAL_SELECT_ALL_EVENT, onSelectAll);
       cancelAnimationFrame(raf);
       ro.disconnect();
       dataSub.dispose();
