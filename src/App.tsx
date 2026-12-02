@@ -26,6 +26,7 @@ import TerminalPanel from "./components/TerminalPanel";
 import StatusBar from "./components/StatusBar";
 import Welcome from "./components/Welcome";
 import BindDialogHost from "./components/BindDialog";
+import BranchCleanupHost from "./components/BranchCleanupDialog";
 import { loadAccounts } from "./store/accounts";
 import { starSelf } from "./components/appMenu";
 import { isMac, openSettings, routeSelectAll, routeUndo, useShortcuts } from "./components/shortcuts";
@@ -309,6 +310,7 @@ export default function App() {
       {!active && <Welcome />}
       <StatusBar />
       <BindDialogHost />
+      <BranchCleanupHost />
       <UiLayer />
     </div>
   );

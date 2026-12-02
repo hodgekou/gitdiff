@@ -1,6 +1,7 @@
 mod accounts;
 #[cfg(feature = "bridge")]
 pub mod bridge;
+mod cleanup;
 mod cli_install;
 mod commands;
 mod editors;
@@ -83,6 +84,8 @@ pub fn run() {
             commands::clone_repo,
             commands::repo_state,
             commands::remote_urls,
+            cleanup::cleanup_scan,
+            cleanup::delete_remote_branches,
             commands::log,
             commands::commit_detail,
             commands::status,

@@ -80,6 +80,8 @@ export const m = defineMessages({
     zoom: "界面缩放",
     zoomDesc: "快捷键 {in} 放大 / {out} 缩小 / {reset} 重置",
     zoomReset: "重置",
+    sidebarCounts: "侧边栏显示数量",
+    sidebarCountsDesc: "在本地、远程、贮藏、标签等分组旁显示条目数",
 
     // terminal
     shell: "Shell",
@@ -276,6 +278,8 @@ export const m = defineMessages({
     zoom: "Zoom",
     zoomDesc: "{in} zoom in / {out} zoom out / {reset} reset",
     zoomReset: "Reset",
+    sidebarCounts: "Show counts in the sidebar",
+    sidebarCountsDesc: "Shows how many items each group (local, remote, stashes, tags…) holds",
 
     shell: "Shell",
     shellDesc: "Leave empty for the system default; applies to new terminals",

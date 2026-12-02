@@ -440,7 +440,9 @@ const THEMES: { value: Theme; label: MsgKey; icon: ReactNode }[] = [
 
 function AppearancePage() {
   const t = useT(m);
-  const { theme, zoom, set } = useSettings(useShallow((s) => ({ theme: s.theme, zoom: s.zoom, set: s.set })));
+  const { theme, zoom, sidebarCounts, set } = useSettings(
+    useShallow((s) => ({ theme: s.theme, zoom: s.zoom, sidebarCounts: s.sidebarCounts, set: s.set })),
+  );
   return (
     <Group>
       <Row label={t("theme")}>
@@ -466,6 +468,15 @@ function AppearancePage() {
             {t("zoomReset")}
           </button>
         </span>
+      </Row>
+      <Row label={t("sidebarCounts")} desc={t("sidebarCountsDesc")} htmlFor="set-sidebar-counts">
+        <input
+          id="set-sidebar-counts"
+          type="checkbox"
+          className="set-check"
+          checked={sidebarCounts}
+          onChange={(e) => set({ sidebarCounts: e.target.checked })}
+        />
       </Row>
     </Group>
   );

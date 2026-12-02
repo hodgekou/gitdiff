@@ -1,7 +1,7 @@
 // Left panel: worktrees, local/remote branches, stashes, tags, submodules. Collapses into an icon rail.
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
-  Archive, Check, ChevronDown, ChevronRight, Cloud, CloudOff, Eye, EyeOff, Folder, FolderOpen, GitBranch, GitPullRequest, Globe,
+  Archive, BrushCleaning, Check, ChevronDown, ChevronRight, Cloud, CloudOff, Eye, EyeOff, Folder, FolderOpen, GitBranch, GitPullRequest, Globe,
   FolderGit2, Laptop, Layers, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Tag, X,
 } from "lucide-react";
 import type { RefInfo, RepoState, StashInfo } from "../api/git";
@@ -15,7 +15,7 @@ import { isImeKey } from "../lib/keys";
 import { useVisibleRows, VIRTUAL_MIN } from "./panel/FileList";
 import { FOCUS_FILTER_EVENT, formatKeys, isMac } from "./shortcuts";
 import {
-  REF_MIME, dropMenu, localMenu, remoteMenu, remoteNodeMenu, remoteSectionMenu, setRefsHidden, showAllRefs, stashMenu, tagMenu,
+  REF_MIME, dropMenu, localMenu, remoteMenu, remoteNodeMenu, localSectionMenu, remoteSectionMenu, setRefsHidden, showAllRefs, stashMenu, tagMenu,
 } from "./sidebar/menus";
 import { useT } from "../i18n";
 import { m } from "../i18n/locales/sidebar";
@@ -28,6 +28,8 @@ import {
   matchesPrQuery,
 } from "../lib/prFilter";
 import { m as prm } from "../i18n/locales/pr";
+import { m as cm } from "../i18n/locales/cleanup";
+import { openBranchCleanup } from "./BranchCleanupDialog";
 import { addWorktree } from "../store/worktreeOps";
 import { baseName } from "../lib/worktree";
 import "../styles/sidebar.css";
@@ -106,6 +108,7 @@ function Rail({ root, state }: { root: string; state: RepoState | null }) {
   const wt = useT(wm);
   const prt = useT(prm);
   const set = useSettings((s) => s.set);
+  const showCounts = useSettings((s) => s.sidebarCounts);
   const prCount = usePrStore((s) => (s.byRepo[root] ? activePrCount(s.byRepo[root].prs) : 0));
   const g = useMemo(() => groupRefs(state), [state]);
   useEffect(() => {
@@ -137,9 +140,14 @@ function Rail({ root, state }: { root: string; state: RepoState | null }) {
         <PanelLeftOpen size={20} />
       </button>
       {items.map((it) => (
-        <button key={it.key} className="sb-rail-item" title={t("railItemTitle", { title: it.title, count: it.count })} onClick={() => expand(it.key)}>
+        <button
+          key={it.key}
+          className={`sb-rail-item${showCounts ? "" : " no-count"}`}
+          title={showCounts ? t("railItemTitle", { title: it.title, count: it.count }) : it.title}
+          onClick={() => expand(it.key)}
+        >
           {it.icon}
-          <span>{it.count}</span>
+          {showCounts && <span>{it.count}</span>}
         </button>
       ))}
     </div>
@@ -171,6 +179,7 @@ function flattenTree(nodes: TreeNode<RefInfo>[], depth: number, prefix: string, 
 
 function Panel({ root, state }: { root: string; state: RepoState | null }) {
   const t = useT(m);
+  const ct = useT(cm);
   const wt = useT(wm);
   const prt = useT(prm);
   const prs = usePrStore((s) => s.byRepo[root]?.prs);
@@ -215,11 +224,7 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
   }, [g, state, needle]);
   const { local, remote, tags, stashes, submodules, worktrees } = filtered;
 
-  const { visibleCount, total } = useMemo(() => {
-    const all = [...g.local, ...g.remote, ...g.tags];
-    return { visibleCount: all.filter((r) => !hidden.has(r.full)).length, total: all.length };
-  }, [g, hidden]);
-  const hiddenCount = total - visibleCount;
+  const hiddenCount = useMemo(() => [...g.local, ...g.remote, ...g.tags].filter((r) => hidden.has(r.full)).length, [g, hidden]);
 
   // Forget the sidebar's own highlight when the graph selects something else. Subscribed outside render:
   // a graph selection change must not re-render the (possibly huge) panel.
@@ -363,11 +368,13 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
         <button className="icon-btn" title={t("collapseSidebar")} aria-label={t("collapseSidebar")} onClick={() => set({ sidebarCollapsed: true })}>
           <PanelLeftClose size={18} />
         </button>
-        <span className="sb-viewing" title={hiddenCount ? t(hiddenCount === 1 ? "viewingHiddenTipOne" : "viewingHiddenTip", { n: hiddenCount }) : t("viewingAllTip")}>
-          {t("viewing")} <b>{visibleCount}/{total}</b>
-        </span>
         <span className="spacer" />
-        <button className="sb-showall" disabled={hiddenCount === 0} onClick={() => showAllRefs(root)}>
+        <button
+          className="sb-showall"
+          disabled={hiddenCount === 0}
+          title={hiddenCount ? t(hiddenCount === 1 ? "viewingHiddenTipOne" : "viewingHiddenTip", { n: hiddenCount }) : t("viewingAllTip")}
+          onClick={() => showAllRefs(root)}
+        >
           {t("showAll")}
         </button>
       </div>
@@ -443,7 +450,9 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
         >
           <PullRequestsSection root={root} needle={needle} />
         </Section>
-        <Section k="local" icon={<Laptop size={16} />} title={t("sectionLocal")} count={countLabel(local, g.local)} open={localOpen} onToggle={toggleSection}>
+        <Section k="local" icon={<Laptop size={16} />} title={t("sectionLocal")} count={countLabel(local, g.local)} open={localOpen} onToggle={toggleSection}
+          onContextMenu={(e) => showMenu(e, localSectionMenu(root))}
+        >
           {localRows.length ? <RowList rows={localRows} render={renderRow} /> : <Empty filtered={!!needle} />}
         </Section>
         <Section k="remote" icon={<Cloud size={16} />} title={t("sectionRemote")} count={countLabel(remote, g.remote)} open={remoteOpen} onToggle={toggleSection}
@@ -511,6 +520,12 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
           </Section>
         )}
       </div>
+      <div className="sb-bottom">
+        <button className="sb-cleanup" title={ct("openTip")} onClick={() => openBranchCleanup(root)}>
+          <BrushCleaning size={16} aria-hidden />
+          <span className="ellipsis">{ct("open")}</span>
+        </button>
+      </div>
     </div>
   );
 }
@@ -541,6 +556,7 @@ function Section({
   /** button shown in the header, before the count */
   action?: ReactNode; onContextMenu?: (e: ReactMouseEvent) => void; children: ReactNode;
 }) {
+  const showCounts = useSettings((s) => s.sidebarCounts);
   return (
     <div className="sb-section" data-section={k}>
       <div className="sb-section-head" role="button" aria-expanded={open} onClick={() => onToggle(k)} onContextMenu={onContextMenu}>
@@ -549,7 +565,7 @@ function Section({
         <span className="sb-section-title">{title}</span>
         <span className="spacer" />
         {action}
-        <span className="sb-section-count">{count}</span>
+        {showCounts && <span className="sb-section-count">{count}</span>}
       </div>
       {open && <div className="sb-section-body">{children}</div>}
     </div>
@@ -577,6 +593,7 @@ const RemoteRow = memo(function RemoteRow({
   root: string; rowKey: string; name: string; count: number; fulls: string[]; allHidden: boolean; open: boolean; onToggle: (key: string) => void;
 }) {
   const t = useT(m);
+  const showCounts = useSettings((s) => s.sidebarCounts);
   return (
     <div
       className={`sb-row sb-folder sb-remote${allHidden ? " hidden" : ""}`}
@@ -587,7 +604,7 @@ const RemoteRow = memo(function RemoteRow({
       {open ? <ChevronDown size={14} className="sb-caret" /> : <ChevronRight size={14} className="sb-caret" />}
       <Globe size={16} className="sb-icon" />
       <span className="sb-name ellipsis">{name}</span>
-      <span className="sb-count">{count}</span>
+      {showCounts && <span className="sb-count">{count}</span>}
       <button
         className={`sb-eye${allHidden ? " on" : ""}`}
         title={allHidden ? t("showAllInGraph") : t("hideAllInGraph")}

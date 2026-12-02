@@ -1,7 +1,7 @@
 // High-level git operations shared by toolbar, sidebar, graph and panels.
 // Each op: asks for input/confirmation if needed, runs git, toasts the result,
 // records undo where it's safe, and refreshes the repo.
-import { git, errMsg, FETCH_SKIPPED, type Action, type CommitResult, type HeadGuard, type HeadInfo, type RefInfo } from "../api/git";
+import { git, errMsg, FETCH_SKIPPED, type Action, type CleanupBranch, type CommitResult, type HeadGuard, type HeadInfo, type RefInfo } from "../api/git";
 import { refreshAfterWrite, repos, type RepoData, type UndoEntry } from "./repo";
 import { settings } from "./settings";
 import { toast, promptDialog, confirmDialog, chooseDialog, openDialog } from "../components/ui";
@@ -18,6 +18,8 @@ import { m as tm } from "../i18n/locales/toolbar";
 import { m as wm } from "../i18n/locales/worktree";
 import { baseName, branchOwner, samePath } from "../lib/worktree";
 import { common } from "../i18n/locales/common";
+import { m as cm } from "../i18n/locales/cleanup";
+import { shortName } from "../lib/branchCleanup";
 
 const short = (sha: string) => sha.slice(0, 7);
 
@@ -1120,6 +1122,107 @@ export async function fetchAll(root: string, background = false) {
   const ok = await run(root, m.t("fetch"), () => act(root, { type: "fetch", remote: null, prune: true }), { success: m.t("fetched"), network: true });
   if (ok) lastGitSync.set(root, Date.now());
   return ok;
+}
+
+// ---------------------------------------------------------------- branch cleanup
+/** `fetch --all --prune` before a cleanup scan, without toasts. True when it ran and succeeded
+ *  (or there is no remote to fetch). */
+export async function fetchForCleanup(root: string): Promise<boolean> {
+  if (!st(root)?.remotes.length) return true;
+  const ok = await run(root, m.t("fetch"), () => act(root, { type: "fetch", remote: null, prune: true }), { network: true, quiet: true });
+  if (ok) lastGitSync.set(root, Date.now());
+  return ok;
+}
+
+export interface CleanupOutcome {
+  full: string;
+  ok: boolean;
+  message: string | null;
+}
+
+/**
+ * Delete the given branches: local ones with `branch -D` (only while they still point at the
+ * scanned sha; one undo entry restores them all), then remote ones per remote with a lease on
+ * the scanned sha. Never throws: every branch gets an outcome. `onProgress(done)` after each step.
+ */
+export async function deleteBranchesBulk(root: string, branches: CleanupBranch[], onProgress: (done: number) => void): Promise<CleanupOutcome[]> {
+  const results = new Map<string, CleanupOutcome>();
+  const set = (b: CleanupBranch, ok: boolean, message: string | null) => results.set(b.full, { full: b.full, ok, message });
+  let done = 0;
+  const local = branches.filter((b) => b.kind === "local");
+  const remote = branches.filter((b) => b.kind === "remote");
+
+  if (local.length) {
+    const deleted: { name: string; sha: string }[] = [];
+    await run(
+      root,
+      cm.t("busyLocal"),
+      async () => {
+        for (const b of local) {
+          try {
+            const was = shaOf(await act(root, { type: "deleteBranch", name: b.name, force: true, expect: b.sha }));
+            deleted.push({ name: b.name, sha: was ?? b.sha });
+            set(b, true, null);
+          } catch (e) {
+            set(b, false, errMsg(e));
+          }
+          onProgress(++done);
+        }
+      },
+      {
+        quiet: true,
+        undo: () => {
+          if (!deleted.length) return null;
+          const list = [...deleted];
+          return {
+            label: cm.t("undoLabel", { n: list.length }),
+            undo: async () => {
+              for (const d of list) await act(root, { type: "createBranch", name: d.name, start: d.sha, checkout: false });
+            },
+            redo: async () => {
+              for (const d of list) await act(root, { type: "deleteBranch", name: d.name, force: true, expect: d.sha });
+            },
+          };
+        },
+      },
+    );
+  }
+
+  if (remote.length) {
+    const byRemote = new Map<string, CleanupBranch[]>();
+    for (const b of remote) {
+      const r = b.remote ?? "origin";
+      byRemote.set(r, [...(byRemote.get(r) ?? []), b]);
+    }
+    await run(
+      root,
+      cm.t("busyRemote"),
+      async () => {
+        try {
+          await settleDefaultAccount(root);
+        } catch (e) {
+          // Same rule as every other remote op: never push as the wrong identity.
+          for (const b of remote) set(b, false, errMsg(e));
+          onProgress((done += remote.length));
+          return;
+        }
+        for (const [name, list] of byRemote) {
+          try {
+            const res = await git.deleteRemoteBranches(root, name, list.map((b) => ({ name: shortName(b), sha: b.sha })));
+            list.forEach((b, i) => set(b, res[i]?.ok ?? false, res[i]?.message ?? null));
+          } catch (e) {
+            for (const b of list) set(b, false, errMsg(e));
+          }
+          done += list.length;
+          onProgress(done);
+        }
+      },
+      { network: true, quiet: true },
+    );
+  }
+
+  // Not run at all (another network op was running, or an update is being installed).
+  return branches.map((b) => results.get(b.full) ?? { full: b.full, ok: false, message: cm.t("notRun") });
 }
 
 export async function pull(root: string, mode = settings().pullMode) {

@@ -210,12 +210,42 @@ export type Action =
   | { type: "worktreeUnlock"; path: string }
   | { type: "worktreePrune" };
 
+/** One branch of `cleanup_scan`. */
+export interface CleanupBranch {
+  kind: "local" | "remote";
+  /** "feat/x" | "origin/feat/x" */
+  name: string;
+  full: string;
+  remote: string | null;
+  sha: string;
+  /** committer date of the tip, unix seconds */
+  time: number;
+  /** the base branch (local or a remote's copy) already contains the tip */
+  merged: boolean;
+}
+export interface CleanupScan {
+  /** "master" / "main"; null when the repository has neither */
+  base: string | null;
+  baseRefs: string[];
+  branches: CleanupBranch[];
+  /** configured remotes */
+  remotes: string[];
+  /** `remote.pushDefault`, when set */
+  pushDefault: string | null;
+}
+/** `delete_remote_branches`: one per requested branch, in order. */
+export interface RemoteDeleteResult { name: string; ok: boolean; message: string | null }
+
 export const git = {
   resolveRepo: (path: string) => invoke<RepoInfo>("resolve_repo", { path }),
   initRepo: (path: string) => invoke<void>("init_repo", { path }),
   cloneRepo: (url: string, parent: string, name: string) => invoke<string>("clone_repo", { url, parent, name }),
   repoState: (repo: string) => invoke<RepoState>("repo_state", { repo }),
   remoteUrls: (repo: string, name: string) => invoke<RemoteUrls>("remote_urls", { repo, name }),
+  cleanupScan: (repo: string) => invoke<CleanupScan>("cleanup_scan", { repo }),
+  /** `branches[].name` without the `<remote>/` prefix; `sha`: only delete while the branch still points there */
+  deleteRemoteBranches: (repo: string, remote: string, branches: { name: string; sha: string }[]) =>
+    invoke<RemoteDeleteResult[]>("delete_remote_branches", { repo, remote, branches }),
   log: (repo: string, tips: string[], limit: number) => invoke<Commit[]>("log", { repo, tips, limit }),
   commitDetail: (repo: string, sha: string) => invoke<CommitDetail>("commit_detail", { repo, sha }),
   status: (repo: string) => invoke<WorkStatus>("status", { repo }),

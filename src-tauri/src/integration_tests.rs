@@ -2689,3 +2689,113 @@ fn worktree_remove_lock_unlock_prune() {
     assert_eq!(left, [s(&main), s(&wt("lock me"))]);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn cleanup_scan_and_remote_delete_with_lease() {
+    use crate::cleanup::{cleanup_scan, delete_remote_branches, RemoteDelete};
+    let base = temp_repo("cleanup-base");
+    let origin = base.join("origin.git");
+    let dir = base.join("work");
+    std::fs::create_dir_all(&dir).unwrap();
+    sh(
+        &base,
+        &["init", "-q", "--bare", "-b", "master", &s(&origin)],
+    );
+    sh(&dir, &["init", "-q", "-b", "master"]);
+    sh(&dir, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(dir.join("f"), "1\n").unwrap();
+    commit_all(&dir, "base");
+    // merged: its tip is in master
+    sh(&dir, &["branch", "done"]);
+    // not merged, old
+    sh(&dir, &["checkout", "-q", "-b", "old"]);
+    std::fs::write(dir.join("f"), "old\n").unwrap();
+    sh(&dir, &["add", "-A"]);
+    let o = git_cmd(&dir)
+        .args(["commit", "-qm", "old"])
+        .env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    // not merged, moved on the remote after the scan
+    sh(&dir, &["checkout", "-q", "-b", "moved", "master"]);
+    std::fs::write(dir.join("g"), "x\n").unwrap();
+    commit_all(&dir, "moved");
+    sh(&dir, &["checkout", "-q", "master"]);
+    let r = s(&dir);
+    sh(&dir, &["remote", "add", "origin", &s(&origin)]);
+    sh(
+        &dir,
+        &["push", "-q", "origin", "master", "done", "old", "moved"],
+    );
+
+    let scan = block(cleanup_scan(r.clone())).unwrap();
+    assert_eq!(scan.base.as_deref(), Some("master"));
+    assert_eq!(scan.remotes, ["origin"]);
+    assert_eq!(scan.push_default, None);
+    assert_eq!(
+        scan.base_refs,
+        ["refs/heads/master", "refs/remotes/origin/master"]
+    );
+    let get = |name: &str| scan.branches.iter().find(|b| b.name == name).unwrap();
+    assert!(get("done").merged && get("origin/done").merged && get("master").merged);
+    assert!(!get("old").merged && !get("moved").merged);
+    assert_eq!(get("origin/old").time, 1577836800);
+    assert_eq!(get("origin/old").remote.as_deref(), Some("origin"));
+
+    // someone pushes to `moved` after the scan: the lease must reject its deletion
+    let other = base.join("other");
+    sh(&base, &["clone", "-q", &s(&origin), &s(&other)]);
+    sh(&other, &["config", "commit.gpgsign", "false"]);
+    sh(&other, &["checkout", "-q", "moved"]);
+    std::fs::write(other.join("g"), "y\n").unwrap();
+    commit_all(&other, "newer");
+    sh(&other, &["push", "-q", "origin", "moved"]);
+
+    let req = |n: &str| RemoteDelete {
+        name: n.into(),
+        sha: get(&format!("origin/{n}")).sha.clone(),
+    };
+    let res = block(delete_remote_branches(
+        r.clone(),
+        "origin".into(),
+        vec![req("done"), req("old"), req("moved")],
+    ))
+    .unwrap();
+    assert!(res[0].ok && res[1].ok, "{res:?}");
+    assert!(!res[2].ok && res[2].message.is_some(), "{res:?}");
+    assert_ne!(
+        sh_code(&origin, &["rev-parse", "-q", "--verify", "refs/heads/done"]),
+        0
+    );
+    assert_ne!(
+        sh_code(&origin, &["rev-parse", "-q", "--verify", "refs/heads/old"]),
+        0
+    );
+    assert_eq!(
+        sh_code(
+            &origin,
+            &["rev-parse", "-q", "--verify", "refs/heads/moved"]
+        ),
+        0
+    );
+    // the remote-tracking refs of deleted branches are gone too
+    assert_ne!(
+        sh_code(
+            &dir,
+            &["rev-parse", "-q", "--verify", "refs/remotes/origin/done"]
+        ),
+        0
+    );
+    // invalid names never reach git
+    assert!(block(delete_remote_branches(
+        r.clone(),
+        "origin".into(),
+        vec![RemoteDelete {
+            name: "*".into(),
+            sha: "abcd".into()
+        }]
+    ))
+    .is_err());
+    let _ = std::fs::remove_dir_all(&base);
+}
