@@ -4,6 +4,26 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-03
+
+### Added
+
+- Settings → SSH connections lists the `Host` entries of `~/.ssh/config` (and the files it includes) that reach GitHub, and the GitHub account each one signs in as. **Add SSH connection** generates an Ed25519 key, or uses a key pair you already have, appends the `Host` block it previews to the config file you choose, and opens GitHub's "New SSH key" page for the public key. Nothing existing is overwritten.
+- A connection that fails offers one fix: tighten a private key that SSH refuses because others can read it, switch to port 443 when port 22 times out (the `github.com` host keys you already trust are copied for it), check GitHub's published fingerprints when the host key does not match, or, on Windows, start the ssh-agent service.
+- When GitHub refuses a push over SSH, GitDiff offers the connections of your other accounts, points the remote at the one you pick and pushes again. It works from the URL the push actually goes to, and changes nothing if the remote changed in the meantime.
+- **Clean up branches**, at the bottom of the sidebar and in the Local / Remote section menus, fetches with prune and lists the local and remote branches that are merged into `main` / `master` or have had no commit for 3 months. `main`, `master`, `develop`, the current branch, its upstream and branches checked out in other worktrees are never offered. Only the remote you push to starts selected, and a remote branch someone pushed to after the scan is kept. Deleted local branches can be restored with one undo.
+- An Appearance setting, **Show counts in the sidebar**.
+- When a pull request you are viewing gets new commits or is rebased on the remote, its header shows **Remote updated**; click it to load the latest changes. New commits on the base branch alone no longer count.
+
+### Changed
+
+- Background updates of the git state and the pull request list follow the auto-fetch interval in Settings. Refresh still updates at once.
+- The sidebar no longer shows item counts unless the new setting is on. The "Viewing n/m" label is gone; its explanation is now the tooltip of **Show all**.
+
+### Removed
+
+- GitHub account binding: binding a repository to an account, the default account, the commit identity check, the account badge in the toolbar and Settings → GitHub accounts. SSH connections replace them, and GitDiff no longer keeps any account settings. Repositories bound by an earlier version keep their `gitdiff.*` settings and the `url.<alias>.insteadOf` rules in their git config. They are plain git configuration and keep working; GitDiff no longer reads or removes them. To remove them, run `git config --remove-section gitdiff` and `git config --remove-section url.git@<alias>:` in the repository.
+
 ## [0.3.4] - 2026-12-02
 
 ### Fixed
@@ -129,7 +149,8 @@ The first release, for macOS (universal, Apple silicon and Intel) and Windows (x
 - A trust prompt before running git in a repository whose own configuration would start programs.
 - One-line install scripts for macOS (`scripts/install.sh`) and Windows (`scripts/install.ps1`) that check each download against the release's `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.3.4...HEAD
+[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/hodgekou/gitdiff/compare/v0.3.4...v0.4.0
 [0.3.4]: https://github.com/hodgekou/gitdiff/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/hodgekou/gitdiff/compare/v0.3.1...v0.3.3
 [0.3.2]: https://github.com/hodgekou/gitdiff/compare/v0.3.1...v0.3.2
