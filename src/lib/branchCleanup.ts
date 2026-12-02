@@ -79,10 +79,12 @@ export function monthsSince(time: number, now: Date): number {
   return Math.max(0, months);
 }
 
-/** The remote the user pushes to: the current branch's upstream remote, else `remote.pushDefault`,
- *  else `origin`, else the only remote. Null when none of these identifies one. */
-export function ownRemote(remotes: readonly string[], headUpstreamRemote: string | null, pushDefault: string | null): string | null {
-  for (const r of [headUpstreamRemote, pushDefault, "origin"]) if (r && remotes.includes(r)) return r;
+/** The remote the user pushes to: git's push remote of the current branch (`pushRemote` from the
+ *  scan), else `origin`, else the only remote. Null when none of these identifies one. A push remote
+ *  that can't be cleaned up never falls back to another remote. */
+export function ownRemote(remotes: readonly string[], pushRemote: string | null): string | null {
+  if (pushRemote) return remotes.includes(pushRemote) ? pushRemote : null;
+  if (remotes.includes("origin")) return "origin";
   return remotes.length === 1 ? remotes[0] : null;
 }
 

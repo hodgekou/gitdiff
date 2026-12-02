@@ -228,10 +228,10 @@ export interface CleanupScan {
   base: string | null;
   baseRefs: string[];
   branches: CleanupBranch[];
-  /** configured remotes */
+  /** remotes whose branches can be cleaned up (default fetch mapping) */
   remotes: string[];
-  /** `remote.pushDefault`, when set */
-  pushDefault: string | null;
+  /** where `git push` goes from the current branch (pushRemote / pushDefault / its remote), else remote.pushDefault */
+  pushRemote: string | null;
 }
 /** `delete_remote_branches`: one per requested branch, in order. */
 export interface RemoteDeleteResult { name: string; ok: boolean; message: string | null }

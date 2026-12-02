@@ -79,7 +79,6 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
     return {
       headBranch: state?.head.branch ?? null,
       headUpstream: head?.upstream ?? null,
-      headUpstreamRemote: head?.upstreamRemote ?? null,
       worktreeBranches: (state?.worktrees ?? []).map((w) => w.branch).filter((b): b is string => !!b),
       now,
     };
@@ -87,7 +86,7 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
   const rows = useMemo(() => (scan ? classify(scan, ctx, rules) : { local: [], remote: [] }), [scan, ctx, rules]);
   const deletable = useMemo(() => [...rows.local, ...rows.remote].filter((r) => r.skip === null), [rows]);
   // The remote the user pushes to; other remotes are usually shared and start unselected.
-  const own = useMemo(() => (scan ? ownRemote(scan.remotes, ctx.headUpstreamRemote, scan.pushDefault) : null), [scan, ctx]);
+  const own = useMemo(() => (scan ? ownRemote(scan.remotes, scan.pushRemote) : null), [scan, ctx]);
 
   // Newly matching branches start selected (rules changed / scan arrived): local ones and the own remote's.
   useEffect(() => {

@@ -73,13 +73,15 @@ test("shortName strips multi-segment remote names", () => {
   assert.equal(shortName(br("feat/x", 1, false)), "feat/x");
 });
 
-test("own remote: upstream of HEAD, then pushDefault, then origin, then the only remote", () => {
-  assert.equal(ownRemote(["origin", "upstream"], "upstream", "origin"), "upstream");
-  assert.equal(ownRemote(["origin", "fork"], null, "fork"), "fork");
-  assert.equal(ownRemote(["origin", "fork"], "gone", null), "origin");
-  assert.equal(ownRemote(["mine"], null, null), "mine");
-  assert.equal(ownRemote(["a", "b"], null, null), null);
-  assert.equal(ownRemote([], null, null), null);
+test("own remote: git's push remote, then origin, then the only remote", () => {
+  // fork workflow: the branch tracks upstream, pushes go to origin
+  assert.equal(ownRemote(["origin", "upstream"], "origin"), "origin");
+  assert.equal(ownRemote(["origin", "fork"], "fork"), "fork");
+  assert.equal(ownRemote(["origin", "fork"], null), "origin");
+  assert.equal(ownRemote(["origin"], "not-cleanable"), null);
+  assert.equal(ownRemote(["mine"], null), "mine");
+  assert.equal(ownRemote(["a", "b"], null), null);
+  assert.equal(ownRemote([], null), null);
 });
 
 test("only the own remote's branches start selected; groups put it first", () => {

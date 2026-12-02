@@ -2732,7 +2732,8 @@ fn cleanup_scan_and_remote_delete_with_lease() {
     let scan = block(cleanup_scan(r.clone())).unwrap();
     assert_eq!(scan.base.as_deref(), Some("master"));
     assert_eq!(scan.remotes, ["origin"]);
-    assert_eq!(scan.push_default, None);
+    // master has no upstream yet: no push remote is known
+    assert_eq!(scan.push_remote, None);
     assert_eq!(
         scan.base_refs,
         ["refs/heads/master", "refs/remotes/origin/master"]
@@ -2787,6 +2788,27 @@ fn cleanup_scan_and_remote_delete_with_lease() {
         ),
         0
     );
+    // protected branches are refused whatever the caller sends
+    let res = block(delete_remote_branches(
+        r.clone(),
+        "origin".into(),
+        vec![RemoteDelete {
+            name: "master".into(),
+            sha: get("origin/master").sha.clone(),
+        }],
+    ))
+    .unwrap();
+    assert!(!res[0].ok);
+    assert_eq!(
+        sh_code(
+            &origin,
+            &["rev-parse", "-q", "--verify", "refs/heads/master"]
+        ),
+        0
+    );
+    sh(&dir, &["branch", "--set-upstream-to=origin/master"]);
+    let scan2 = block(cleanup_scan(r.clone())).unwrap();
+    assert_eq!(scan2.push_remote.as_deref(), Some("origin"));
     // invalid names never reach git
     assert!(block(delete_remote_branches(
         r.clone(),

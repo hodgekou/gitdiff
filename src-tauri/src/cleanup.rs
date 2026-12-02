@@ -41,29 +41,78 @@ pub struct CleanupScan {
     pub base_refs: Vec<String>,
     pub branches: Vec<CleanupBranch>,
     /// Configured remotes (`git remote`).
+    /// Remotes whose branches can be cleaned up (see `cleanable_remotes`).
     pub remotes: Vec<String>,
-    /// `remote.pushDefault`, when set.
-    pub push_default: Option<String>,
+    /// The remote `git push` uses for the current branch (`branch.<name>.pushRemote`,
+    /// `remote.pushDefault`, `branch.<name>.remote`), else `remote.pushDefault`.
+    pub push_remote: Option<String>,
 }
+
+/// Never deleted on a remote, whatever the caller asks for (the frontend filters them too).
+const PROTECTED: [&str; 3] = ["master", "main", "develop"];
 
 const SCAN_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(committerdate:unix)";
 
-/// The remote a `refs/remotes/...` ref belongs to: the longest configured remote name that
-/// prefixes it (remote names may contain `/`), else the first path component.
-fn remote_of(rest: &str, remotes: &[String]) -> String {
+/// The configured remote a `refs/remotes/...` ref belongs to: the longest remote name that
+/// prefixes it (remote names may contain `/`). None for refs of no configured remote.
+fn remote_of<'a>(rest: &str, remotes: &'a [String]) -> Option<&'a String> {
     remotes
         .iter()
         .filter(|r| {
             rest.len() > r.len() && rest.starts_with(r.as_str()) && rest.as_bytes()[r.len()] == b'/'
         })
         .max_by_key(|r| r.len())
+}
+
+/// Remotes whose remote-tracking refs map 1:1 onto their branches: the default fetch refspec
+/// `refs/heads/*:refs/remotes/<r>/*`, and no other refspec writing under `refs/remotes/<r>/`
+/// (e.g. `refs/pull/*:refs/remotes/<r>/pr/*`). Only then does `<r>/<x>` mean the remote's
+/// `refs/heads/<x>`, so only their branches are offered and deleted.
+/// `config` is `git config -z --get-regexp ^remote\..*\.fetch$` (`key\nvalue\0` per entry).
+fn cleanable_remotes(config: &str, remotes: &[String]) -> Vec<String> {
+    let mut specs: Vec<(String, String)> = Vec::new();
+    for entry in config.split('\0').filter(|e| !e.is_empty()) {
+        let Some((key, value)) = entry.split_once('\n') else {
+            continue;
+        };
+        let Some(name) = key
+            .strip_prefix("remote.")
+            .and_then(|k| k.strip_suffix(".fetch"))
+        else {
+            continue;
+        };
+        specs.push((
+            name.to_string(),
+            value.trim().trim_start_matches('+').to_string(),
+        ));
+    }
+    remotes
+        .iter()
+        .filter(|r| {
+            let standard = format!("refs/heads/*:refs/remotes/{r}/*");
+            let prefix = format!("refs/remotes/{r}/");
+            let mut has_standard = false;
+            for (name, spec) in &specs {
+                if *spec == standard && name == *r {
+                    has_standard = true;
+                } else if spec
+                    .split_once(':')
+                    .is_some_and(|(_, dst)| dst.starts_with(&prefix))
+                {
+                    return false;
+                }
+            }
+            has_standard
+        })
         .cloned()
-        .unwrap_or_else(|| rest.split('/').next().unwrap_or(rest).to_string())
+        .collect()
 }
 
 /// Branches from `for-each-ref SCAN_FORMAT refs/heads refs/remotes` (merged = false).
+/// Remote-tracking refs count only for `cleanable` remotes (see `cleanable_remotes`); the
+/// longest matching name among `all` remotes decides which remote a ref belongs to.
 /// Skips `<remote>/HEAD` and malformed lines.
-fn parse_branches(out: &str, remotes: &[String]) -> Vec<CleanupBranch> {
+fn parse_branches(out: &str, all: &[String], cleanable: &[String]) -> Vec<CleanupBranch> {
     out.lines()
         .filter_map(|line| {
             let f: Vec<&str> = line.split('\0').collect();
@@ -75,11 +124,11 @@ fn parse_branches(out: &str, remotes: &[String]) -> Vec<CleanupBranch> {
                 ("local", n.to_string(), None)
             } else {
                 let n = full.strip_prefix("refs/remotes/")?;
-                let remote = remote_of(n, remotes);
-                if n.len() <= remote.len() + 1 || &n[remote.len() + 1..] == "HEAD" {
+                let remote = remote_of(n, all).filter(|r| cleanable.contains(r))?;
+                if &n[remote.len() + 1..] == "HEAD" {
                     return None;
                 }
-                ("remote", n.to_string(), Some(remote))
+                ("remote", n.to_string(), Some(remote.clone()))
             };
             Some(CleanupBranch {
                 kind,
@@ -115,18 +164,32 @@ fn base_refs(branches: &[CleanupBranch]) -> (Option<String>, Vec<String>) {
     (None, Vec::new())
 }
 
-fn scan(repo: &Path) -> CmdResult<CleanupScan> {
-    let remotes: Vec<String> = git::run(repo, &["remote"])?
+fn remote_names(repo: &Path) -> CmdResult<Vec<String>> {
+    Ok(git::run(repo, &["remote"])?
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .map(String::from)
-        .collect();
+        .collect())
+}
+
+fn cleanable(repo: &Path, all: &[String]) -> Vec<String> {
+    let config = git::try_run(
+        repo,
+        &["config", "-z", "--get-regexp", r"^remote\..*\.fetch$"],
+    )
+    .unwrap_or_default();
+    cleanable_remotes(&config, all)
+}
+
+fn scan(repo: &Path) -> CmdResult<CleanupScan> {
+    let all = remote_names(repo)?;
+    let remotes = cleanable(repo, &all);
     let out = git::run(
         repo,
         &["for-each-ref", SCAN_FORMAT, "refs/heads", "refs/remotes"],
     )?;
-    let mut branches = parse_branches(&out, &remotes);
+    let mut branches = parse_branches(&out, &all, &remotes);
     let (base, refs) = base_refs(&branches);
     let mut merged: HashSet<String> = HashSet::new();
     for r in &refs {
@@ -145,14 +208,29 @@ fn scan(repo: &Path) -> CmdResult<CleanupScan> {
     for b in &mut branches {
         b.merged = merged.contains(&b.full);
     }
-    let push_default = git::try_run(repo, &["config", "--get", "remote.pushDefault"])
+    // Where `git push` goes from the current branch, as git resolves it.
+    let head_push = git::try_run(
+        repo,
+        &[
+            "for-each-ref",
+            "--format=%(HEAD)%00%(push:remotename)",
+            "refs/heads",
+        ],
+    )
+    .and_then(|out| {
+        out.lines()
+            .find_map(|l| l.strip_prefix("*\0").map(|r| r.trim().to_string()))
+    });
+    let push_remote = head_push
+        .filter(|s| !s.is_empty())
+        .or_else(|| git::try_run(repo, &["config", "--get", "remote.pushDefault"]))
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     Ok(CleanupScan {
         base,
         base_refs: refs,
         remotes,
-        push_default,
+        push_remote,
         branches,
     })
 }
@@ -224,11 +302,27 @@ fn delete_remote(
     branches: &[RemoteDelete],
 ) -> CmdResult<Vec<DeleteResult>> {
     let rm = v::remote(remote)?;
+    // `<remote>/<x>` must mean the remote's `refs/heads/<x>`, or the wrong branch could go.
+    if !cleanable(repo, &remote_names(repo)?).contains(&rm) {
+        return Err(format!(
+            "远端 {rm} 的 fetch 映射不是默认的 refs/heads/*，不能批量清理"
+        ));
+    }
+    let mut results = Vec::with_capacity(branches.len());
     let mut checked = Vec::with_capacity(branches.len());
     for b in branches {
-        checked.push((v::refspec_part(&b.name)?, v::sha(&b.sha)?));
+        let name = v::refspec_part(&b.name)?;
+        let sha = v::sha(&b.sha)?;
+        if PROTECTED.contains(&name.as_str()) {
+            results.push(DeleteResult {
+                name,
+                ok: false,
+                message: Some("受保护分支，未删除".into()),
+            });
+        } else {
+            checked.push((name, sha));
+        }
     }
-    let mut results = Vec::with_capacity(checked.len());
     for chunk in checked.chunks(PUSH_CHUNK) {
         // `--force-with-lease=<ref>:<sha>`: a branch someone pushed to since the scan is
         // rejected ("stale info") instead of deleted. Full refs: a same-named tag is never hit.
@@ -292,7 +386,7 @@ mod tests {
                    refs/remotes/origin/feat/x\x00bbb\x001600000000\n\
                    refs/remotes/team/fork/old\x00ccc\x001500000000\n\
                    garbage\n";
-        let b = parse_branches(out, &remotes());
+        let b = parse_branches(out, &remotes(), &remotes());
         let names: Vec<&str> = b.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(
             names,
@@ -307,7 +401,7 @@ mod tests {
     #[test]
     fn base_prefers_master_and_collects_remote_copies() {
         let out = "refs/heads/main\x00a\x001\nrefs/remotes/origin/master\x00b\x001\nrefs/remotes/team/fork/master\x00c\x001\nrefs/remotes/origin/xmaster\x00d\x001\n";
-        let (base, refs) = base_refs(&parse_branches(out, &remotes()));
+        let (base, refs) = base_refs(&parse_branches(out, &remotes(), &remotes()));
         assert_eq!(base.as_deref(), Some("master"));
         assert_eq!(
             refs,
@@ -316,13 +410,42 @@ mod tests {
                 "refs/remotes/team/fork/master"
             ]
         );
-        let (base, refs) = base_refs(&parse_branches("refs/heads/main\x00a\x001\n", &remotes()));
+        let (base, refs) = base_refs(&parse_branches(
+            "refs/heads/main\x00a\x001\n",
+            &remotes(),
+            &remotes(),
+        ));
         assert_eq!(base.as_deref(), Some("main"));
         assert_eq!(refs, ["refs/heads/main"]);
         assert_eq!(
-            base_refs(&parse_branches("refs/heads/dev\x00a\x001\n", &remotes())).0,
+            base_refs(&parse_branches(
+                "refs/heads/dev\x00a\x001\n",
+                &remotes(),
+                &remotes()
+            ))
+            .0,
             None
         );
+    }
+
+    #[test]
+    fn only_remotes_with_the_default_fetch_mapping_are_cleanable() {
+        let all: Vec<String> = ["origin", "fork", "mirror", "single", "gone"]
+            .map(String::from)
+            .to_vec();
+        let config = "remote.origin.fetch\n+refs/heads/*:refs/remotes/origin/*\x00\
+                      remote.fork.fetch\nrefs/heads/*:refs/remotes/fork/*\x00\
+                      remote.fork.fetch\n+refs/pull/*/head:refs/remotes/fork/pr/*\x00\
+                      remote.mirror.fetch\n+refs/heads/*:refs/remotes/mirror/team/*\x00\
+                      remote.single.fetch\n+refs/heads/main:refs/remotes/single/main\x00";
+        assert_eq!(cleanable_remotes(config, &all), ["origin"]);
+        // refs of a remote that isn't cleanable (or isn't configured) are left out
+        let out = "refs/remotes/origin/a\x00x\x001\nrefs/remotes/fork/pr/1\x00y\x001\nrefs/remotes/stale/b\x00z\x001\n";
+        let names: Vec<String> = parse_branches(out, &all, &cleanable_remotes(config, &all))
+            .into_iter()
+            .map(|b| b.name)
+            .collect();
+        assert_eq!(names, ["origin/a"]);
     }
 
     #[test]
