@@ -316,4 +316,3 @@ function TerminalHost({ root, visible, height }: { root: string; visible: boolea
     </div>
   );
 }
-

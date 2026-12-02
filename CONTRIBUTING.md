@@ -25,6 +25,20 @@ cargo clippy --all-targets --features bridge -- -D warnings
 cargo test                 # Rust unit and integration tests (they create throwaway repositories and need git)
 ```
 
+### Checks before you commit and push
+
+`.pre-commit-config.yaml` runs most of CI's checks locally, so a mistake is caught before it reaches a pull request. The hooks need bash; on Windows, commit and push from Git Bash.
+
+```sh
+brew install pre-commit shellcheck actionlint
+pre-commit install         # installs the pre-commit and pre-push hooks
+```
+
+- **Before a commit**, when the commit touches what they cover: `cargo fmt --check` (Rust files), `npm run typecheck` (TypeScript and JSON under `src/`, `tsconfig.json`, the package files), ShellCheck on `scripts/*.sh` and `bin/gd`, and actionlint on the workflows. Housekeeping that CI does not check also runs: trailing whitespace and missing final newlines (fixed in place; `git add` the fix and commit again), JSON/TOML/YAML syntax, merge conflict markers, large files and private keys.
+- **Before a push**: `npm test` and `npm run build` when the pushed commits change the frontend, and both `cargo clippy` runs and `cargo test` when they change `src-tauri/`, `package.json`, or the two JSON files the Rust code embeds (`src/lib/products.json`, `src/i18n/locales/menu.json`). Clippy needs the frontend build in `dist/`, so the hook runs `npm run build` first if it is missing.
+
+The `install.ps1` parse check runs only in CI. A commit that only deletes files triggers none of the path-based checks. `pre-commit run --all-files` runs the commit checks by hand, and adding `--hook-stage pre-push` runs the push checks. `--no-verify` skips them for one commit or push; CI still runs everything.
+
 ### Packaging locally
 
 ```sh
