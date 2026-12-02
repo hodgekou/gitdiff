@@ -4,6 +4,8 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-02
+
 ### Fixed
 
 - In the split diff, scrolling sideways now moves both sides together, as scrolling up and down already did. Both sides share one width, so their columns stay aligned.
@@ -127,7 +129,8 @@ The first release, for macOS (universal, Apple silicon and Intel) and Windows (x
 - A trust prompt before running git in a repository whose own configuration would start programs.
 - One-line install scripts for macOS (`scripts/install.sh`) and Windows (`scripts/install.ps1`) that check each download against the release's `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.3.4...HEAD
+[0.3.4]: https://github.com/hodgekou/gitdiff/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/hodgekou/gitdiff/compare/v0.3.1...v0.3.3
 [0.3.2]: https://github.com/hodgekou/gitdiff/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/hodgekou/gitdiff/compare/v0.3.0...v0.3.1
