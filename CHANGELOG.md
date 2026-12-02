@@ -4,11 +4,9 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
-### Changed
+## [0.3.3] - 2026-12-01
 
-- The macOS build is now for Apple silicon only (`GitDiff_<version>_aarch64.dmg`) instead of a universal app. GitDiff 0.3.1 is the last version for Intel Macs: they keep running it but are no longer offered updates, and `install.sh` installs it there with `GITDIFF_VERSION=v0.3.1`.
-
-## [0.3.2] - 2026-12-01
+0.3.2 was tagged but never published; its changes ship in this release.
 
 ### Added
 
@@ -18,8 +16,13 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ### Changed
 
+- The macOS build is now for Apple silicon only (`GitDiff_<version>_aarch64.dmg`) instead of a universal app. GitDiff 0.3.1 is the last version for Intel Macs: they keep running it but are no longer offered updates, and `install.sh` installs it there with `GITDIFF_VERSION=v0.3.1`.
 - Before installing, GitDiff checks for updates once more: if a newer release has appeared it prepares that one and asks again, and if you are offline it keeps the downloaded update and asks you to retry later. A corrupted or tampered download is discarded and fetched again.
 - Installing an update waits for running Git operations to finish, and Git commands that change the repository or use the network are held back while an update is being installed.
+
+## [0.3.2] - 2026-12-01 [YANKED]
+
+Tagged but never published. Its changes are listed under 0.3.3.
 
 ## [0.3.1] - 2026-12-01
 
@@ -119,7 +122,8 @@ The first release, for macOS (universal, Apple silicon and Intel) and Windows (x
 - A trust prompt before running git in a repository whose own configuration would start programs.
 - One-line install scripts for macOS (`scripts/install.sh`) and Windows (`scripts/install.ps1`) that check each download against the release's `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/hodgekou/gitdiff/compare/v0.3.1...v0.3.3
 [0.3.2]: https://github.com/hodgekou/gitdiff/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/hodgekou/gitdiff/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/hodgekou/gitdiff/compare/v0.2.1...v0.3.0
