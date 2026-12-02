@@ -42,7 +42,7 @@ import { shortEditorName } from "../lib/editorChoice";
 import { openInEditor, useChosenEditor } from "../store/editors";
 import { editorIcon, editorMenuItems } from "./editorMenu";
 import { accounts } from "../api/accounts";
-import { badgeState, badgeVisible, hasMultipleAccounts, sameLogin, shouldSuggest } from "../lib/accountsView";
+import { badgeState, badgeVisible, hasMultipleAccounts, sameLogin, sshAccounts, shouldSuggest } from "../lib/accountsView";
 import { ensureAccounts, openBindDialog, useAccounts } from "../store/accounts";
 import { openSettingsAt } from "./shortcuts";
 import { useT } from "../i18n";
@@ -290,7 +290,6 @@ function Actions({ root }: { root: string }) {
       const r = s.repos[root];
       const ws = r?.status;
       const st = r?.state;
-      const cur = st?.refs.find((x) => x.kind === "local" && x.isHead);
       return {
         undoLabel: r?.undo[r.undo.length - 1]?.label ?? null,
         redoLabel: r?.redo[r.redo.length - 1]?.label ?? null,
@@ -300,8 +299,7 @@ function Actions({ root }: { root: string }) {
         stash0: st?.stashes[0]?.message ?? "",
         dirty: !ws || ws.staged.length + ws.unstaged.length + ws.conflicted.length > 0,
         headBranch: st?.head.branch ?? null,
-        curName: cur?.name ?? null,
-        curAhead: cur?.ahead ?? 0,
+        hasCommit: !!st?.head.sha,
         terminalOpen: !!r?.terminalOpen,
       };
     }),
@@ -335,11 +333,7 @@ function Actions({ root }: { root: string }) {
 
   const pullTitle = `${t(PULL_LABELS[pullMode])} (${formatKeys(["mod", "shift", "P"])})`;
   const pushKeys = formatKeys(["mod", "shift", "K"]);
-  const pushTitle = a.curName
-    ? a.curAhead
-      ? t("pushBranchAheadTitle", { branch: a.curName, n: a.curAhead, keys: pushKeys })
-      : t("pushBranchTitle", { branch: a.curName, keys: pushKeys })
-    : t("push");
+  const pushTitle = a.headBranch ? t("pushBranchTitle", { branch: a.headBranch, keys: pushKeys }) : t("push");
 
   return (
     <>
@@ -381,14 +375,14 @@ function Actions({ root }: { root: string }) {
           icon={<ArrowUpFromLine size={18} />}
           label={t("push")}
           title={pushTitle}
-          disabled={!hasRemote || busy || !a.headBranch}
+          disabled={!hasRemote || busy || !a.headBranch || !a.hasCommit}
           onClick={() => void ops.push(root)}
           onContextMenu={(e) => pushMenu(e)}
         />
         <button
           className="tb-caret"
           title={t("pushOptions")}
-          disabled={!hasRemote || busy || !a.headBranch}
+          disabled={!hasRemote || busy || !a.headBranch || !a.hasCommit}
           onClick={(e) => {
             const r = e.currentTarget.getBoundingClientRect();
             pushMenu({ clientX: r.left, clientY: r.bottom + 2 });
@@ -671,11 +665,11 @@ function AccountBadge({ root }: { root: string }) {
     ensureAccounts();
     const { loading, error } = useAccounts.getState();
     const accountItems: MenuItem[] = report?.accounts.length
-      ? report.accounts.map((a) => ({
-          label: `@${a.login}`,
-          hint: a.aliases[0],
-          icon: sameLogin(binding?.login, a.login) ? <Check size={16} /> : undefined,
-          onClick: () => openBindDialog(root, a.login),
+      ? sshAccounts(report).map((a) => ({
+          label: a.alias,
+          hint: `@${a.login}`,
+          icon: sameLogin(binding?.login, a.login) && binding?.alias === a.alias ? <Check size={16} /> : undefined,
+          onClick: () => openBindDialog(root, a.login, a.alias),
         }))
       : [{ label: loading || !report ? (error ? t("detectFailed") : t("detectingAccounts")) : t("noGithubAccount"), disabled: true }];
     const items: MenuItem[] = [];

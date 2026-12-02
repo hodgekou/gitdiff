@@ -1,11 +1,12 @@
 // Per-user preferences, persisted to localStorage (guarded: storage may be unavailable).
 // Shape, defaults and validation of the stored data live in lib/settingsSchema.ts (unit-tested).
 import { create } from "zustand";
-import { parseSettings, type Settings } from "../lib/settingsSchema";
+import { parseSettings, type DefaultAccount, type Settings } from "../lib/settingsSchema";
+import { profileKey } from "../lib/accountsView";
 import type { CustomEditor } from "../api/editors";
 import type { PrFilterConfig } from "../lib/prFilter";
 
-export type { Theme, DiffMode, DiffLayout, DiffRange, PullMode, Columns, Settings } from "../lib/settingsSchema";
+export type { Theme, DiffMode, DiffLayout, DiffRange, PullMode, Columns, DefaultAccount, Settings } from "../lib/settingsSchema";
 
 const KEY = "gitdiff.settings.v1";
 
@@ -32,6 +33,8 @@ interface SettingsStore extends Settings {
   setPrFilterGlobal: (cfg: PrFilterConfig) => void;
   /** set (or clear with null to inherit global) per-project PR file type filter settings */
   setPrFilterProject: (root: string, cfg: PrFilterConfig | null) => void;
+  /** save per-account commit identity / preferred alias, syncing defaultAccount if applicable */
+  saveAccountProfile: (profile: DefaultAccount, makeDefault?: boolean) => void;
 }
 
 export const useSettings = create<SettingsStore>((set, get) => ({
@@ -78,12 +81,22 @@ export const useSettings = create<SettingsStore>((set, get) => ({
       set({ prFilterProjects: { ...cur, [root]: cfg } });
     }
   },
+  saveAccountProfile: (profile, makeDefault = false) => {
+    const s = get();
+    const key = profileKey(profile);
+    const accountProfiles = { ...s.accountProfiles, [key]: profile };
+    const shouldUpdateDefault = makeDefault || (s.defaultAccount && profileKey(s.defaultAccount) === key);
+    set({
+      accountProfiles,
+      ...(shouldUpdateDefault ? { defaultAccount: profile } : {}),
+    });
+  },
 }));
 
 function save() {
   try {
     const {
-      set: _a, addRecent: _b, setHidden: _c, trustRepo: _d, setRepoEditor: _e, saveCustomEditor: _f, removeCustomEditor: _g, setPrFilterGlobal: _h, setPrFilterProject: _i, ...data
+      set: _a, addRecent: _b, setHidden: _c, trustRepo: _d, setRepoEditor: _e, saveCustomEditor: _f, removeCustomEditor: _g, setPrFilterGlobal: _h, setPrFilterProject: _i, saveAccountProfile: _j, ...data
     } = useSettings.getState();
     localStorage.setItem(KEY, JSON.stringify(data));
   } catch {

@@ -1,13 +1,10 @@
-// Settings → "GitHub 账号" page: accounts detected from ~/.ssh/config host aliases (read-only; adding an
-// account means adding a Host alias by hand, explained in the help text) and, with two or more of them,
-// the default account that repositories without their own binding get. Layout classes: settings.css.
 import { useEffect } from "react";
 import { KeyRound, LoaderCircle, RefreshCw, Star, UserRound, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import { loadAccounts, openDefaultAccountDialog, useAccounts } from "../store/accounts";
+import { loadAccounts, openAccountProfileDialog, openDefaultAccountDialog, useAccounts } from "../store/accounts";
 import { useSettings } from "../store/settings";
 import * as ops from "../store/ops";
-import { aliasConfirmed, failedProbes, hasMultipleAccounts, identityLine, identityNames, probeView, sameLogin } from "../lib/accountsView";
+import { aliasConfirmed, failedProbes, hasMultipleAccounts, identityLine, identityNames, probeView, profileKey, sshAccounts } from "../lib/accountsView";
 import { useT } from "../i18n";
 import { m } from "../i18n/locales/settings";
 
@@ -35,6 +32,7 @@ export default function AccountsSection() {
   }, []);
 
   const def = useSettings((s) => s.defaultAccount);
+  const profiles = useSettings((s) => s.accountProfiles);
   const multi = hasMultipleAccounts(report);
   // the default's alias no longer authenticates as that account: applying it would be refused
   const defMissing = !!def && !!report && !aliasConfirmed(report.accounts, def.login, def.alias);
@@ -59,8 +57,8 @@ export default function AccountsSection() {
               </span>
               <div className="set-item-text">
                 <div className="set-item-title">
-                  <span className="ellipsis">{def ? `@${def.login}` : t("noDefault")}</span>
-                  {def && <code className="acc-code">{def.alias}</code>}
+                  <span className="ellipsis">{def ? def.alias : t("noDefault")}</span>
+                  {def && <span className="faint">@{def.login}</span>}
                   {defMissing && <span className="acc-chip acc-warn" title={t("defaultMissingTip")}>{t("defaultMissing")}</span>}
                 </div>
                 <div className="set-item-sub ellipsis">{def ? identityLine(def.name, def.email) : t("noDefaultHint")}</div>
@@ -70,7 +68,7 @@ export default function AccountsSection() {
                   <button className="btn btn-sm btn-primary" title={t("applyAllTip")} disabled={defMissing} onClick={() => void ops.applyDefaultToAll()}>
                     {t("applyAll")}
                   </button>
-                  <button className="btn btn-sm" onClick={() => openDefaultAccountDialog(def.login)}>{t("editDefault")}</button>
+                  <button className="btn btn-sm" onClick={() => openDefaultAccountDialog(def.login, def.alias)}>{t("editDefault")}</button>
                   <button className="icon-btn" title={t("clearDefault")} aria-label={t("clearDefault")} onClick={() => useSettings.getState().set({ defaultAccount: null })}>
                     <X size={15} />
                   </button>
@@ -117,26 +115,24 @@ export default function AccountsSection() {
           )}
           {report && report.accounts.length > 0 && (
             <ul className="set-list" aria-labelledby="acc-group-title">
-              {report.accounts.map((a) => {
+              {sshAccounts(report).map((a) => {
+                const profile = profiles[profileKey(a)];
                 const keys = identityNames(a.identityFiles);
                 return (
-                  <li key={a.login} className="set-item">
+                  <li key={profileKey(a)} className="set-item">
                     <span className="set-item-icon" aria-hidden>
                       <UserRound size={15} />
                     </span>
                     <div className="set-item-text">
                       <div className="set-item-title">
-                        <span className="ellipsis">@{a.login}</span>
+                        <span className="ellipsis" title={a.alias}>{a.alias}</span>
                         <Chip status="ok" />
                       </div>
                       <div className="set-item-sub set-acc-meta">
-                        <span>{t("aliases")}</span>
-                        {a.aliases.map((al, i) => (
-                          <code key={al} className="acc-code" title={i === 0 ? t("defaultAlias") : undefined}>
-                            {al}
-                          </code>
-                        ))}
+                        <span>GitHub</span>
+                        <span>@{a.login}</span>
                       </div>
+                      {profile && <div className="set-item-sub ellipsis">{identityLine(profile.name, profile.email)}</div>}
                       {keys.length > 0 && (
                         <div className="set-item-sub set-acc-meta">
                           <span>{t("keys")}</span>
@@ -144,15 +140,14 @@ export default function AccountsSection() {
                         </div>
                       )}
                     </div>
-                    {sameLogin(def?.login, a.login) ? (
-                      <span className="acc-chip acc-muted">{t("isDefault")}</span>
-                    ) : (
-                      multi && (
-                        <div className="set-item-actions set-acc-actions">
-                          <button className="btn btn-sm" onClick={() => openDefaultAccountDialog(a.login)}>{t("setDefault")}</button>
-                        </div>
-                      )
-                    )}
+                    <div className="set-item-actions set-acc-actions">
+                      {def && profileKey(def) === profileKey(a) ? (
+                        <span className="acc-chip acc-muted">{t("isDefault")}</span>
+                      ) : (
+                        <button className="btn btn-sm" onClick={() => openDefaultAccountDialog(a.login, a.alias)}>{t("setDefault")}</button>
+                      )}
+                      <button className="btn btn-sm" onClick={() => openAccountProfileDialog(a.login, a.alias)}>{t("editDefault")}</button>
+                    </div>
                   </li>
                 );
               })}

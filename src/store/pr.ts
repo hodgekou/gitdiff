@@ -6,6 +6,7 @@ import { prApi, type PrFileChange, type PrLocalDiff, type PrRemote, type PullReq
 import {
   initialFilterState,
   matchesPrFilter,
+  remotesConfigSignature,
   type PrFilterConfig,
   type PrFilterState,
 } from "../lib/prFilter";
@@ -16,15 +17,22 @@ import { settings } from "./settings";
 import { toast } from "../components/ui";
 import { m } from "../i18n/locales/pr";
 
+export type LoadPrsOptions = boolean | { force?: boolean; silent?: boolean };
+
 export interface RepoPrState {
   loading: boolean;
+  refreshing: boolean;
   loaded: boolean;
+  lastLoadedAt: number | null;
+  checkedRemotesSig: string | null;
   remote: PrRemote | null;
   source: "gh" | "api" | "none";
   prs: PullRequest[];
   error: string | null;
   /** number -> fetched local git diff */
   diffs: Record<number, PrLocalDiff>;
+  /** number -> base branch name `diffs[number]` was computed against */
+  fetchedBaseRef: Record<number, string>;
   /** number -> fetch currently running */
   fetching: Record<number, boolean>;
   /** number -> fetch error */
@@ -44,12 +52,16 @@ export interface RepoPrState {
 function emptyRepoPr(): RepoPrState {
   return {
     loading: false,
+    refreshing: false,
     loaded: false,
+    lastLoadedAt: null,
+    checkedRemotesSig: null,
     remote: null,
     source: "none",
     prs: [],
     error: null,
     diffs: {},
+    fetchedBaseRef: {},
     fetching: {},
     fetchError: {},
     filters: {},
@@ -96,7 +108,7 @@ export function prFileDiffTarget(
 interface PrStore {
   byRepo: Record<string, RepoPrState>;
 
-  loadPrs: (root: string, force?: boolean) => Promise<void>;
+  loadPrs: (root: string, opts?: LoadPrsOptions) => Promise<void>;
   openPr: (root: string, pr: PullRequest) => Promise<void>;
   fetchPr: (root: string, pr: PullRequest, silent?: boolean) => Promise<PrLocalDiff | null>;
   setFilter: (root: string, number: number, next: PrFilterState) => void;
@@ -119,37 +131,65 @@ function patchRepo(
   return { byRepo: { ...state.byRepo, [root]: fn(cur) } };
 }
 
+/** Per-repo in-flight PR list requests so background & manual refreshes coalesce cleanly. */
+const listInFlight = new Map<string, Promise<void>>();
+
 export const usePrStore = create<PrStore>((set, get) => ({
   byRepo: {},
 
-  loadPrs: async (root, force = false) => {
-    const cur = get().byRepo[root];
-    if (cur?.loading) return;
-    if (cur?.loaded && !force) return;
-    set((s) => patchRepo(s, root, (r) => ({ ...r, loading: true, error: null })));
-    try {
-      const res = await prApi.list(root, "all");
-      set((s) =>
-        patchRepo(s, root, (r) => ({
-          ...r,
-          loading: false,
-          loaded: true,
-          remote: res.remote,
-          source: res.source,
-          prs: res.prs,
-          error: res.error,
-        })),
-      );
-    } catch (e) {
-      set((s) =>
-        patchRepo(s, root, (r) => ({
-          ...r,
-          loading: false,
-          loaded: true,
-          error: errMsg(e),
-        })),
-      );
+  loadPrs: async (root, opts = false) => {
+    const force = typeof opts === "boolean" ? opts : !!opts?.force;
+    const silent = typeof opts === "boolean" ? false : !!opts?.silent;
+
+    const existingFlight = listInFlight.get(root);
+    if (existingFlight) {
+      if (!silent) {
+        set((s) => patchRepo(s, root, (r) => ({ ...r, loading: true })));
+      }
+      return existingFlight;
     }
+
+    const cur = get().byRepo[root];
+    if (cur?.loaded && !force) return;
+
+    set((s) =>
+      patchRepo(s, root, (r) =>
+        silent
+          ? { ...r, refreshing: true }
+          : { ...r, loading: true, error: null },
+      ),
+    );
+
+    const run = (async () => {
+      const remotesSig = remotesConfigSignature(useRepos.getState().repos[root]?.state?.remotes);
+      let result: Partial<RepoPrState>;
+      let threw = false;
+      try {
+        result = await prApi.list(root, "all");
+      } catch (e) {
+        result = { error: errMsg(e) };
+        threw = true;
+      }
+      set((s) => patchRepo(s, root, (r) => {
+        const hasData = r.prs.length > 0 || r.source !== "none";
+        const failed = !result.source || (result.source === "none" && result.remote != null);
+        return {
+          ...r,
+          ...(silent && hasData && failed ? {} : result),
+          loading: false,
+          refreshing: false,
+          loaded: true,
+          lastLoadedAt: Date.now(),
+          // A thrown call never inspected the remotes; leave it unset so the auto-check retries.
+          checkedRemotesSig: threw ? null : remotesSig,
+        };
+      }));
+    })().finally(() => {
+      if (listInFlight.get(root) === run) listInFlight.delete(root);
+    });
+
+    listInFlight.set(root, run);
+    return run;
   },
 
   fetchPr: async (root, pr, silent = false) => {
@@ -164,8 +204,10 @@ export const usePrStore = create<PrStore>((set, get) => ({
       })),
     );
     try {
+      const latestPr = get().byRepo[root]?.prs.find((p) => p.number === pr.number) ?? pr;
+      const fetchBaseRef = latestPr.baseRef || "main";
       const diff = await trackGlobalGitOp(`PR #${pr.number}`, () =>
-        prApi.fetch(root, remoteName, pr.number, pr.baseRef || "main", pr.baseSha),
+        prApi.fetch(root, remoteName, pr.number, fetchBaseRef, latestPr.baseSha),
       );
       const prevScope = get().byRepo[root]?.commitScope[pr.number] ?? null;
       const scopeStillValid = !!prevScope && diff.commits.some((c) => c.sha === prevScope);
@@ -176,9 +218,14 @@ export const usePrStore = create<PrStore>((set, get) => ({
           const filters = r.filters[pr.number]
             ? r.filters
             : { ...r.filters, [pr.number]: initialFilterState(activePrFilterConfig(root).config) };
+          const prs = r.prs.some((p) => p.number === pr.number && p.headSha !== diff.headSha)
+            ? r.prs.map((p) => (p.number === pr.number ? { ...p, headSha: diff.headSha } : p))
+            : r.prs;
           return {
             ...r,
+            prs,
             diffs: { ...r.diffs, [pr.number]: diff },
+            fetchedBaseRef: { ...r.fetchedBaseRef, [pr.number]: fetchBaseRef },
             fetching: { ...r.fetching, [pr.number]: false },
             fetchError: { ...r.fetchError, [pr.number]: null },
             commitScope: { ...r.commitScope, [pr.number]: nextScope },

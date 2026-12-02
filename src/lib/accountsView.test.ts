@@ -12,6 +12,7 @@ import {
   badgeVisible,
   countApply,
   hasMultipleAccounts,
+  sshAccounts,
   failedProbes,
   fileBase,
   findAccount,
@@ -158,6 +159,14 @@ test("account badge only when there is a choice", () => {
   assert.ok(!hasMultipleAccounts(null));
   assert.ok(!hasMultipleAccounts(report(1)));
   assert.ok(hasMultipleAccounts(report(2)));
+  // one configured alias whose key also authenticates the always-probed github.com: still one choice
+  const implicit: AccountsReport = {
+    accounts: [{ login: "octocat", aliases: ["gh-me", "github.com"], identityFiles: [] }],
+    probes: [],
+    sshConfig: null,
+  };
+  assert.ok(!hasMultipleAccounts(implicit));
+  assert.ok(!badgeVisible(null, implicit, false));
   // unbound: hidden with no / one account, shown with several or with a default account
   assert.ok(!badgeVisible(null, null, false));
   assert.ok(!badgeVisible(null, report(1), false));
@@ -229,4 +238,15 @@ test("offline fallback requires an ID-based privacy address matching the selecte
   for (const invalid of ["octocat@users.noreply.github.com", "123+other@users.noreply.github.com", "octocat@example.test", email + "\n", null]) {
     assert.equal(accountNoreply("octocat", invalid), null);
   }
+});
+
+test("each authenticated alias appears separately with its own key files", () => {
+  const aliases = ["gh-home", "gh-work"];
+  const report: AccountsReport = {
+    sshConfig: null,
+    accounts: [{ login: "octocat", aliases, identityFiles: aliases }],
+    probes: aliases.map((alias) => ({ alias, login: "octocat", status: "ok", hostname: "github.com", identityFiles: [alias], message: null })),
+  };
+  assert.ok(hasMultipleAccounts(report));
+  assert.deepEqual(sshAccounts(report), aliases.map((alias) => ({ login: "octocat", alias, identityFiles: [alias] })));
 });

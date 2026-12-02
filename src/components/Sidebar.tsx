@@ -23,6 +23,10 @@ import { m as wm } from "../i18n/locales/worktree";
 import { WorktreeRow, worktreeSectionMenu } from "./sidebar/Worktrees";
 import { PullRequestsSection } from "./sidebar/PullRequests";
 import { usePrStore } from "../store/pr";
+import {
+  activePrCount,
+  matchesPrQuery,
+} from "../lib/prFilter";
 import { m as prm } from "../i18n/locales/pr";
 import { addWorktree } from "../store/worktreeOps";
 import { baseName } from "../lib/worktree";
@@ -102,7 +106,7 @@ function Rail({ root, state }: { root: string; state: RepoState | null }) {
   const wt = useT(wm);
   const prt = useT(prm);
   const set = useSettings((s) => s.set);
-  const prCount = usePrStore((s) => s.byRepo[root]?.prs.length ?? 0);
+  const prCount = usePrStore((s) => (s.byRepo[root] ? activePrCount(s.byRepo[root].prs) : 0));
   const g = useMemo(() => groupRefs(state), [state]);
   useEffect(() => {
     const onFocus = () => {
@@ -169,8 +173,8 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
   const t = useT(m);
   const wt = useT(wm);
   const prt = useT(prm);
-  const prCount = usePrStore((s) => s.byRepo[root]?.prs.length ?? 0);
-  const prLoading = usePrStore((s) => !!s.byRepo[root]?.loading);
+  const prs = usePrStore((s) => s.byRepo[root]?.prs);
+  const prLoading = usePrStore((s) => !!(s.byRepo[root]?.loading || s.byRepo[root]?.refreshing));
   const loadPrs = usePrStore((s) => s.loadPrs);
   const set = useSettings((s) => s.set);
   const hiddenList = useSettings((s) => s.hiddenRefs[root]);
@@ -193,6 +197,10 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
   const g = useMemo(() => groupRefs(state), [state]);
   const byFull = useMemo(() => new Map((state?.refs ?? []).map((r) => [r.full, r])), [state]);
   const needle = filter.trim().toLowerCase();
+  const prCount = useMemo(() => {
+    if (!prs) return 0;
+    return needle ? prs.filter((p) => matchesPrQuery(p, needle)).length : activePrCount(prs);
+  }, [prs, needle]);
   const filtered = useMemo(() => {
     const match = (s: string) => !needle || s.toLowerCase().includes(needle);
     return {
@@ -421,6 +429,7 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
           action={
             <button
               className="sb-section-action"
+              disabled={prLoading || !state?.remotes.length}
               title={prt("refresh")}
               aria-label={prt("refresh")}
               onClick={(e) => {

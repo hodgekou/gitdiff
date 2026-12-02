@@ -2,7 +2,7 @@
 import { useEffect, useMemo } from "react";
 import { ChevronDown, ExternalLink, FolderGit2, GitBranch, Info, LoaderCircle, RefreshCw, X } from "lucide-react";
 import { openLink } from "../../api/links";
-import { analyzePrFiles, FILE_ROLES, type FileRole } from "../../lib/prFilter";
+import { analyzePrFiles, FILE_ROLES, isPrDiffOutdated, type FileRole } from "../../lib/prFilter";
 import { relativeTime, shortSha } from "../../lib/format";
 import { activePrFilterConfig, usePrStore } from "../../store/pr";
 import { showMenu, type MenuItem } from "../ui";
@@ -41,9 +41,11 @@ export default function PrHeaderBar({ root, number }: { root: string; number: nu
 
   const pr = repoPr?.prs.find((p) => p.number === number) ?? null;
   const diff = repoPr?.diffs[number] ?? null;
+  const fetchedBaseRef = repoPr?.fetchedBaseRef[number];
   const fetching = !!repoPr?.fetching[number];
   const infoOpen = !!repoPr?.infoOpen;
   const commitScope = repoPr?.commitScope[number] ?? null;
+  const hasRemoteUpdate = !!pr && !!diff && !fetching && isPrDiffOutdated(pr, diff, fetchedBaseRef);
 
   // Keyboard shortcut: `I` toggles PR Info drawer; `Escape` closes it.
   useEffect(() => {
@@ -113,6 +115,16 @@ export default function PrHeaderBar({ root, number }: { root: string; number: nu
             <LoaderCircle size={11} className="spin" />
             <span>{t("fetchingShort")}</span>
           </span>
+        )}
+        {hasRemoteUpdate && (
+          <button
+            className="pr-bar-btn pr-update-btn"
+            title={t("remoteUpdatedTip")}
+            onClick={() => void fetchPr(root, pr)}
+          >
+            <RefreshCw size={12} />
+            <span>{t("remoteUpdatedAction")}</span>
+          </button>
         )}
         <span className="spacer" />
         <button

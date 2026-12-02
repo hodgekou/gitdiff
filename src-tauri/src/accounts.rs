@@ -1262,7 +1262,7 @@ fn alias_login<'a>(report: &'a AccountsReport, alias: &str) -> Option<&'a str> {
 }
 
 /// The account behind a remote URL (`url` or `pushurl`) that is written with an ssh alias
-/// other than `req`'s and not authenticating as `req.login` (the alias itself when its
+/// other than `req`'s (the alias itself when it shares the login or its
 /// login is unknown). The insteadOf rules of a binding only rewrite github.com URLs, so
 /// such a remote would keep fetching or pushing as that account whatever the repository
 /// is bound to.
@@ -1272,13 +1272,13 @@ fn foreign_alias(repo: &Repo, req: &BindRequest, report: &AccountsReport) -> Opt
             continue;
         };
         if is_github_host(&u.host)
-            || u.host == req.alias
+            || u.host.eq_ignore_ascii_case(&req.alias)
             || !report.probes.iter().any(|p| p.alias == u.host)
         {
             continue;
         }
         match alias_login(report, &u.host) {
-            Some(l) if l.eq_ignore_ascii_case(&req.login) => {}
+            Some(l) if l.eq_ignore_ascii_case(&req.login) => return Some(u.host),
             Some(l) => return Some(l.to_string()),
             None => return Some(u.host),
         }
@@ -1333,8 +1333,7 @@ fn off_account_remotes(repo: &Repo, req: &BindRequest, report: &AccountsReport) 
         if plain {
             return is_github_host(&u.host);
         }
-        u.host == req.alias
-            || alias_login(report, &u.host).is_some_and(|l| l.eq_ignore_ascii_case(&req.login))
+        u.host.eq_ignore_ascii_case(&req.alias)
     };
     let mut names: Vec<String> = Vec::new();
     for (name, raw) in repo.remote_urls() {
@@ -2464,11 +2463,11 @@ mod tests {
             "git@gh-me:o/r.git"
         );
 
-        // another alias of the default account itself is no conflict
+        // A second alias for the same login has its own commit identity.
         f.git(&["remote", "set-url", "origin", "git@gh-work2:o/r.git"]);
         assert_eq!(
             apply_default(&repo, &r, &report, false),
-            (ApplyStatus::Applied, None)
+            (ApplyStatus::OtherOwner, Some("gh-work2".into()))
         );
     }
 

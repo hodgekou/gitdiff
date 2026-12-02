@@ -30,6 +30,7 @@ export const m = defineMessages({
     forcePush: "强制推送 (--force-with-lease)",
     pushBranchTitle: "推送 {branch} ({keys})\n右键：强制推送",
     pushBranchAheadTitle: "推送 {branch}（领先 {n}）({keys})\n右键：强制推送",
+    pushNoCommitsToast: "当前仓库尚无提交，请先提交后再推送",
     pullOptions: "拉取选项",
     pushOptions: "推送选项",
     // action buttons (labels stay short: they share one toolbar row)
@@ -116,6 +117,7 @@ export const m = defineMessages({
     forcePush: "Force Push (--force-with-lease)",
     pushBranchTitle: "Push {branch} ({keys})\nRight-click: Force Push",
     pushBranchAheadTitle: "Push {branch} ({n} ahead) ({keys})\nRight-click: Force Push",
+    pushNoCommitsToast: "No commits to push yet — create a commit first",
     pullOptions: "Pull options",
     pushOptions: "Push options",
     undo: "Undo",

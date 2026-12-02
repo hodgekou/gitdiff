@@ -4,7 +4,7 @@
 // crash a consumer (e.g. `hiddenRefs: null` used to break every log refresh).
 import type { CustomEditor } from "../api/editors";
 import { m } from "../i18n/locales/lib.ts";
-import { validateBind } from "./accountsView.ts";
+import { profileKey, validateBind } from "./accountsView.ts";
 import { cleanHiddenColumns, type GraphColumn } from "./worktree.ts";
 import {
   clonePrFilterConfig,
@@ -74,6 +74,8 @@ export interface Settings {
   accountSuggestDismissed: string[];
   /** account bound automatically to GitHub repositories that have no binding of their own; null = none */
   defaultAccount: DefaultAccount | null;
+  /** commit identities keyed by GitHub login and SSH alias */
+  accountProfiles: Record<string, DefaultAccount>;
   /** repo roots the user unbound by hand: the default account is not applied to them automatically */
   accountDefaultExcluded: string[];
   /** global default PR file type filter settings */
@@ -117,6 +119,7 @@ export const DEFAULTS: Settings = {
   customEditors: [],
   accountSuggestDismissed: [],
   defaultAccount: null,
+  accountProfiles: {},
   accountDefaultExcluded: [],
   prFilterGlobal: clonePrFilterConfig(DEFAULT_PR_FILTER_CONFIG),
   prFilterProjects: {},
@@ -234,6 +237,15 @@ export function migrateSettings(raw: unknown): Settings {
       if (root) prFilterProjects[root] = sanitizePrFilterConfig(cfg);
     }
   }
+  const accountProfiles: Record<string, DefaultAccount> = {};
+  if (isObj(p.accountProfiles)) {
+    for (const rawAcc of Object.values(p.accountProfiles).slice(0, 500)) {
+      const acc = defaultAccount(rawAcc);
+      if (acc) accountProfiles[profileKey(acc)] = acc;
+    }
+  }
+  const def = defaultAccount(p.defaultAccount);
+  if (def) accountProfiles[profileKey(def)] = def;
   return {
     theme: oneOf(p.theme, ["system", "light", "dark"], d.theme),
     language: oneOf(p.language, ["system", "zh-CN", "en"], d.language),
@@ -273,7 +285,8 @@ export function migrateSettings(raw: unknown): Settings {
     repoEditors,
     customEditors,
     accountSuggestDismissed: strList(p.accountSuggestDismissed, 10_000),
-    defaultAccount: defaultAccount(p.defaultAccount),
+    defaultAccount: def,
+    accountProfiles,
     accountDefaultExcluded: strList(p.accountDefaultExcluded, 10_000),
     prFilterGlobal: sanitizePrFilterConfig(p.prFilterGlobal),
     prFilterProjects,

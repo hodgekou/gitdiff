@@ -1,5 +1,5 @@
 // Sidebar "Pull Requests" section content: state tabs, PR rows, and right-click context menu.
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import {
   Check,
   Clock,
@@ -16,6 +16,11 @@ import {
 } from "lucide-react";
 import type { PullRequest } from "../../api/pr";
 import { openLink } from "../../api/links";
+import {
+  countPrsByState,
+  matchesPrQuery,
+} from "../../lib/prFilter";
+import { useSettings } from "../../store/settings";
 import { useRepos } from "../../store/repo";
 import { usePrStore } from "../../store/pr";
 import * as ops from "../../store/ops";
@@ -55,41 +60,30 @@ export const PullRequestsSection = memo(function PullRequestsSection({
   const t = useT(m);
   const [tab, setTab] = useState<PrTab>("open");
   const repoPr = usePrStore((s) => s.byRepo[root]);
-  const loadPrs = usePrStore((s) => s.loadPrs);
+  const autoFetch = useSettings((s) => s.autoFetchMinutes);
   const openPr = usePrStore((s) => s.openPr);
   const sel = useRepos((s) => s.repos[root]?.selection ?? null);
+  const repoStateReady = useRepos((s) => s.repos[root]?.state != null);
+  const hasRemotes = useRepos((s) => (s.repos[root]?.state?.remotes.length ?? 0) > 0);
   const selectedPr = sel?.kind === "pr" ? sel.number : null;
 
-  useEffect(() => {
-    void loadPrs(root);
-  }, [root, loadPrs]);
-
   const prs = repoPr?.prs ?? [];
-  const counts = useMemo(() => {
-    const c = { open: 0, draft: 0, merged: 0 };
-    for (const p of prs) {
-      if (p.state === "open") c.open++;
-      else if (p.state === "draft") c.draft++;
-      else if (p.state === "merged") c.merged++;
-    }
-    return c;
-  }, [prs]);
+  const counts = useMemo(() => countPrsByState(prs), [prs]);
 
   const visible = useMemo(() => {
-    const q = needle.trim().toLowerCase();
-    return prs.filter((p) => {
-      if (!q && p.state !== tab) return false;
-      if (!q) return true;
-      return (
-        p.title.toLowerCase().includes(q) ||
-        p.headRef.toLowerCase().includes(q) ||
-        p.author.toLowerCase().includes(q) ||
-        `#${p.number}`.includes(q)
-      );
-    });
+    const q = needle.trim();
+    return prs.filter((p) => (q ? matchesPrQuery(p, q) : p.state === tab));
   }, [prs, tab, needle]);
 
-  if (repoPr?.loading && prs.length === 0) {
+  if (prs.length === 0 && repoStateReady && !hasRemotes) {
+    return <div className="pr-hint">{t("noRemote")}</div>;
+  }
+
+  if (!autoFetch && !repoPr?.loaded && !repoPr?.loading && !repoPr?.refreshing) {
+    return <div className="pr-hint">{t("manualRefreshHint")}</div>;
+  }
+
+  if (prs.length === 0 && (repoPr?.loading || repoPr?.refreshing || !repoPr?.loaded)) {
     return (
       <div className="pr-hint" style={{ display: "flex", alignItems: "center", gap: 6 }}>
         <LoaderCircle size={13} className="spin" />
@@ -98,6 +92,8 @@ export const PullRequestsSection = memo(function PullRequestsSection({
     );
   }
 
+  // No GitHub remote (e.g. GitLab-only): pr_list returns `remote: null` together with an
+  // error, so this must win over the generic "install / sign in to gh" hint below.
   if (repoPr?.loaded && !repoPr.remote) {
     return <div className="pr-hint">{t("noRemote")}</div>;
   }
