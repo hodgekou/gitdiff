@@ -1779,8 +1779,23 @@ fn ssh_remote_host_rewrites_url_and_pushurls() {
     assert_eq!(by("up")["owner"], "up");
     assert_eq!(by("tok")["url"], "https://***@github.com/o/r");
 
-    // url and the GitHub pushurl are rewritten, the GitLab pushurl is left alone
-    let new = crate::ssh::set_remote_host_in(&ctx, &dir, "origin", "gh-work").unwrap();
+    let set = |remote: &str, alias: &str, expected: &str| {
+        crate::ssh::set_remote_host_in(&ctx, &dir, remote, alias, expected)
+    };
+    let config = || std::fs::read_to_string(dir.join(".git/config")).unwrap();
+
+    // several push URLs: refused, nothing changes
+    let before = config();
+    assert!(set("origin", "gh-work", "git@gh-443:Owner/repo").is_err());
+    assert_eq!(config(), before);
+    // one GitHub pushurl: url and pushurl are rewritten
+    sh(
+        &dir,
+        &[
+            "remote", "set-url", "--delete", "--push", "origin", "gitlab",
+        ],
+    );
+    let new = set("origin", "gh-work", "git@gh-443:Owner/repo").unwrap();
     assert_eq!(new, "git@gh-work:Owner/repo.git");
     assert_eq!(
         sh(&dir, &["config", "--get", "remote.origin.url"]).trim(),
@@ -1788,29 +1803,52 @@ fn ssh_remote_host_rewrites_url_and_pushurls() {
     );
     assert_eq!(
         sh(&dir, &["config", "--get-all", "remote.origin.pushurl"]),
-        "git@gh-work:Owner/repo\ngit@gitlab.com:o/mirror.git\n"
+        "git@gh-work:Owner/repo\n"
     );
+    // the confirmed destination is stale now: refused
+    let before = config();
+    assert!(set("origin", "github.com", "git@gh-443:Owner/repo").is_err());
+    assert_eq!(config(), before);
     // through an alias that resolves to GitHub; no ".git" stays without
-    let new = crate::ssh::set_remote_host_in(&ctx, &dir, "up", "gh-443").unwrap();
+    let new = set("up", "gh-443", "ssh://git@ssh.github.com:443/up/r").unwrap();
     assert_eq!(new, "git@gh-443:up/r");
-    let back = crate::ssh::set_remote_host_in(&ctx, &dir, "origin", "github.com").unwrap();
+    let back = set("origin", "github.com", "git@gh-work:Owner/repo").unwrap();
     assert_eq!(back, "git@github.com:Owner/repo.git");
+    // pushInsteadOf: the same repository through the new alias is fine…
+    assert_eq!(
+        set("pi", "gh-443", "git@gh-work:pi/r.git").unwrap(),
+        "git@gh-443:pi/r.git"
+    );
+    // …but a rewrite that would push to another repository is undone
+    sh(
+        &dir,
+        &["remote", "add", "fk", "https://github.com/up2/r.git"],
+    );
+    sh(
+        &dir,
+        &[
+            "config",
+            "url.git@gh-work:me/.pushInsteadOf",
+            "https://github.com/up2/",
+        ],
+    );
+    let before = config();
+    assert!(set("fk", "gh-443", "git@gh-work:me/r.git").is_err());
+    assert_eq!(config(), before);
 
     // refusals change nothing
-    let before = std::fs::read_to_string(dir.join(".git/config")).unwrap();
-    for (remote, alias) in [
-        ("lab", "gh-work"),    // remote not on GitHub
-        ("origin", "lab"),     // alias not a GitHub host
-        ("origin", "missing"), // alias not in the config
-        ("origin", "-oX"),     // not an alias
-        ("nope", "gh-work"),   // no such remote
-        ("--all", "gh-work"),  // not a remote name
+    let before = config();
+    for (remote, alias, expected) in [
+        ("lab", "gh-work", "git@lab:o/r.git"), // remote not on GitHub
+        ("origin", "lab", "git@github.com:Owner/repo"), // alias not a GitHub host
+        ("origin", "missing", "git@github.com:Owner/repo"), // alias not in the config
+        ("origin", "-oX", "git@github.com:Owner/repo"), // not an alias
+        ("nope", "gh-work", ""),               // no such remote
+        ("--all", "gh-work", ""),              // not a remote name
     ] {
-        assert!(
-            crate::ssh::set_remote_host_in(&ctx, &dir, remote, alias).is_err(),
-            "{remote} {alias}"
-        );
+        assert!(set(remote, alias, expected).is_err(), "{remote} {alias}");
     }
+    assert_eq!(config(), before);
     sh(
         &dir,
         &[
@@ -1822,7 +1860,7 @@ fn ssh_remote_host_rewrites_url_and_pushurls() {
         ],
     );
     let before2 = std::fs::read_to_string(dir.join(".git/config")).unwrap();
-    assert!(crate::ssh::set_remote_host_in(&ctx, &dir, "origin", "gh-work").is_err());
+    assert!(set("origin", "gh-work", "git@github.com:Owner/repo").is_err());
     assert_eq!(
         std::fs::read_to_string(dir.join(".git/config")).unwrap(),
         before2

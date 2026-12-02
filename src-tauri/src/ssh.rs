@@ -1283,6 +1283,17 @@ fn write_new(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
     let mut f = o
         .open(path)
         .map_err(|e| format!("无法创建 {}：{e}", path.display()))?;
+    // Windows ignores the mode: a private file gets an owner-only ACL before any byte is
+    // written (inherited permissions could expose a key in a shared folder, and OpenSSH
+    // refuses such keys anyway).
+    #[cfg(windows)]
+    if mode & 0o077 == 0 {
+        if let Err(e) = restrict_to_owner(path) {
+            drop(f);
+            let _ = std::fs::remove_file(path);
+            return Err(format!("无法限制 {} 的访问权限：{e}", path.display()));
+        }
+    }
     let res = (|| {
         f.write_all(bytes)?;
         f.sync_all()?;
@@ -1295,6 +1306,58 @@ fn write_new(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
         let _ = std::fs::remove_file(path);
         format!("无法写入 {}：{e}", path.display())
     })
+}
+
+/// The current user's SID (`whoami /user`), e.g. "S-1-5-21-…".
+#[cfg(windows)]
+fn current_user_sid() -> Result<String, String> {
+    let mut cmd = Command::new(git::system32().join("whoami.exe"));
+    cmd.args(["/user", "/fo", "csv", "/nh"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    git::hide_window(&mut cmd);
+    let r = run_with_timeout(cmd, Duration::from_secs(10))?;
+    if r.code != Some(0) {
+        return Err(r.stderr.trim().to_string());
+    }
+    // "DOMAIN\user","S-1-5-21-…"
+    let sid = r
+        .stdout
+        .trim()
+        .rsplit(',')
+        .next()
+        .unwrap_or("")
+        .trim_matches('"')
+        .to_string();
+    let ok = sid.starts_with("S-1-")
+        && sid.len() <= 184
+        && sid[4..].chars().all(|c| c.is_ascii_digit() || c == '-');
+    if ok {
+        Ok(sid)
+    } else {
+        Err("无法确定当前用户".to_string())
+    }
+}
+
+/// Owner-only access: inheritance removed, full control for the current user only.
+#[cfg(windows)]
+fn restrict_to_owner(path: &Path) -> Result<(), String> {
+    let sid = current_user_sid()?;
+    let mut cmd = Command::new(git::system32().join("icacls.exe"));
+    cmd.arg(path)
+        .args(["/inheritance:r", "/grant:r"])
+        .arg(format!("*{sid}:F"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    git::hide_window(&mut cmd);
+    let r = run_with_timeout(cmd, Duration::from_secs(10))?;
+    if r.code == Some(0) {
+        Ok(())
+    } else {
+        Err(format!("{}{}", r.stdout.trim(), r.stderr.trim()))
+    }
 }
 
 /// The real file behind `path` (a dotfiles symlink is followed, not replaced).
@@ -1494,6 +1557,21 @@ fn keygen_find(keygen: &Path, known_hosts: &Path, host: &str) -> Option<String> 
     (ran.code == Some(0)).then_some(ran.stdout)
 }
 
+/// `<type> <base64>` of every `@revoked` line in a known_hosts file, whatever its hosts.
+fn revoked_keys(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .map(str::trim)
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            if !f.next()?.eq_ignore_ascii_case("@revoked") {
+                return None;
+            }
+            let (_hosts, kind, key) = (f.next()?, f.next()?, f.next()?);
+            Some((kind.to_string(), key.to_string()))
+        })
+        .collect()
+}
+
 /// Make `[ssh.github.com]:443` known with the same keys the user already trusts for
 /// github.com (GitHub serves the same host keys there). Nothing happens when the file
 /// has no github.com entry or already knows `[ssh.github.com]:443`.
@@ -1505,13 +1583,19 @@ fn ensure_port_443_known(keygen: &Path, known_hosts: &Path) -> Result<(), String
     if keygen_find(keygen, known_hosts, &host443).is_some_and(|o| !known_host_keys(&o).is_empty()) {
         return Ok(());
     }
-    let keys = keygen_find(keygen, known_hosts, GITHUB)
+    let existing = read_text(known_hosts, MAX_KNOWN_HOSTS_BYTES)?;
+    // a key revoked anywhere in the file is never copied: it would be trusted at the new
+    // endpoint while SSH rejects it for github.com
+    let revoked = revoked_keys(&existing);
+    let keys: Vec<_> = keygen_find(keygen, known_hosts, GITHUB)
         .map(|o| known_host_keys(&o))
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|k| !revoked.contains(k))
+        .collect();
     if keys.is_empty() {
         return Ok(());
     }
-    let existing = read_text(known_hosts, MAX_KNOWN_HOSTS_BYTES)?;
     let mut add = String::new();
     if !existing.is_empty() && !existing.ends_with('\n') {
         add.push('\n');
@@ -1938,11 +2022,10 @@ pub(crate) fn repo_remotes_in(ctx: &Ctx, dir: &Path) -> Result<Vec<RepoRemote>, 
             continue;
         }
         // where `git push <name>` goes: pushurl if set, else url, after insteadOf / pushInsteadOf
-        let Ok(pushes) = git::run(dir, &["remote", "get-url", "--push", "--all", name]) else {
+        let Ok(pushes) = push_urls(dir, name) else {
             continue;
         };
-        let pushes: Vec<&str> = pushes.lines().filter(|l| !l.is_empty()).collect();
-        let Some(&url) = pushes.first() else {
+        let Some(url) = pushes.first().map(String::as_str) else {
             continue;
         };
         let mut p = parse_url(url);
@@ -1992,16 +2075,52 @@ fn exact_value_regex(s: &str) -> String {
     out
 }
 
+/// Where `git push <name>` goes: `git remote get-url --push --all` (pushurl if set, else
+/// url, after insteadOf / pushInsteadOf).
+fn push_urls(dir: &Path, name: &str) -> Result<Vec<String>, String> {
+    let out = git::run(dir, &["remote", "get-url", "--push", "--all", name])
+        .map_err(|e| crate::commands::redact_credentials(&e))?;
+    Ok(out
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect())
+}
+
 /// Point remote `remote` (and every pushurl of it that points at GitHub) at `alias`.
-/// Everything is checked before the first write. Returns the new fetch URL.
+/// `expected` is the push URL the user confirmed (`RepoRemote.url`): if the remote now
+/// pushes elsewhere, nothing is written. Afterwards git must push to the same GitHub
+/// owner/repo through `alias`, otherwise (e.g. a pushInsteadOf rule maps the raw URL to a
+/// different repository) every write is undone. Returns the new fetch URL.
 pub(crate) fn set_remote_host_in(
     ctx: &Ctx,
     dir: &Path,
     remote: &str,
     alias: &str,
+    expected: &str,
 ) -> Result<String, String> {
     let name = v::remote(remote)?;
     find_host(ctx, alias)?;
+    let mut gh = GithubHosts::new(ctx);
+    // the destination the user saw
+    let before = push_urls(dir, &name)?;
+    let [dest] = before.as_slice() else {
+        return Err(format!(
+            "remote {name} 有多个推送地址，无法在这里修改。未做任何改动。"
+        ));
+    };
+    if display_url(dest) != expected {
+        return Err(format!(
+            "remote {name} 的推送地址已变成 {}，与确认时不同。未做任何改动。",
+            display_url(dest)
+        ));
+    }
+    let dp = parse_url(dest);
+    let target = match (&dp.path, gh.points_at_github(&dp)) {
+        (Some((o, r, _)), true) => (o.clone(), r.clone()),
+        _ => return Err(format!("remote {name} 不是推送到 GitHub 仓库")),
+    };
+
     let locked = |what: &str| {
         format!(
             "remote {name} 的{what}有多个值，或定义在仓库配置文件之外（include / 全局配置），无法在这里修改。未做任何改动。"
@@ -2015,13 +2134,13 @@ pub(crate) fn set_remote_host_in(
     if urls.len() != 1 || urls != config_values(dir, &url_key, true)? {
         return Err(locked(" URL "));
     }
-    let mut gh = GithubHosts::new(ctx);
     let new_url = rewrite_url(&urls[0], alias, &mut gh)
         .ok_or_else(|| format!("remote {name} 不指向 GitHub 仓库"))?;
     let push_key = format!("remote.{name}.pushurl");
     let pushes = config_values(dir, &push_key, false)?;
     let local_pushes = config_values(dir, &push_key, true)?;
-    let mut push_changes = Vec::new();
+    // (is pushurl, old value, new value)
+    let mut changes = vec![(false, urls[0].clone(), new_url.clone())];
     for p in &pushes {
         let Some(np) = rewrite_url(p, alias, &mut gh) else {
             continue;
@@ -2029,11 +2148,12 @@ pub(crate) fn set_remote_host_in(
         if !local_pushes.contains(p) || pushes.iter().filter(|x| *x == p).count() > 1 {
             return Err(locked("推送 URL "));
         }
-        push_changes.push((p.clone(), np));
+        changes.push((true, p.clone(), np));
     }
-    // git has no multi-key transaction: apply one by one and undo the applied ones if a later
-    // write fails (e.g. another git process holds the config lock), so the remote is never
-    // left half rewritten
+
+    // git has no multi-key transaction: apply one by one and undo the applied ones if a
+    // later write fails (e.g. another git process holds the config lock) or the result is
+    // not the confirmed repository, so the remote is never left half rewritten
     let redact = |e: String| crate::commands::redact_credentials(&e);
     let set = |push: bool, value: &str, current: &str| -> Result<(), String> {
         if push {
@@ -2045,24 +2165,49 @@ pub(crate) fn set_remote_host_in(
         .map(drop)
         .map_err(redact)
     };
-    let mut changes = vec![(false, urls[0].clone(), new_url.clone())];
-    changes.extend(push_changes.into_iter().map(|(o, n)| (true, o, n)));
+    let undo = |applied: &[(bool, String, String)], why: String| -> String {
+        let failed: Vec<String> = applied
+            .iter()
+            .rev()
+            .filter_map(|(push, old, new)| set(*push, old, new).err())
+            .collect();
+        if failed.is_empty() {
+            format!("{why}\n未做任何改动。")
+        } else {
+            format!(
+                "{why}\n撤销已做的修改也失败了，请检查 remote {name} 的 URL：{}",
+                failed.join("; ")
+            )
+        }
+    };
     for (i, (push, old, new)) in changes.iter().enumerate() {
         if let Err(e) = set(*push, new, old) {
-            let undo: Vec<String> = changes[..i]
-                .iter()
-                .rev()
-                .filter_map(|(push, old, new)| set(*push, old, new).err())
-                .collect();
-            return Err(if undo.is_empty() {
-                format!("{e}\n未做任何改动。")
-            } else {
-                format!(
-                    "{e}\n撤销已做的修改也失败了，请检查 remote {name} 的 URL：{}",
-                    undo.join("; ")
-                )
-            });
+            return Err(undo(&changes[..i], e));
         }
+    }
+    let after = push_urls(dir, &name).unwrap_or_default();
+    let same_repo = match after.as_slice() {
+        [u] => {
+            let p = parse_url(u);
+            p.kind == RemoteKind::Ssh
+                && p.host.as_deref() == Some(alias)
+                && p.path.as_ref().is_some_and(|(o, r, _)| {
+                    o.eq_ignore_ascii_case(&target.0) && r.eq_ignore_ascii_case(&target.1)
+                })
+        }
+        _ => false,
+    };
+    if !same_repo {
+        let now = after.iter().map(|u| display_url(u)).collect::<Vec<_>>();
+        return Err(undo(
+            &changes,
+            format!(
+                "改写后 git 会推送到 {}，不是 {}/{}（可能有 pushInsteadOf 规则）",
+                now.join(", "),
+                target.0,
+                target.1
+            ),
+        ));
     }
     Ok(new_url)
 }
@@ -2256,12 +2401,17 @@ pub async fn ssh_repo_remotes(repo: String) -> CmdResult<Vec<RepoRemote>> {
 }
 
 #[tauri::command]
-pub async fn ssh_set_remote_host(repo: String, remote: String, alias: String) -> CmdResult<String> {
+pub async fn ssh_set_remote_host(
+    repo: String,
+    remote: String,
+    alias: String,
+    expected: String,
+) -> CmdResult<String> {
     blocking(move || {
         let _tx = git::try_enter_git_op()?;
         let dir = v::dir(&repo)?;
         let ctx = Ctx::system()?;
-        set_remote_host_in(&ctx, &dir, &remote, &alias)
+        set_remote_host_in(&ctx, &dir, &remote, &alias, &expected)
     })
     .await
 }
@@ -3092,6 +3242,15 @@ mod tests {
             format!("{hashed}[ssh.github.com]:443 {kind} {key}\n")
         );
         assert!(keygen_find(&keygen, &kh, "[ssh.github.com]:443").is_some());
+        // a revoked key is not copied
+        let text = format!("github.com {kind} {key}\n@revoked * {kind} {key}\n");
+        std::fs::write(&kh, &text).unwrap();
+        ensure_port_443_known(&keygen, &kh).unwrap();
+        assert_eq!(std::fs::read_to_string(&kh).unwrap(), text);
+        assert_eq!(
+            revoked_keys(&text),
+            vec![(kind.to_string(), key.to_string())]
+        );
         assert_eq!(
             known_host_keys(&format!("# Host github.com found: line 1\n@revoked * {kind} {key}\ngithub.com {kind} {key}\ngithub.com {kind} {key}\nbad line\n")),
             vec![(kind.to_string(), key.to_string())]

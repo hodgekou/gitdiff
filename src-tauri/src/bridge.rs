@@ -104,6 +104,7 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
             arg(a, "repo")?,
             arg(a, "remote")?,
             arg(a, "alias")?,
+            arg(a, "expected")?,
         ))),
         "initial_path" => Ok(Value::Null),
         _ => Err(format!("command not exposed by the bridge: {cmd}")),

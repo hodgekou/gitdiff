@@ -1177,7 +1177,7 @@ async function switchRemoteHost(root: string, remoteName: string, label: string,
   }
   const alias = await askSwitchHost(remote, refusal);
   if (!alias) return false;
-  return run(root, sm.t("setRemoteHost"), () => ssh.setRemoteHost(root, remote.name, alias), { barrier: false });
+  return run(root, sm.t("setRemoteHost"), () => ssh.setRemoteHost(root, remote.name, alias, remote.url), { barrier: false });
 }
 
 // ---------------------------------------------------------------- stash

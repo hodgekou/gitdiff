@@ -138,9 +138,11 @@ export const ssh = {
   repoRemotes: (repo: string) => invoke<RepoRemote[]>("ssh_repo_remotes", { repo }),
   /** Point a GitHub remote at another SSH host: `git remote set-url <remote> git@<alias>:<owner>/<repo>[.git]`
    *  (the ".git" suffix is kept as it was; every pushurl that points at GitHub is rewritten the same way). All or
-   *  nothing: if a write fails, the ones already made are undone. Returns the new URL. */
-  setRemoteHost: (repo: string, remote: string, alias: string) =>
-    invoke<string>("ssh_set_remote_host", { repo, remote, alias }),
+   *  nothing: if a write fails, the ones already made are undone. `expected` is the RepoRemote.url the user
+   *  confirmed: nothing is written if the remote now pushes elsewhere, and everything is undone unless git then
+   *  pushes to the same owner/repo through `alias` (e.g. a pushInsteadOf rule pointing elsewhere). Returns the new URL. */
+  setRemoteHost: (repo: string, remote: string, alias: string, expected: string) =>
+    invoke<string>("ssh_set_remote_host", { repo, remote, alias, expected }),
 };
 
 /** Error prefixes `add` uses, so the dialog can put the message under the right field:
