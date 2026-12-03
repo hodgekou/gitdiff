@@ -1,3 +1,4 @@
+import { m as sshMessages } from "../../i18n/locales/ssh";
 // Context-menu builders for sidebar items.
 import {
   ArrowDownToLine, ArrowUpFromLine, BrushCleaning, Check, Copy, Eye, EyeOff, FolderGit2, GitBranchPlus, GitMerge, Pencil, CloudDownload, Plus, Trash2, Link,
@@ -123,6 +124,7 @@ export function remoteNodeMenu(root: string, remote: string, fulls: string[], al
     },
     { label: m.t("copyName"), icon: <Copy size={16} />, onClick: () => void ops.copy(remote, m.t("whatRemoteName")) },
     "sep",
+    { label: sshMessages.t("pushAccount"), disabled: !configured, onClick: () => void ops.choosePushAccount(root, remote) },
     { label: m.t("editRemote"), icon: <Pencil size={16} />, disabled: !configured, onClick: () => void ops.editRemote(root, remote) },
     { label: m.t("addRemote"), icon: <Plus size={16} />, onClick: () => void ops.addRemote(root) },
     { label: m.t("removeRemote"), icon: <Trash2 size={16} />, danger: true, disabled: !configured, onClick: () => void ops.removeRemote(root, remote) },

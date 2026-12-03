@@ -8,20 +8,25 @@ import {
   addErrorText,
   addKeyPath,
   appendPreview,
+  defaultCloneHost,
   defaultKeyName,
+  effectiveCloneUrl,
   hostAction,
   hostBlock,
   isGithubSshRemote,
   joinKeyPath,
   newRemoteUrl,
   otherAccountLogin,
+  parseGithubCloneInput,
   parsePushRefusal,
   statusText,
   suggestHost,
+  suggestedAliases,
   switchCandidates,
   tildify,
   upsertHost,
   validateAdd,
+  visibleSshHosts,
   type AddForm,
 } from "./sshView.ts";
 
@@ -197,7 +202,7 @@ test("statusText: short text per status, backend message for the rest", () => {
   setLocale("zh-CN");
   assert.equal(statusText(host("a", { status: "denied" })), "Permission denied (publickey)");
   assert.equal(statusText(host("a", { status: "badPerms" })), "私钥权限过宽，SSH 拒绝使用");
-  assert.equal(statusText(host("a", { status: "hostkey" })), "主机密钥与 GitHub 公布的不一致");
+  assert.equal(statusText(host("a", { status: "hostkey" })), "SSH 主机密钥验证失败，请核对指纹");
   assert.equal(statusText(host("a", { status: "timeout" })), "22 端口超时");
   assert.equal(statusText(host("a", { status: "unreachable", message: "Could not resolve hostname" })), "Could not resolve hostname");
   assert.equal(statusText(host("a", { status: "error", message: "  boom " })), "boom");
@@ -213,6 +218,7 @@ test("hostAction: one fix per failing status", () => {
   assert.equal(hostAction(host("a", { status: "ok" })), null);
   assert.equal(hostAction(host("a", { status: "denied" })), "addKey");
   assert.equal(hostAction(host("a", { status: "badPerms" })), "fixPerms");
+  assert.equal(hostAction(host("a", { status: "unknownHostKey" })), "trustHost");
   assert.equal(hostAction(host("a", { status: "hostkey" })), "fingerprints");
   assert.equal(hostAction(host("a", { status: "timeout" })), "port443");
   // the implicit github.com entry has no Host block to edit; already on 443: nothing to switch
@@ -295,4 +301,57 @@ test("newRemoteUrl keeps .git only when the old URL had it", () => {
   assert.equal(newRemoteUrl("git@github.com:acme/w", "gh-work", "acme", "w"), "git@gh-work:acme/w");
   assert.equal(newRemoteUrl("ssh://git@github.com:22/acme/w.git/", "gh-work", "acme", "w"), "git@gh-work:acme/w.git");
   assert.equal(newRemoteUrl("git@github.com:acme/w.git", "gh-work", "acme", "w.git"), "git@gh-work:acme/w.git");
+});
+
+test("visibleSshHosts: empty when only unauthenticated implicit github.com exists", () => {
+  assert.deepEqual(visibleSshHosts([host("github.com", { source: null, status: "denied", login: null })]), []);
+  assert.deepEqual(visibleSshHosts([host("github.com", { source: null, status: "unknownHostKey", login: null })]), []);
+  assert.deepEqual(
+    visibleSshHosts([
+      host("github.com", { source: null, status: "denied", login: null }),
+      host("github-work", { status: "denied", login: null }),
+    ]).map((h) => h.alias),
+    ["github-work"],
+  );
+  assert.deepEqual(
+    visibleSshHosts([host("github.com", { source: null, status: "ok", login: "alice" })]).map((h) => h.alias),
+    ["github.com"],
+  );
+});
+
+test("suggestedAliases skips aliases already configured", () => {
+  assert.deepEqual(suggestedAliases(null), ["github-personal", "github-work"]);
+  assert.deepEqual(
+    suggestedAliases(report({ takenAliases: ["github-personal"] })),
+    ["github-work", "github-2"],
+  );
+});
+
+test("parseGithubCloneInput / defaultCloneHost / effectiveCloneUrl support dual GitHub SSH accounts", () => {
+  const aliases = ["github-personal", "github-work"];
+  const okHosts = [
+    host("github-personal", { login: "alice" }),
+    host("github-work", { login: "bob" }),
+  ];
+
+  const httpsBob = parseGithubCloneInput("https://github.com/Bob/secret-service", aliases);
+  assert.deepEqual(httpsBob, { kind: "github", owner: "Bob", repo: "secret-service", explicitAlias: null, shorthand: false });
+  assert.equal(defaultCloneHost(okHosts, httpsBob), "github-work");
+  assert.equal(effectiveCloneUrl("https://github.com/Bob/secret-service", "github-work", aliases), "git@github-work:Bob/secret-service.git");
+
+  const sshWork = parseGithubCloneInput("git@github-work:acme/platform.git", aliases);
+  assert.deepEqual(sshWork, { kind: "github", owner: "acme", repo: "platform", explicitAlias: "github-work", shorthand: false });
+  assert.equal(defaultCloneHost(okHosts, sshWork), "github-work");
+  assert.equal(effectiveCloneUrl("git@github-work:acme/platform.git", "github-personal", aliases), "git@github-personal:acme/platform.git");
+
+  const shorthand = parseGithubCloneInput("alice/notes", aliases);
+  assert.deepEqual(shorthand, { kind: "github", owner: "alice", repo: "notes", explicitAlias: null, shorthand: true });
+  assert.equal(defaultCloneHost(okHosts, shorthand), "github-personal");
+  assert.equal(effectiveCloneUrl("alice/notes", "github-personal", aliases), "git@github-personal:alice/notes.git");
+  assert.equal(effectiveCloneUrl("alice/notes", "", aliases), "https://github.com/alice/notes.git");
+
+  const gitlab = parseGithubCloneInput("https://gitlab.com/acme/platform.git", aliases);
+  assert.deepEqual(gitlab, { kind: "other" });
+  assert.equal(defaultCloneHost(okHosts, gitlab), "");
+  assert.equal(effectiveCloneUrl("https://gitlab.com/acme/platform.git", "github-work", aliases), "https://gitlab.com/acme/platform.git");
 });

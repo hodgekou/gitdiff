@@ -1195,6 +1195,24 @@ async function runPush(root: string, label: string, remote: string, fn: () => Pr
   return runPush(root, label, remote, fn, opts);
 }
 
+export async function choosePushAccount(root: string, remoteName?: string) {
+  const name = remoteName ?? await pickRemote(root, sm.t("pushAccount"));
+  if (!name) return false;
+  try {
+    const remote = (await ssh.repoRemotes(root)).find((r) => r.name === name);
+    if (!remote?.owner || !remote.repo) {
+      toast.error(sm.t("unsupportedRemote", { name }));
+      return false;
+    }
+    const alias = await askSwitchHost({ ...remote, owner: remote.owner, repo: remote.repo });
+    if (!alias) return false;
+    return run(root, sm.t("pushAccount"), () => ssh.setRemoteHost(root, name, alias, remote.url), { barrier: false });
+  } catch (e) {
+    toast.error(errMsg(e));
+    return false;
+  }
+}
+
 /** The push-refused dialog for a GitHub SSH remote; true once the remote goes through the chosen host. */
 async function switchRemoteHost(root: string, remoteName: string, label: string, error: string): Promise<boolean> {
   const refusal = parsePushRefusal(error);

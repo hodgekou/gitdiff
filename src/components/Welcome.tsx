@@ -1,16 +1,21 @@
 // New-tab page: open / clone / init a repository, recent repositories.
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Download, FolderGit2, FolderOpen, FolderPlus, GitBranch, LoaderCircle, RotateCw, Terminal, X } from "lucide-react";
+import { AlertTriangle, Check, Download, FolderGit2, FolderOpen, FolderPlus, GitBranch, LoaderCircle, Plus, RefreshCw, RotateCw, Terminal, X } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import { git, errMsg } from "../api/git";
+import { ssh, type SshHost } from "../api/ssh";
 import { useRepos } from "../store/repo";
 import { useSettings } from "../store/settings";
+import { ensureSsh, loadSsh, openAddDialog, openAddKeyDialog, patchHost, useSsh } from "../store/ssh";
 import { installCli, trackGlobalGitOp } from "../store/ops";
 import { gitInstallHint, useSystem } from "../store/system";
 import { basename } from "../lib/format";
 import { isImeKey } from "../lib/keys";
+import { defaultCloneHost, effectiveCloneUrl, parseGithubCloneInput, statusText, visibleSshHosts } from "../lib/sshView";
 import { MIN_GIT } from "../lib/version";
-import { toast, trapTab } from "./ui";
-import { formatKeys, openRepoDialog, pickFolder } from "./shortcuts";
+import { Modal } from "./SettingsDialog";
+import { toast } from "./ui";
+import { formatKeys, openRepoDialog, openSettingsAt, pickFolder } from "./shortcuts";
 import { useT } from "../i18n";
 import { m } from "../i18n/locales/chrome";
 import "../styles/toolbar.css";
@@ -89,6 +94,99 @@ function MissingTabs() {
   );
 }
 
+function GithubAccounts() {
+  const t = useT(m);
+  const { report, loading } = useSsh(useShallow((s) => ({ report: s.report, loading: s.loading })));
+  const [trusting, setTrusting] = useState<string | null>(null);
+
+  useEffect(() => {
+    ensureSsh();
+  }, []);
+
+  const hosts = report ? visibleSshHosts(report.hosts) : [];
+
+  const finishAuth = async (h: SshHost) => {
+    if (h.status === "denied") {
+      openAddKeyDialog(h.alias);
+      return;
+    }
+    if (h.status === "unknownHostKey") {
+      setTrusting(h.alias);
+      try {
+        const updated = await ssh.trustGithubHost(h.alias);
+        patchHost(updated);
+        if (updated.status === "denied") openAddKeyDialog(h.alias);
+        else if (updated.status === "ok") void loadSsh(true);
+      } catch (e) {
+        toast.error(errMsg(e));
+      } finally {
+        setTrusting(null);
+      }
+      return;
+    }
+    openSettingsAt("ssh");
+  };
+
+  return (
+    <section className="welcome-github" aria-label={t("welcomeSshTitle")}>
+      <div className="welcome-github-head">
+        <div className="welcome-github-title">
+          <strong>{t("welcomeSshTitle")}</strong>
+          <button
+            className="icon-btn"
+            disabled={loading}
+            title={t("welcomeSshRefresh")}
+            aria-label={t("welcomeSshRefresh")}
+            onClick={() => void loadSsh(true)}
+          >
+            {loading ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />}
+          </button>
+        </div>
+        <div className="welcome-github-actions">
+          <button className="btn btn-primary" onClick={openAddDialog}>
+            <Plus size={15} aria-hidden />
+            {t("welcomeSshAdd")}
+          </button>
+          <button className="btn" onClick={() => openSettingsAt("ssh")}>
+            {t("welcomeSshManage")}
+          </button>
+        </div>
+      </div>
+      {hosts.length > 0 && (
+        <div className="welcome-ssh-list">
+          {hosts.map((h) => (
+            <div key={h.alias} className="welcome-ssh-item">
+              {h.status === "ok" ? (
+                <>
+                  <span className="welcome-ssh-account">
+                    <Check size={14} aria-hidden />@{h.login}
+                  </span>
+                  <code className="welcome-ssh-alias">{h.alias}</code>
+                </>
+              ) : (
+                <>
+                  <code className="welcome-ssh-alias">{h.alias}</code>
+                  <span className="welcome-ssh-pending ellipsis" title={h.message ?? undefined}>
+                    {statusText(h)}
+                  </span>
+                  <button
+                    className="btn btn-sm"
+                    disabled={trusting === h.alias}
+                    onClick={() => void finishAuth(h)}
+                  >
+                    {trusting === h.alias && <LoaderCircle size={13} className="spin" aria-hidden />}
+                    {t("welcomeSshAuth")}
+                  </button>
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export default function Welcome() {
   const recent = useSettings((s) => s.recent);
   const setSettings = useSettings((s) => s.set);
@@ -118,6 +216,7 @@ export default function Welcome() {
           </div>
         </div>
         <GitBanner />
+        <GithubAccounts />
         <div className="welcome-actions">
           <button className="welcome-action" onClick={() => void openRepoDialog()}>
             <FolderOpen size={22} />
@@ -181,22 +280,31 @@ function CloneDialog({ onClose }: { onClose: () => void }) {
   const [parent, setParent] = useState(loadParent);
   const [name, setName] = useState("");
   const [nameTouched, setNameTouched] = useState(false);
+  const [pickedAlias, setPickedAlias] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const urlRef = useRef<HTMLInputElement>(null);
-  const boxRef = useRef<HTMLDivElement>(null);
   const t = useT(m);
+  const { report, sshLoading } = useSsh(useShallow((s) => ({ report: s.report, sshLoading: s.loading })));
 
   useEffect(() => {
-    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    urlRef.current?.focus();
-    return () => {
-      if (prev?.isConnected) prev.focus({ preventScroll: true });
-    };
+    ensureSsh();
+    const id = window.setTimeout(() => urlRef.current?.focus({ preventScroll: true }), 0);
+    return () => window.clearTimeout(id);
   }, []);
   useEffect(() => {
     if (!nameTouched) setName(repoNameFromUrl(url));
   }, [url, nameTouched]);
+
+  const allAliases = (report?.hosts ?? []).map((h) => h.alias);
+  const okHosts = (report?.hosts ?? []).filter((h) => h.status === "ok");
+  const parsed = parseGithubCloneInput(url, allAliases);
+  const selectedAlias =
+    pickedAlias !== null && (pickedAlias === "" || okHosts.some((h) => h.alias === pickedAlias))
+      ? pickedAlias
+      : defaultCloneHost(okHosts, parsed);
+  const sshAliasForClone = parsed.kind === "github" && selectedAlias ? selectedAlias : null;
+  const finalUrl = effectiveCloneUrl(url, sshAliasForClone ?? "", allAliases);
 
   const sep = parent.includes("\\") && !parent.includes("/") ? "\\" : "/";
   const target = parent && name ? `${parent.replace(/[\\/]+$/, "")}${sep}${name}` : "";
@@ -209,16 +317,16 @@ function CloneDialog({ onClose }: { onClose: () => void }) {
     if (p) setParent(p);
   };
   const submit = async () => {
-    const u = url.trim();
+    const u = finalUrl.trim();
     const n = name.trim();
-    if (!u) return setError(m.t("cloneErrNoUrl"));
-    if (u.length > 2048 || /\s/.test(u)) return setError(m.t("cloneErrBadUrl"));
+    if (!url.trim()) return setError(m.t("cloneErrNoUrl"));
+    if (u.length > 2048 || /\s/.test(u) || parsed.kind === "empty") return setError(m.t("cloneErrBadUrl"));
     if (!parent) return setError(m.t("cloneErrNoParent"));
     if (!validFolderName(n)) return setError(m.t("cloneErrBadName"));
     setError(null);
     setBusy(true);
     try {
-      const path = await trackGlobalGitOp(m.t("cloneTitle"), () => git.cloneRepo(u, parent, n));
+      const path = await trackGlobalGitOp(m.t("cloneTitle"), () => git.cloneRepo(u, parent, n, sshAliasForClone));
       saveParent(parent);
       toast.ok(m.t("cloneDone", { name: n }));
       onClose();
@@ -231,30 +339,17 @@ function CloneDialog({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div className="dialog-backdrop" onMouseDown={close}>
+    <Modal title={t("cloneTitle")} onClose={close} width={540}>
       <div
-        ref={boxRef}
-        className="dialog gd-modal"
-        style={{ width: 540 }}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t("cloneTitle")}
-        onMouseDown={(e) => e.stopPropagation()}
+        className="clone-dialog"
         onKeyDown={(e) => {
-          if (isImeKey(e)) return; // Enter / Esc belong to the IME composition
-          if (trapTab(e, boxRef.current)) return;
-          if (e.key === "Escape") {
-            e.stopPropagation();
-            close();
-          }
-          // Enter on a button activates that button (Cancel / Browse), not "clone"
-          if (e.key === "Enter" && !busy && !(e.target instanceof HTMLButtonElement)) {
+          if (isImeKey(e)) return;
+          if (e.key === "Enter" && !busy && !(e.target instanceof HTMLButtonElement) && !(e.target instanceof HTMLSelectElement)) {
             e.preventDefault();
             void submit();
           }
         }}
       >
-        <div className="dialog-title">{t("cloneTitle")}</div>
         <label className="dialog-field">
           <span>{t("cloneUrlLabel")}</span>
           <input
@@ -266,6 +361,42 @@ function CloneDialog({ onClose }: { onClose: () => void }) {
             onChange={(e) => setUrl(e.target.value)}
           />
         </label>
+        <div className="dialog-field">
+          <span>{t("cloneSshLabel")}</span>
+          <div className="gd-path-row">
+            {okHosts.length > 0 ? (
+              <select
+                className="set-select clone-ssh-select"
+                aria-label={t("cloneSshLabel")}
+                value={parsed.kind === "other" ? "" : selectedAlias}
+                disabled={busy || parsed.kind === "other"}
+                onChange={(e) => setPickedAlias(e.target.value)}
+              >
+                {okHosts.map((h) => (
+                  <option key={h.alias} value={h.alias}>
+                    @{h.login} ({h.alias})
+                  </option>
+                ))}
+                <option value="">{t("cloneSshNone")}</option>
+              </select>
+            ) : (
+              <div className="clone-ssh-empty faint small">
+                {!report && sshLoading && <LoaderCircle size={14} className="spin" aria-hidden />}
+                <span>{t("cloneSshEmpty")}</span>
+              </div>
+            )}
+            <button type="button" className="btn" disabled={busy} onClick={openAddDialog}>
+              <Plus size={15} aria-hidden />
+              {t("cloneSshAdd")}
+            </button>
+          </div>
+          {parsed.kind === "other" && <div className="faint small">{t("cloneSshNonGithub")}</div>}
+          {parsed.kind === "github" && sshAliasForClone && (
+            <div className="clone-ssh-preview small ellipsis" title={finalUrl}>
+              {t("cloneSshPreview", { url: finalUrl })}
+            </div>
+          )}
+        </div>
         <div className="dialog-field">
           <span>{t("cloneParentLabel")}</span>
           <div className="gd-path-row">
@@ -298,6 +429,6 @@ function CloneDialog({ onClose }: { onClose: () => void }) {
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

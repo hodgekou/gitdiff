@@ -36,6 +36,15 @@
 .ssh-radio input { margin: 0; accent-color: var(--accent); }
 .ssh-radio:has(input:disabled) { opacity: 0.5; cursor: default; }
 .ssh-err { font-size: 12px; color: var(--danger); }
+.ssh-presets { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.ssh-preset-chip {
+  padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-soft);
+  color: var(--fg-muted); font-family: var(--font-mono); font-size: 11.5px; cursor: pointer;
+  transition: border-color var(--ease), color var(--ease), background-color var(--ease);
+}
+.ssh-preset-chip:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.ssh-steps { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-soft); font-size: var(--fs-small); color: var(--fg-muted); }
+.ssh-step-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .ssh-preview {
   margin: 0; padding: 6px 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-soft);
   font-family: var(--font-mono); font-size: 12px; line-height: 1.6; overflow-x: auto; user-select: text; -webkit-user-select: text;

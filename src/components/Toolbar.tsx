@@ -20,6 +20,9 @@ import {
   Undo2,
   X,
 } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
+import { ssh, type RepoRemote } from "../api/ssh";
+import { ensureSsh, useSsh } from "../store/ssh";
 import { useShallow } from "zustand/react/shallow";
 import { git, errMsg, type RefInfo } from "../api/git";
 import { useRepos } from "../store/repo";
@@ -62,6 +65,8 @@ export default function Toolbar() {
           <RepoPicker root={root} />
           <ChevronRight size={18} className="tb-chevron" />
           <BranchPicker key={root} root={root} />
+          <ChevronRight size={18} className="tb-chevron" />
+          <PushAccountPicker key={root} root={root} />
         </div>
         <div className="tb-center">
           <Actions root={root} />
@@ -129,6 +134,60 @@ function RepoPicker({ root }: { root: string }) {
         <span className="ellipsis">{name || basename(root)}</span>
         <ChevronDown size={15} />
       </span>
+    </button>
+  );
+}
+
+function PushAccountPicker({ root }: { root: string }) {
+  const t = useT(m);
+  // Match the Push action: the branch's upstream, the only remote, or a user choice.
+  const { name, hasRemotes } = useRepos(useShallow((s) => {
+    const state = s.repos[root]?.state;
+    const remotes = state?.remotes ?? [];
+    const upstream = state?.refs.find((r) => r.kind === "local" && r.isHead)?.upstreamRemote;
+    return { name: upstream && remotes.includes(upstream) ? upstream : remotes.length === 1 ? remotes[0] : null, hasRemotes: remotes.length > 0 };
+  }));
+  const report = useSsh((s) => s.report);
+  const [remote, setRemote] = useState<RepoRemote | null>(null);
+  const seqRef = useRef(0);
+  const refreshRemote = async () => {
+    if (!name) return;
+    const request = ++seqRef.current;
+    try {
+      const remotes = await ssh.repoRemotes(root);
+      if (request !== seqRef.current) return;
+      const current = remotes.find((r) => r.name === name) ?? null;
+      setRemote(current);
+      if (current?.owner && current.host) ensureSsh();
+    } catch {
+      if (request === seqRef.current) setRemote(null);
+    }
+  };
+  useEffect(() => {
+    setRemote(null);
+    if (!name) return;
+    void refreshRemote();
+    // The repository watcher reports remote URL edits (including edits from a terminal) as refs changes.
+    const subscription = listen<{ repo: string; refs: boolean }>("repo-changed", ({ payload }) => {
+      if (payload.repo === root && payload.refs) void refreshRemote();
+    }).catch(() => undefined);
+    return () => {
+      ++seqRef.current;
+      void subscription.then((stop) => stop?.());
+    };
+  }, [root, name]);
+  const current = remote?.name === name ? remote : null;
+  const host = current?.owner && current.host ? report?.hosts.find((h) => h.alias === current.host && h.status === "ok") : null;
+  const label = host?.login ? `@${host.login}` : current?.host ?? (current?.kind === "https" && current.owner ? "github.com" : !name && hasRemotes ? t("chooseRemote") : "—");
+  return (
+    <button
+      className="tb-picker"
+      disabled={!hasRemotes}
+      title={current?.url ?? t("pushAccountLabel")}
+      onClick={() => void ops.choosePushAccount(root, name ?? undefined).then((changed) => { if (changed) void refreshRemote(); })}
+    >
+      <span className="tb-label">{t("pushAccountLabel")}</span>
+      <span className="tb-value"><span className="ellipsis">{label}</span><ChevronDown size={15} /></span>
     </button>
   );
 }
