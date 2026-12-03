@@ -4,6 +4,22 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- Uncommitted changes can be filtered by file type (Source, Test, Mock, Generated, Config, Docs), with the same chips as the PR file filter. **Stage filtered files** stages (`git add`) the files the filter shows and leaves every other file as it is; with no type selected it picks test and mock files.
+- Settings → **File types** edits the file-name rules that decide each file's type, shared by PR review and uncommitted changes, and lists the repositories that use their own rules.
+- **Clean up branches** has a new rule, **Upstream branch was deleted** (on by default): local branches whose tracked remote branch no longer exists (`[gone]`), usually deleted after their PR was merged. They start selected.
+- The divider between Unstaged and Staged can be dragged; double-click resets it.
+- The commit message box can be collapsed, and its description field resized by dragging (double-click resets).
+
+### Changed
+
+- Pull requests are looked up on the same remote `gh` uses: the one chosen with `gh repo set-default`, then `upstream`, `github`, `origin`. In a fork, pull requests now come from `upstream`.
+
+### Fixed
+
+- The line joining a commit's branch labels to the graph no longer shows a half-pixel step on Retina displays.
+
 ## [0.5.0] - 2026-12-03
 
 ### Added

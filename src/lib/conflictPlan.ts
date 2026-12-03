@@ -21,11 +21,8 @@ export interface ConflictResolutionPlan {
   overwritePaths: string[];
 }
 
-/**
- * Whether choosing `side` on an unmerged porcelain `xy` (X = ours, Y = theirs) removes the file
- * (`git rm`) instead of checking out a blob. Mirrors `commands.rs` `Action::ResolveWith` (chosen
- * stage missing -> `git rm`).
- */
+/** Whether choosing `side` on an unmerged `xy` (X = ours, Y = theirs) runs `git rm` because the chosen
+ *  stage is missing. Mirrors `Action::ResolveWith` in commands.rs. */
 export function willDeleteFile(xy: string, side: ConflictSide): boolean {
   switch (xy) {
     case "DU":
@@ -41,7 +38,6 @@ export function willDeleteFile(xy: string, side: ConflictSide): boolean {
   }
 }
 
-/** Build a deterministic resolution plan for one or more conflicted files. */
 export function planConflictResolution(
   entries: ReadonlyArray<ConflictEntry>,
   side: ConflictSide,
@@ -58,10 +54,7 @@ export function planConflictResolution(
   return { side, items, deletePaths, overwritePaths };
 }
 
-/**
- * Confirm whenever resolution will delete at least one file (`git rm`) or overwrite multiple files
- * at once (avoiding silent data loss on batch or delete/modify conflicts).
- */
+/** Confirm when resolution deletes any file or overwrites several at once (no silent data loss). */
 export function shouldConfirmResolution(plan: ConflictResolutionPlan): boolean {
   return plan.deletePaths.length > 0 || plan.items.length > 1;
 }

@@ -28,9 +28,8 @@ interface SettingsStore extends Settings {
   saveCustomEditor: (e: CustomEditor) => void;
   /** delete a custom editor and every reference to it */
   removeCustomEditor: (id: string) => void;
-  /** update global default PR file type filter settings */
   setPrFilterGlobal: (cfg: PrFilterConfig) => void;
-  /** set (or clear with null to inherit global) per-project PR file type filter settings */
+  /** null: inherit the global PR file filter */
   setPrFilterProject: (root: string, cfg: PrFilterConfig | null) => void;
 }
 

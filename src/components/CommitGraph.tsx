@@ -91,7 +91,6 @@ function GraphView({ root }: { root: string }) {
   const stashes = state?.stashes ?? EMPTY_STASHES;
   const headSha = state?.head.sha ?? null;
   const wipCount = changeCount(repo?.status ?? null);
-  // Worktrees: empty unless the repository has linked ones, and then the column does not exist at all.
   const worktrees = state?.worktrees ?? EMPTY_WORKTREES;
   const hasWorktrees = worktrees.length > 0;
   // With linked worktrees the top row is always there, even when clean: it is where this tab's own
@@ -217,7 +216,6 @@ function GraphView({ root }: { root: string }) {
       },
     };
   }, []);
-  // Lanes are compressed (down to MIN_LANE_W) before any is clipped; clipped lanes get a marker.
   const laneW = fitLaneWidth(cols.graph, layout.maxWidth);
   const hiddenLanes = layout.maxWidth - visibleLanes(cols.graph, laneW, layout.maxWidth);
 

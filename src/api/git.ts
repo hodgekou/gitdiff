@@ -25,7 +25,7 @@ export interface WorktreeInfo {
   prunable: boolean;
   prunableReason: string | null;
   isMain: boolean;
-  /** this entry is the repo the state was read for */
+  /** the repo the state was read for */
   isCurrent: boolean;
 }
 
@@ -133,7 +133,7 @@ export interface CommitResult {
   branch: string | null;
 }
 
-/** `remote_urls`: URLs of a remote as written in the repo config */
+/** URLs of a remote as written in the repo config */
 export interface RemoteUrls {
   url: string;
   /** separate push URL, when one is configured */
@@ -146,7 +146,6 @@ export interface RemoteUrls {
 /** Error prefix of a background fetch the backend skipped for safety. */
 export const FETCH_SKIPPED = "AUTO_FETCH_SKIPPED:";
 
-/** `system_info` */
 export interface SystemInfo {
   os: "macos" | "windows" | "linux";
   /** e.g. "2.45.1"; null when git could not be run */
@@ -157,7 +156,6 @@ export interface SystemInfo {
   windowsBuild: number | null;
 }
 
-/** Messages on the `pty_spawn` channel. */
 export type PtyEvent = { type: "data"; data: string } | { type: "exit"; code: number | null };
 
 // Return values of `action` (a string): createBranch → full sha of the new branch tip;
@@ -194,9 +192,9 @@ export type Action =
   /** url / pushUrl: omit = leave as is; pushUrl "" removes the separate push URL */
   | { type: "editRemote"; name: string; newName: string; url?: string | null; pushUrl?: string | null }
   | { type: "removeRemote"; name: string }
-  /** `background`: automatic fetch; the backend skips repos whose own config runs programs. */
   /** all: every cleanable remote; else only the user's own */
   | { type: "fetchForCleanup"; all?: boolean }
+  /** `background`: automatic fetch; the backend skips repos whose own config runs programs. */
   | { type: "fetch"; remote: string | null; prune: boolean; background?: boolean }
   | { type: "pull"; mode: "default" | "ff-only" | "merge" | "rebase" }
   /** `lease` (with force): the remote branch sha the user reviewed; null = branch must not exist. */
@@ -215,7 +213,6 @@ export type Action =
 /** How the base branch contains a branch: its history ("ancestor"), or only its changes after a
  *  squash / rebase merge ("content"; a remote branch's in that remote's base). */
 export type MergeKind = "ancestor" | "content";
-/** One branch of `cleanup_scan`. */
 export interface CleanupBranch {
   kind: "local" | "remote";
   /** "feat/x" | "origin/feat/x" */
@@ -223,6 +220,8 @@ export interface CleanupBranch {
   full: string;
   /** a local branch's upstream (full ref) */
   upstream: string | null;
+  /** a local branch whose upstream no longer exists (`[gone]`: the remote branch was deleted) */
+  gone: boolean;
   remote: string | null;
   sha: string;
   /** committer date of the tip, unix seconds */
@@ -236,7 +235,7 @@ export interface CleanupScan {
   baseRefs: string[];
   branches: CleanupBranch[];
   headUpstream: string | null;
-  /** All configured remotes, including those excluded from cleanup. */
+  /** all configured remotes, including those excluded from cleanup */
   remotes: string[];
   /** where `git push` goes from the current branch (pushRemote / pushDefault / its remote), else remote.pushDefault */
   pushRemote: string | null;

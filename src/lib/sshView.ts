@@ -3,26 +3,23 @@
 import { ALIAS_RE, FILE_RE, RESERVED_NAMES, type RepoRemote, type SshHost, type SshReport } from "../api/ssh.ts";
 import { m } from "../i18n/locales/ssh.ts";
 
-// ---------------------------------------------------------------- Host block
-/** The Host block `ssh.add` appends (keyPath exactly as given: "~/" is kept), ending with a newline. */
+// Host block
+/** The Host block `ssh.add` appends (keyPath kept as given). */
 export function hostBlock(alias: string, keyPath: string): string {
   return `Host ${alias}\n  HostName github.com\n  User git\n  IdentityFile ${keyPath}\n  IdentitiesOnly yes\n`;
 }
 
-/**
- * Lines appended to a config file: the Host block, preceded by one empty line when the file (`existing`,
- * if known) is not empty and does not already end with an empty line.
- */
+/** Lines appended to a config file: the Host block, preceded by an empty line unless `existing` is empty or already ends with one. */
 export function appendPreview(alias: string, keyPath: string, existing?: string | null): string[] {
   const lines = hostBlock(alias, keyPath).replace(/\n$/, "").split("\n");
   const needsGap = !!existing && !/(^|\n)[ \t]*\n$/.test(existing);
   return needsGap ? ["", ...lines] : lines;
 }
 
-// ---------------------------------------------------------------- paths
+// Paths
 const SEP = /[\\/]/;
 
-/** `path` with the home directory collapsed to "~" ("~/…"); other paths unchanged. */
+/** `path` with the home directory collapsed to "~". */
 export function tildify(path: string, home: string | null | undefined): string {
   if (!home || !path) return path;
   const h = home.replace(/[\\/]+$/, "");
@@ -32,7 +29,6 @@ export function tildify(path: string, home: string | null | undefined): string {
   return path;
 }
 
-/** Default key file name for a Host alias. */
 export function defaultKeyName(alias: string): string {
   const a = alias.trim();
   return a ? `id_ed25519_${a}` : "id_ed25519";
@@ -51,7 +47,7 @@ export function joinKeyPath(dir: string, file: string): string {
 /** Absolute on macOS / Linux (/…) or Windows (C:\…, C:/…, \\server\…). */
 const isAbsolute = (p: string) => p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p) || /^\\\\[^\\]/.test(p);
 
-// ---------------------------------------------------------------- add form
+// Add form
 export type AddField = "alias" | "dir" | "file" | "key";
 export type AddErrorKey =
   | "errRequired"
@@ -134,15 +130,11 @@ export function validateAdd(form: AddForm, report: SshReport | null): AddErrors 
 /** The key path sent to `ssh.add` (and shown in the preview). */
 export const addKeyPath = (form: AddForm) => (form.mode === "new" ? joinKeyPath(form.dir, form.file) : form.existingKey);
 
-/** Localized text of a form error. */
 export function addErrorText(e: AddError): string {
   return m.t(e.key, e.key === "errExistsAt" ? { file: e.file ?? "", line: e.line ?? 0 } : undefined);
 }
 
-/**
- * Which field a backend refusal of `ssh.add` belongs to, from its "<CODE>: <text>" prefix (see ADD_ERRORS in
- * api/ssh.ts). null = not tied to a field: show it as a toast.
- */
+/** Which field a backend refusal of `ssh.add` belongs to (see ADD_ERRORS); null = show it as a toast. */
 export function addBackendError(message: string, form: AddForm): { field: AddField; error: AddError } | null {
   const code = /^([A-Z_]+):/.exec(message)?.[1];
   switch (code) {
@@ -157,7 +149,7 @@ export function addBackendError(message: string, form: AddForm): { field: AddFie
   }
 }
 
-// ---------------------------------------------------------------- host status
+// Host status
 /** Short localized text of a non-ok host status (the backend message for unreachable / error). */
 export function statusText(h: Pick<SshHost, "status" | "message" | "port">): string {
   switch (h.status) {
@@ -199,16 +191,13 @@ export function hostAction(h: Pick<SshHost, "status" | "source" | "port">): Host
 /** GitHub logins are case-insensitive. */
 export const sameLogin = (a: string | null | undefined, b: string | null | undefined) => !!a && !!b && lower(a) === lower(b);
 
-/**
- * After verifying `alias` as `login`: the alias of ANOTHER ok host that already authenticates as the same
- * login (the new key went to an account that already had a connection), or null.
- */
+/** After verifying `alias` as `login`: another ok host already authenticating as that login (the new key went
+ *  to an account that already had a connection), or null. */
 export function otherAccountLogin(report: SshReport | null, alias: string, login: string | null | undefined): string | null {
   if (!report || !login) return null;
   return report.hosts.find((h) => h.alias !== alias && h.status === "ok" && sameLogin(h.login, login))?.alias ?? null;
 }
 
-/** Replace (by alias) or append a host in the report. */
 export function upsertHost(report: SshReport, host: SshHost): SshReport {
   const i = report.hosts.findIndex((h) => h.alias === host.alias);
   const hosts = i < 0 ? [...report.hosts, host] : report.hosts.map((h, k) => (k === i ? host : h));
@@ -216,7 +205,7 @@ export function upsertHost(report: SshReport, host: SshHost): SshReport {
   return { ...report, hosts, takenAliases };
 }
 
-// ---------------------------------------------------------------- push refused
+// Push refused
 export interface PushRefusal {
   kind: "denied" | "notFound" | "publickey";
   login?: string;
@@ -224,10 +213,7 @@ export interface PushRefusal {
   repo?: string;
 }
 
-/**
- * GitHub's SSH refusals in `git push` output: "ERROR: Permission to <owner>/<repo>.git denied to <login>.",
- * "ERROR: Repository not found." and "Permission denied (publickey)". null for anything else.
- */
+/** GitHub's SSH refusals in `git push` stderr; null for anything else. */
 export function parsePushRefusal(stderr: string): PushRefusal | null {
   const d = /Permission to ([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)? denied to ([A-Za-z0-9-]+)/.exec(stderr);
   if (d) return { kind: "denied", owner: d[1], repo: d[2], login: d[3] };

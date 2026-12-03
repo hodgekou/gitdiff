@@ -269,7 +269,6 @@ export const usePrStore = create<PrStore>((set, get) => ({
   },
 
   openPr: async (root, pr) => {
-    // Select PR immediately and close any stale PR Info drawer.
     useRepos.getState().select(root, { kind: "pr", number: pr.number });
     set((s) =>
       patchRepo(s, root, (r) => ({
@@ -285,7 +284,7 @@ export const usePrStore = create<PrStore>((set, get) => ({
     const diff = existing ?? (await get().fetchPr(root, pr, true));
     if (!diff) return;
 
-    // Make sure user is still on this PR before opening its first file diff.
+    // The user may have moved on while the diff was fetched.
     const sel = useRepos.getState().repos[root]?.selection;
     if (!sel || sel.kind !== "pr" || sel.number !== pr.number) return;
 

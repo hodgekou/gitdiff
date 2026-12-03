@@ -9,10 +9,7 @@ export interface LinesFingerprint {
   key: string;
 }
 
-/**
- * Fingerprint of `lines.join("\n")`. Stops early and returns null once the text gets longer than
- * `maxChars` (so oversized inputs cost at most `maxChars` characters of work).
- */
+/** Fingerprint of `lines.join("\n")`, or null as soon as it exceeds `maxChars` (bounded work). */
 export function fingerprintLines(lines: readonly string[], maxChars = Infinity): LinesFingerprint | null {
   let h1 = 0x811c9dc5; // FNV-1a offset basis
   let h2 = 0x9747b28c; // arbitrary seed

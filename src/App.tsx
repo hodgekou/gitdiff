@@ -86,11 +86,10 @@ async function boot() {
   const cli = await git.initialPath().catch(() => null);
   const wantActive = cli ? null : s.activeTab;
   const { openRepoDetailed, setActive } = useRepos.getState();
-  // Restore all tabs in their saved order, without flipping the active tab through each. Only the active
-  // tab is loaded (right away); the others are resolved, trust-checked and watched, at most a few at a time
-  // (backgroundLimit), and load their commits / status on first activation.
-  // Until a saved tab resolves it counts as "missing", so a persist meanwhile keeps it; tabs that fail
-  // (path gone / drive not mounted, check failed) stay saved for the next start. Declined = dropped.
+  // Restore tabs in saved order without flipping the active tab through each. Only the active tab loads now;
+  // the others are resolved, trust-checked and watched a few at a time (backgroundLimit) and load on first
+  // activation. Unresolved tabs count as "missing" so a persist keeps them; failed ones (path gone, check
+  // failed) stay saved for the next start; declined ones are dropped.
   setBootOrder(saved);
   useRepos.setState({ missing: [...saved] });
   const results = await Promise.all(
@@ -113,8 +112,7 @@ async function boot() {
     const st = useRepos.getState();
     if (!st.active && st.tabs.length) setActive(st.tabs.includes(wantActive ?? "") ? wantActive : st.tabs[0]);
   }
-  // Low priority, after startup repo restoration settles: hydrate any cached update
-  // and (when autoUpdate is enabled) check & pre-download in the background without interrupting Git.
+  // Low priority, after tab restore: hydrate a cached update and (with autoUpdate) check & pre-download.
   window.setTimeout(() => void startupUpdateCheck(), 3000);
 }
 
@@ -157,15 +155,12 @@ function useBoot() {
       subscribe<string>("menu-action", (action) => {
         if (action === "undo" || action === "redo") routeUndo(action, true);
         else if (action === "select-all") routeSelectAll(true);
-        // "Check for Updates…" in the app menu: show the result where the install button is
         else if (action === "check-update") {
-          // (asked for by name: Settings may already be open on another page)
+          // show the result where the install button is (Settings may be open on another page)
           openSettings("general");
           void checkForUpdates();
         }
-        // "About GitDiff" in the app menu: the About page has the version and the Star / repo row
         else if (action === "about") openSettings("about");
-        // "Star GitDiff on GitHub" in the app menu: shared one-click gh star with browser fallback
         else if (action === "star-repo") void starSelf();
       }),
       // unload the heavy data of tabs left inactive for long (one interval for all tabs)
@@ -256,10 +251,9 @@ export default function App() {
   const terminalHeight = useSettings((s) => s.terminalHeight);
   const set = useSettings((s) => s.set);
 
-  // The repo view and the welcome / new tab page share one tree: `.app-main` (and the terminals inside
-  // it) stays mounted, only hidden, while no repo is active, so opening a new tab (⌘T / +) never
-  // unmounts a terminal (that would kill its shell). Each `{cond && …}` keeps its slot, so the
-  // terminals' position in the tree never changes.
+  // `.app-main` (and the terminals in it) stays mounted, only hidden, while no repo is active, so opening a
+  // new tab never unmounts a terminal (that would kill its shell). Each `{cond && …}` keeps its slot, so
+  // the terminals' position in the tree never changes.
   return (
     <div className="app">
       <TabBar />
@@ -289,7 +283,7 @@ export default function App() {
               )}
             </div>
           )}
-          {/* Keep one terminal per open repo mounted so sessions survive tab switches (unmounted = shell killed, on tab close). */}
+          {/* One terminal per open repo, kept mounted across tab switches (unmounted only on tab close). */}
           {tabs.map((root) => (
             <TerminalHost key={root} root={root} visible={root === active && !!terminalOpen} height={terminalHeight} />
           ))}

@@ -1,5 +1,5 @@
-// Least-recently-used cache bounded by entry count and/or by a total "size" (any unit the caller picks,
-// usually estimated bytes). Map iteration order is insertion order, so the first key is the oldest.
+// LRU cache bounded by entry count and/or total "size" (caller's unit, usually estimated bytes).
+// Map iteration order is insertion order, so the first key is the oldest.
 
 export interface LruOptions<K, V> {
   /** maximum number of entries (default: unbounded) */
@@ -41,11 +41,8 @@ export class Lru<K, V> {
     return this.map.has(key);
   }
 
-  /**
-   * Store `value` as the most recently used entry and evict the oldest entries until both limits hold.
-   * A value bigger than `maxSize` on its own is not stored (any previous value for `key` is dropped);
-   * returns whether it was stored.
-   */
+  /** Store as most recently used and evict the oldest until both limits hold. A value bigger than `maxSize`
+   *  on its own is not stored (any previous value for `key` is dropped); returns whether it was stored. */
   set(key: K, value: V): boolean {
     this.delete(key);
     const raw = this.sizeOf(value, key);
@@ -70,12 +67,10 @@ export class Lru<K, V> {
     this.total = 0;
   }
 
-  /** number of entries */
   get size(): number {
     return this.map.size;
   }
 
-  /** sum of the entry sizes */
   get totalSize(): number {
     return this.total;
   }

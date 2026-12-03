@@ -368,9 +368,8 @@ impl PtyState {
                 loop {
                     match reader.read(&mut buf) {
                         Ok(0) | Err(_) => break,
-                        // Closed: nobody listens any more. Keep draining until EOF
-                        // (that also keeps the terminal name reserved until everything
-                        // on it is gone, see `hang_up`), but forward nothing.
+                        // Closed: keep draining until EOF (keeps the terminal name
+                        // reserved, see `hang_up`) but forward nothing.
                         Ok(_) if closed.load(Ordering::SeqCst) => pending.clear(),
                         Ok(n) => {
                             pending.extend_from_slice(&buf[..n]);
@@ -520,10 +519,8 @@ pub fn pty_spawn(
     state.spawn(cmd, cols, rows, sink)
 }
 
-// `pty_write` / `pty_resize` stay synchronous on purpose: they never block (a short
-// map lookup + channel send / resize ioctl) and running them in IPC order guarantees
-// keystrokes reach the shell in the order they were typed, which concurrently
-// scheduled async commands would not.
+// `pty_write` / `pty_resize` stay synchronous on purpose: they never block, and running in
+// IPC order keeps keystrokes in typing order, which concurrent async commands would not.
 #[tauri::command]
 pub fn pty_write(state: State<'_, PtyState>, id: u32, data: String) -> Result<(), String> {
     state.write(id, data.into_bytes())
@@ -572,9 +569,7 @@ mod tests {
         }
     }
 
-    /// Shell exits on its own: output arrives, a single out-of-band Exit with the exit
-    /// code is sent, and the session is removed from the map. Printing the old in-band
-    /// marker text doesn't end anything.
+    /// Exactly one out-of-band Exit is sent; printing the old in-band marker text ends nothing.
     #[cfg(unix)]
     #[test]
     fn session_ends_when_process_exits() {
@@ -638,9 +633,8 @@ mod tests {
         assert_eq!(state.kill_all().unwrap(), 0);
     }
 
-    /// Closing a terminal ends everything on it, including a background job that
-    /// ignores SIGHUP and keeps the terminal open: the reader thread ends (no thread or
-    /// PTY leak) and nothing is forwarded after the close.
+    /// Even a background job that ignores SIGHUP is ended: the reader thread ends (no thread
+    /// or PTY leak) and nothing is forwarded after the close.
     #[cfg(unix)]
     #[test]
     fn kill_ends_background_jobs_and_reader() {

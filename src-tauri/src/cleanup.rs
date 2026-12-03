@@ -1,9 +1,7 @@
-//! Branch cleanup: list the local / remote branches with the time of their last commit and
-//! whether the base branch (`master` / `main`) already contains them (their history, or only
-//! their changes after a squash / rebase merge, see cleanup_content.rs), and delete remote
-//! branches in bulk. Which branches to offer and which to protect is decided by the
-//! frontend (src/lib/branchCleanup.ts); local branches are deleted with the `deleteBranch`
-//! action.
+//! Branch cleanup: list local / remote branches with their last commit time and whether the
+//! base branch (`master` / `main`) contains them (by history, or by content after a squash /
+//! rebase merge, see cleanup_content.rs), and delete remote branches in bulk. What to offer and
+//! protect is decided by the frontend (src/lib/branchCleanup.ts).
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -42,6 +40,9 @@ pub struct CleanupBranch {
     pub full: String,
     /// A local branch's upstream (full ref, `refs/remotes/origin/feat/x`).
     pub upstream: Option<String>,
+    /// A local branch whose configured upstream no longer exists (`[gone]` in `git branch -vv`):
+    /// the remote branch was deleted, usually after its pull request was merged.
+    pub gone: bool,
     pub remote: Option<String>,
     pub sha: String,
     /// Committer date of the tip (unix seconds).
@@ -62,15 +63,13 @@ pub struct CleanupScan {
     pub branches: Vec<CleanupBranch>,
     /// Configured remotes (`git remote`).
     pub remotes: Vec<String>,
-    /// The remote `git push` uses for the current branch (`branch.<name>.pushRemote`,
-    /// `remote.pushDefault`, `branch.<name>.remote`), else `remote.pushDefault`.
+    /// Where `git push` goes from the current branch (see `push_and_upstream`).
     pub push_remote: Option<String>,
     pub head_upstream: Option<String>,
-    /// The branches of every cleanable remote are listed; else only the user's own remotes'
-    /// (`content_remotes`).
+    /// Every cleanable remote's branches are listed; else only `content_remotes`'.
     pub all_remotes: bool,
-    /// The user's own remotes, whose branches are also compared by content: the push remote and the user's own
-    /// (SSH login = repository owner). Other people's remotes never are.
+    /// The user's own remotes (push remote, SSH login = repository owner), whose branches are
+    /// also compared by content. Other people's remotes never are.
     pub content_remotes: Vec<String>,
     /// The content check didn't finish for every branch (time budget, limits, old git):
     /// some branches merged that way may show as unmerged.
@@ -81,7 +80,7 @@ pub struct CleanupScan {
 const PROTECTED: [&str; 3] = ["master", "main", "develop"];
 
 const SCAN_FORMAT: &str =
-    "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(upstream)";
+    "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(upstream)%00%(upstream:track,nobracket)";
 
 /// The configured remote a `refs/remotes/...` ref belongs to: the longest remote name that
 /// prefixes it (remote names may contain `/`). None for refs of no configured remote.
@@ -158,7 +157,7 @@ fn parse_branches(out: &str, all: &[String], cleanable: &[String]) -> Vec<Cleanu
     out.lines()
         .filter_map(|line| {
             let f: Vec<&str> = line.split('\0').collect();
-            if !(3..=4).contains(&f.len()) || f[1].is_empty() {
+            if !(3..=5).contains(&f.len()) || f[1].is_empty() {
                 return None;
             }
             let full = f[0];
@@ -182,11 +181,13 @@ fn parse_branches(out: &str, all: &[String], cleanable: &[String]) -> Vec<Cleanu
                     kind == "local" && !u.is_empty() && !u.contains(char::REPLACEMENT_CHARACTER)
                 })
                 .map(str::to_string);
+            let gone = upstream.is_some() && f.get(4).is_some_and(|t| t.trim() == "gone");
             Some(CleanupBranch {
                 kind,
                 name,
                 full: full.to_string(),
                 upstream,
+                gone,
                 remote,
                 sha: f[1].to_string(),
                 time: f[2].trim().parse().unwrap_or(0),
@@ -403,8 +404,7 @@ fn scan(repo: &Path, include_remotes: bool, all_remotes: bool) -> CmdResult<Clea
 /// Mark the branches whose changes (not history) are in a base ref, comparing only with
 /// `compare` remotes (in that order) and the local base. Remote branches are checked against
 /// their own remote's base only (a fork having the change says nothing about another remote);
-/// local ones against each of those bases. Other remotes' branches and bases are never
-/// compared. Returns whether the check was incomplete.
+/// local ones against each of those bases. Returns whether the check was incomplete.
 fn mark_content_merged(
     repo: &Path,
     branches: &mut [CleanupBranch],
@@ -710,6 +710,28 @@ mod tests {
         assert_eq!(b[2].remote.as_deref(), Some("origin"));
         assert_eq!(b[3].remote.as_deref(), Some("team/fork"));
         assert_eq!(b[0].kind, "local");
+        assert!(b.iter().all(|b| !b.gone));
+    }
+
+    #[test]
+    fn marks_local_branches_whose_upstream_is_gone() {
+        let out = "refs/heads/a\x00a\x001\x00refs/remotes/origin/a\x00gone\n\
+                   refs/heads/b\x00b\x001\x00refs/remotes/origin/b\x00ahead 1\n\
+                   refs/heads/c\x00c\x001\x00refs/remotes/origin/c\x00\n\
+                   refs/heads/d\x00d\x001\x00\x00\n\
+                   refs/remotes/origin/b\x00b\x001\x00\x00\n";
+        let branches = parse_branches(out, &remotes(), &remotes());
+        let gone: Vec<(&str, bool)> = branches.iter().map(|b| (b.name.as_str(), b.gone)).collect();
+        assert_eq!(
+            gone,
+            [
+                ("a", true),
+                ("b", false),
+                ("c", false),
+                ("d", false),
+                ("origin/b", false)
+            ]
+        );
     }
 
     #[test]

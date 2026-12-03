@@ -1,11 +1,10 @@
-// Select All (⌘A / Ctrl+A) scoped to the part of the window the user last clicked, instead of the webview
-// default that selects the whole page. The router lives in shortcuts.ts (routeSelectAll); this module holds
-// the targets it dispatches to:
+// Select All (⌘A / Ctrl+A) scoped to the part of the window the user last clicked, instead of the whole
+// page. The router is routeSelectAll (shortcuts.ts); this module holds the targets it dispatches to:
 //  - useSelectAllTarget: any element (e.g. a file list) with its own select-all action,
-//  - useCodeSelectAll: a virtualized code pane. Only the visible rows exist in the DOM, so a DOM selection
-//    can't hold the whole file. Like CodeMirror / Monaco, the pane's full text goes into a hidden, focused,
-//    read-only textarea and is selected there: native copy (⌘C / Ctrl+C / Edit ▸ Copy) then copies all of
-//    it, and the pane draws the selection itself. Any click, Esc or focus change drops the selection.
+//  - useCodeSelectAll: a virtualized code pane. Only visible rows are in the DOM, so (like CodeMirror /
+//    Monaco) the full text goes into a hidden, focused, read-only textarea and is selected there: native
+//    copy then copies all of it, and the pane draws the selection itself. Any click, Esc or focus change
+//    drops the selection.
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 
 type Action = (() => void) | undefined;

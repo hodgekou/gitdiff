@@ -15,6 +15,7 @@ function br(name: string, time: number, merged: boolean | MergeKind, remote: str
     sha: "a".repeat(40),
     time,
     upstream: null,
+    gone: false,
     merged: merged === true ? "ancestor" : merged === false ? null : merged,
   };
 }
@@ -49,21 +50,21 @@ const ctx: CleanupContext = { headBranch: "current", headUpstream: scan.headUpst
 const view = (rows: { branch: CleanupBranch; skip: string | null }[]) => rows.map((r) => `${r.branch.name}${r.skip ? `:${r.skip}` : ""}`);
 
 test("both rules: merged or stale, protected ones kept and listed last", () => {
-  const r = classify(scan, ctx, { merged: true, period: "3m" as const, stale: true, worktrees: true });
+  const r = classify(scan, ctx, { merged: true, period: "3m" as const, stale: true, gone: false, worktrees: true });
   assert.deepEqual(view(r.local), ["feat/old", "feat/done", "current:head", "develop:protected", "in-worktree:worktree", "master:base"]);
   assert.deepEqual(view(r.remote), ["team/fork/legacy", "origin/feat/done", "origin/current:headUpstream", "origin/master:base"]);
 });
 
 test("single rules", () => {
-  const merged = classify(scan, ctx, { merged: true, period: "3m" as const, stale: false, worktrees: true });
+  const merged = classify(scan, ctx, { merged: true, period: "3m" as const, stale: false, gone: false, worktrees: true });
   assert.deepEqual(view(merged.local).filter((x) => !x.includes(":")), ["feat/done"]);
-  const stale = classify(scan, ctx, { merged: false, period: "3m" as const, stale: true, worktrees: true });
+  const stale = classify(scan, ctx, { merged: false, period: "3m" as const, stale: true, gone: false, worktrees: true });
   assert.deepEqual(view(stale.local).filter((x) => !x.includes(":")), ["feat/old"]);
-  assert.deepEqual(classify(scan, ctx, { merged: false, period: "3m" as const, stale: false, worktrees: true }), { local: [], remote: [] });
+  assert.deepEqual(classify(scan, ctx, { merged: false, period: "3m" as const, stale: false, gone: false, worktrees: true }), { local: [], remote: [] });
 });
 
 test("without a base branch nothing counts as merged", () => {
-  const r = classify({ ...scan, base: null }, ctx, { merged: true, period: "3m" as const, stale: false, worktrees: true });
+  const r = classify({ ...scan, base: null }, ctx, { merged: true, period: "3m" as const, stale: false, gone: false, worktrees: true });
   assert.deepEqual(r, { local: [], remote: [] });
 });
 
@@ -93,7 +94,7 @@ test("own remote: git's push remote, then origin, then the only remote", () => {
 });
 
 test("only the own remote's branches start selected; groups put it first", () => {
-  const r = classify(scan, ctx, { merged: true, period: "3m" as const, stale: true, worktrees: true });
+  const r = classify(scan, ctx, { merged: true, period: "3m" as const, stale: true, gone: false, worktrees: true });
   const all = [...r.local, ...r.remote];
   assert.deepEqual([...defaultSelection(all, "origin")].sort(), ["refs/heads/feat/done", "refs/heads/feat/old", "refs/remotes/origin/feat/done"]);
   assert.deepEqual([...defaultSelection(all, "team/fork")].sort(), ["refs/heads/feat/done", "refs/heads/feat/old", "refs/remotes/team/fork/legacy"]);
@@ -107,7 +108,7 @@ test("changing cleanup rules preserves an explicit exclusion on either tab", () 
   const keep = "refs/remotes/origin/feat/done";
   const overrides = new Map([[keep, false]]);
   for (const stale of [true, false, true]) {
-    const { local, remote } = classify(scan, ctx, { merged: true, period: "3m" as const, stale, worktrees: true });
+    const { local, remote } = classify(scan, ctx, { merged: true, period: "3m" as const, stale, gone: false, worktrees: true });
     const selected = defaultSelection([...local, ...remote], "origin", overrides);
     assert.equal(selected.has(keep), false);
     assert.equal(selected.has("refs/heads/feat/done"), true);
@@ -119,15 +120,15 @@ test("squash / rebase merged branches: their own sub-rule, and only they need th
     ...scan,
     branches: [br("feat/squashed", recent, "content"), br("feat/squashed-old", old, "content"), br("feat/done", recent, true), br("origin/feat/squashed", recent, "content", "origin")],
   };
-  const all = classify(s, ctx, { merged: true, period: "3m" as const, stale: true, worktrees: true });
+  const all = classify(s, ctx, { merged: true, period: "3m" as const, stale: true, gone: false, worktrees: true });
   assert.deepEqual(view(all.local), ["feat/squashed-old", "feat/done", "feat/squashed"]);
   assert.deepEqual(all.local.map((r) => r.merged), ["content", "ancestor", "content"]);
-  const rules = { merged: true, period: "3m" as const, stale: true, worktrees: true };
+  const rules = { merged: true, period: "3m" as const, stale: true, gone: false, worktrees: true };
   assert.deepEqual(all.local.map((r) => contentOnly(r, rules)), [false, false, true]);
   assert.equal(contentOnly(all.local[0], { ...rules, stale: false }), true);
   assert.deepEqual(view(all.remote), ["origin/feat/squashed"]);
   // no base branch: nothing is merged either way
-  assert.deepEqual(classify({ ...s, base: null }, ctx, { merged: true, period: "3m" as const, stale: false, worktrees: true }), { local: [], remote: [] });
+  assert.deepEqual(classify({ ...s, base: null }, ctx, { merged: true, period: "3m" as const, stale: false, gone: false, worktrees: true }), { local: [], remote: [] });
 });
 
 test("branches in another worktree: offered with that worktree only when it can be removed and is on the scanned commit", () => {
@@ -137,7 +138,7 @@ test("branches in another worktree: offered with that worktree only when it can 
     ...ctx,
     worktrees: [wt("wt/ok"), wt("wt/moved", true, "b".repeat(40)), wt("wt/locked", false), wt("wt/twice"), wt("wt/twice")],
   };
-  const rules = { merged: true, period: "3m" as const, stale: true, worktrees: true };
+  const rules = { merged: true, period: "3m" as const, stale: true, gone: false, worktrees: true };
   const on = classify(s, c, rules).local;
   assert.deepEqual(view(on), ["wt/ok", "wt/locked:worktree", "wt/moved:worktree", "wt/twice:worktree"]);
   assert.deepEqual(on.map((r) => r.worktree), ["/w/wt/ok", null, null, null]);
@@ -153,14 +154,14 @@ test("stale periods: 3 months to 3 days, and how old a branch reads", () => {
   assert.deepEqual(ageSince(day(2026, 8, 1), now), { unit: "month", n: 4 });
   assert.deepEqual(ageSince(day(2026, 11, 15), now), { unit: "week", n: 2 });
   assert.deepEqual(ageSince(day(2026, 11, 29), now), { unit: "day", n: 3 });
-  const rules = { merged: true, stale: true, period: "1w" as const, worktrees: true };
+  const rules = { merged: true, stale: true, period: "1w" as const, gone: false, worktrees: true };
   const s: CleanupScan = { ...scan, branches: [br("feat/a", day(2026, 11, 20), false), br("feat/b", day(2026, 11, 30), false), br("feat/m", day(2026, 11, 30), true)] };
   const rows = classify(s, ctx, rules).local;
   assert.deepEqual(view(rows), ["feat/a", "feat/m"]);
   // shorter than 3 months: unmerged ones are listed but not ticked
-  assert.deepEqual([...defaultSelection(rows, "origin", undefined, "1w")], ["refs/heads/feat/m"]);
-  assert.deepEqual([...defaultSelection(rows, "origin", undefined, "3m")].sort(), ["refs/heads/feat/a", "refs/heads/feat/m"]);
-  assert.deepEqual([...defaultSelection(rows, "origin", new Map([["refs/heads/feat/a", true]]), "1w")].sort(), ["refs/heads/feat/a", "refs/heads/feat/m"]);
+  assert.deepEqual([...defaultSelection(rows, "origin", undefined, { period: "1w", gone: false })], ["refs/heads/feat/m"]);
+  assert.deepEqual([...defaultSelection(rows, "origin", undefined, { period: "3m", gone: false })].sort(), ["refs/heads/feat/a", "refs/heads/feat/m"]);
+  assert.deepEqual([...defaultSelection(rows, "origin", new Map([["refs/heads/feat/a", true]]), { period: "1w", gone: false })].sort(), ["refs/heads/feat/a", "refs/heads/feat/m"]);
 });
 
 test("remoteCopy: only the same-named, same-commit upstream on the user's own remote", () => {
@@ -196,4 +197,29 @@ test("remoteCopy: only the same-named, same-commit upstream on the user's own re
   assert.equal(copyOf("feat/base"), null, "the base branch is never a copy");
   // A remote branch is never given a copy.
   assert.equal(remoteCopy(s.branches.find((b) => b.name === "origin/feat/a")!, s, ctx, rules), null);
+});
+
+test("gone rule: local branches whose upstream was deleted, ticked even when unmerged and recent", () => {
+  const gone = (name: string, merged: boolean): CleanupBranch => ({ ...br(name, recent, merged), upstream: `refs/remotes/origin/${name}`, gone: true });
+  const s: CleanupScan = {
+    ...scan,
+    branches: [br("master", recent, true), gone("feat/pr-merged", false), gone("feat/done", true), gone("current", false), br("feat/new", recent, false)],
+  };
+  const rules = { merged: false, stale: false, gone: true, period: "1w" as const, worktrees: true };
+  const rows = classify(s, ctx, rules).local;
+  assert.deepEqual(view(rows), ["feat/done", "feat/pr-merged", "current:head"]);
+  assert.deepEqual(rows.map((r) => r.gone), [true, true, true]);
+  assert.equal(rows[0].remoteCopy, null, "a gone upstream has no remote copy to delete");
+  assert.deepEqual([...defaultSelection(rows, "origin", undefined, rules)].sort(), ["refs/heads/feat/done", "refs/heads/feat/pr-merged"]);
+  assert.deepEqual(classify(s, ctx, { ...rules, gone: false }).local, [], "off: neither merged nor stale");
+  // Off, but listed as stale under a short period: an unmerged one must be ticked by hand like any other.
+  const staleRules = { ...rules, gone: false, stale: true };
+  const staleRows = classify({ ...s, branches: [{ ...gone("feat/wip", false), time: day(2026, 11, 20) }] }, ctx, staleRules).local;
+  assert.deepEqual(view(staleRows), ["feat/wip"]);
+  assert.deepEqual([...defaultSelection(staleRows, "origin", undefined, staleRules)], []);
+  assert.deepEqual([...defaultSelection(staleRows, "origin", undefined, { ...staleRules, gone: true })], ["refs/heads/feat/wip"]);
+  // Also listed by the gone rule: not "content only", so no base guard applies.
+  const content = classify({ ...s, branches: [{ ...gone("feat/squashed", false), merged: "content" }] }, ctx, { ...rules, merged: true }).local[0];
+  assert.equal(contentOnly(content, { ...rules, merged: true }), false);
+  assert.equal(contentOnly(content, { ...rules, merged: true, gone: false }), true);
 });

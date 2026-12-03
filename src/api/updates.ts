@@ -56,6 +56,5 @@ export const updates = {
   },
   /** Pre-install re-check, signature verification, Git-op guard, install and restart. */
   install: () => invoke<UpdateInstallResult>("update_install"),
-  /** Remove any cached update package from disk. */
   clearCache: () => invoke<boolean>("update_clear_cache"),
 };

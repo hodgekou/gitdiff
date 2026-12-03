@@ -31,9 +31,7 @@ pub async fn install_cli(app: AppHandle) -> Result<String, String> {
         .map_err(|e| format!("安装命令行工具失败：{e}"))?
 }
 
-// ---------------------------------------------------------------------------------------
-// macOS / Linux
-// ---------------------------------------------------------------------------------------
+// --- macOS / Linux ---
 
 /// Marker string that identifies our launcher script (see bin/gd).
 #[cfg(unix)]
@@ -215,16 +213,13 @@ fn success_message(outcome: LinkOutcome, dest: &Path, src: &Path, on_path: bool)
     msg
 }
 
-// ---------------------------------------------------------------------------------------
-// Windows
-// ---------------------------------------------------------------------------------------
+// --- Windows ---
 
-/// Adds `$env:GITDIFF_BIN_DIR` to the user PATH unless already present. Reads and writes
-/// the raw registry value (REG_EXPAND_SZ, `%VAR%` entries kept unexpanded) instead of
-/// `[Environment]::SetEnvironmentVariable`, which would store the expanded value as
-/// REG_SZ. The directory is passed through the environment, never spliced into the
-/// script. The last two calls only exist to broadcast WM_SETTINGCHANGE so new terminals
-/// started from Explorer pick up the change. Keep in sync with windows/hooks.nsh.
+/// Adds `$env:GITDIFF_BIN_DIR` to the user PATH unless already present. Uses the raw
+/// registry value (REG_EXPAND_SZ, `%VAR%` kept unexpanded): `[Environment]::SetEnvironmentVariable`
+/// would store it expanded as REG_SZ. The directory comes via the environment, never spliced
+/// into the script. The last two calls only broadcast WM_SETTINGCHANGE so new terminals pick
+/// up the change. Keep in sync with windows/hooks.nsh.
 #[cfg(windows)]
 const ADD_TO_USER_PATH_PS1: &str = r#"$ErrorActionPreference = 'Stop'
 $d = $env:GITDIFF_BIN_DIR.TrimEnd('\')
@@ -256,8 +251,7 @@ fn install(bin_dir: &Path, _home: Option<&Path>) -> Result<String, String> {
     );
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
     let powershell = PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    // -EncodedCommand (base64 of UTF-16LE) instead of piping into `-Command -`, which
-    // runs stdin line by line and mishandles multi-line blocks.
+    // Not `-Command -`: that runs stdin line by line and mishandles multi-line blocks.
     let out = std::process::Command::new(powershell)
         .args([
             "-NoLogo",

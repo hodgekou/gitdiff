@@ -2,7 +2,7 @@
 // Mounted once (by TabBar) via <Overlays />. Strings: src/i18n/locales/settings.ts.
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
-  Code, Download, KeyRound, ExternalLink, FolderGit2, FolderOpen, Info, Keyboard, LoaderCircle, Monitor, Moon, Palette, Pencil, Plus, RefreshCw,
+  Code, Download, FileType, KeyRound, ExternalLink, FolderGit2, FolderOpen, Info, Keyboard, LoaderCircle, Monitor, Moon, Palette, Pencil, Plus, RefreshCw,
   RotateCcw, Settings2, ShieldCheck, SquareTerminal, Star, Sun, Terminal, Trash2, X, type LucideIcon,
 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -28,6 +28,8 @@ import { SETTINGS_PAGES, pageForSection, parseBoundedInt, tabKeyTarget, type Set
 import { basename } from "../lib/format";
 import { PROFILE_LINK, PROFILE_URL, SELF, SIBLINGS, displayUrl } from "../lib/products";
 import { errMsg } from "../api/git";
+import { clonePrFilterConfig, DEFAULT_PR_FILTER_CONFIG } from "../lib/prFilter";
+import PrFilterRulesEditor from "./panel/PrFilterRulesEditor";
 import type { CustomEditor, EditorInfo } from "../api/editors";
 import { LOCALES, LOCALE_NAMES, resolveLocale, useLocale, useT, type LanguageSetting } from "../i18n";
 import { m } from "../i18n/locales/settings";
@@ -208,6 +210,7 @@ const NAV_META: Record<SettingsPage, { icon: LucideIcon; label: MsgKey }> = {
   appearance: { icon: Palette, label: "navAppearance" },
   terminal: { icon: SquareTerminal, label: "navTerminal" },
   editors: { icon: Code, label: "navEditors" },
+  fileTypes: { icon: FileType, label: "navFileTypes" },
   ssh: { icon: KeyRound, label: "navSsh" },
   security: { icon: ShieldCheck, label: "navSecurity" },
   cli: { icon: Terminal, label: "navCli" },
@@ -218,8 +221,7 @@ const NAV = SETTINGS_PAGES.map((id) => ({ id, ...NAV_META[id] }));
 
 export default function SettingsDialog({ onClose }: { onClose: () => void }) {
   const t = useT(m);
-  // openSettings("general" | "editors" | "ssh" | "about") selects that page; a later request while open switches to it
-  // (`request` changes on every request, so asking for the same page again after moving away works)
+  // A request while open switches page; `request` makes asking for the same page again count too.
   const section = useOverlay((s) => s.section);
   const request = useOverlay((s) => s.request);
   const [page, setPage] = useState<SettingsPage>(() => pageForSection(section));
@@ -297,6 +299,7 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
             {page === "appearance" && <AppearancePage />}
             {page === "terminal" && <TerminalPage />}
             {page === "editors" && <EditorSettings />}
+            {page === "fileTypes" && <FileTypesPage />}
             {page === "ssh" && <SshSection />}
             {page === "security" && <SecurityPage />}
             {page === "cli" && <CliPage />}
@@ -517,6 +520,51 @@ function ShellField({ id }: { id: string }) {
       onBlur={() => commit(text)}
       onKeyDown={(e) => e.key === "Enter" && !isImeKey(e) && commit(text)}
     />
+  );
+}
+
+// ---------------------------------------------------------------- 文件类型
+/** Global file type rules (edited in place) + the repositories that override them. */
+function FileTypesPage() {
+  const t = useT(m);
+  const { global, projects, setGlobal, setProject } = useSettings(
+    useShallow((s) => ({ global: s.prFilterGlobal, projects: s.prFilterProjects, setGlobal: s.setPrFilterGlobal, setProject: s.setPrFilterProject })),
+  );
+  const reset = async () => {
+    const ok = await confirmDialog({ title: t("resetFileRules"), message: t("resetFileRulesConfirm"), okText: t("resetFileRules") });
+    if (ok) setGlobal(clonePrFilterConfig(DEFAULT_PR_FILTER_CONFIG));
+  };
+  const roots = Object.keys(projects).sort((a, b) => basename(a).localeCompare(basename(b)));
+  return (
+    <>
+      <Group
+        title={t("groupFileRules")}
+        desc={t("fileRulesDesc")}
+        aside={
+          <button className="btn btn-sm" onClick={() => void reset()}>
+            <RotateCcw size={14} />
+            {t("resetFileRules")}
+          </button>
+        }
+      >
+        <div className="set-form">
+          <PrFilterRulesEditor value={global} onChange={setGlobal} />
+        </div>
+      </Group>
+      <Group title={t("groupProjectRules")} desc={t("projectRulesDesc")}>
+        {roots.length === 0 ? (
+          <Empty icon={<FileType size={22} aria-hidden />} title={t("noProjectRules")} />
+        ) : (
+          roots.map((r) => (
+            <Item key={r} icon={<FolderGit2 size={15} />} title={<span className="ellipsis">{basename(r) || r}</span>} sub={r} tip={r}>
+              <button className="btn btn-sm" title={t("useGlobalRules")} aria-label={t("useGlobalRulesAria", { path: r })} onClick={() => setProject(r, null)}>
+                {t("useGlobalRules")}
+              </button>
+            </Item>
+          ))
+        )}
+      </Group>
+    </>
   );
 }
 

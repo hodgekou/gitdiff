@@ -12,17 +12,13 @@ export function normPath(p: string): string {
   const t = p.replace(/[\\/]+$/, "");
   return t || p;
 }
-/**
- * Windows paths (drive letter or UNC) compare without regard to separator style or case: git
- * prints `C:/x`, the OS `C:\x`, for the same folder.
- */
+/** Windows paths compare ignoring separator style and case: git prints `C:/x`, the OS `C:\x`. */
 const pathKey = (p: string) => {
   const t = normPath(p);
   return /^[A-Za-z]:[\\/]|^\\\\/.test(t) ? t.replace(/\//g, "\\").toLowerCase() : t;
 };
 export const samePath = (a: string, b: string) => pathKey(a) === pathKey(b);
 
-/** Last path component (either separator). */
 export function baseName(p: string): string {
   const t = normPath(p);
   const i = Math.max(t.lastIndexOf("/"), t.lastIndexOf("\\"));
@@ -54,16 +50,12 @@ export function familyName(info: FamilyInfo): string {
   return baseName(common || info.root);
 }
 
-/** True when the repo is a linked worktree (its own git dir is not the shared one). */
 export function isLinked(info: FamilyInfo): boolean {
   return !!info.commonDir && !!info.gitDir && !samePath(info.commonDir, info.gitDir);
 }
 
 export interface TabRun { key: string; roots: string[] }
-/**
- * Consecutive tabs of one family. The tab order stays the user's (drag & drop); a family split by a
- * drag simply shows as two runs.
- */
+/** Consecutive tabs of one family. Tab order stays the user's: a family split by a drag shows as two runs. */
 export function tabRuns(tabs: readonly string[], keyOf: (root: string) => string): TabRun[] {
   const runs: TabRun[] = [];
   for (const root of tabs) {
@@ -78,11 +70,8 @@ export function tabRuns(tabs: readonly string[], keyOf: (root: string) => string
 /** How many family colours the tab strip has (styles: `[data-hue]` in toolbar.css). */
 export const FAMILY_HUES = 6;
 
-/**
- * One colour slot per repository, for the tab strip. A repository keeps its slot across sessions
- * (it comes from its key); two repositories open at once only share a slot when there are more of
- * them than slots. `keys` is in tab order, repeats allowed.
- */
+/** One colour slot per repository, stable across sessions (hashed from its key); two open repositories
+ *  share a slot only when there are more of them than slots. `keys` is in tab order, repeats allowed. */
 export function familyHues(keys: readonly string[], slots = FAMILY_HUES): Record<string, number> {
   const out: Record<string, number> = {};
   const taken = new Set<number>();
@@ -98,10 +87,7 @@ export function familyHues(keys: readonly string[], slots = FAMILY_HUES): Record
   return out;
 }
 
-/**
- * Where a newly opened tab goes: right after the active tab when both are one family, else after the
- * family's last open tab, else at the end.
- */
+/** Where a new tab goes: after the active tab if same family, else after the family's last tab, else at the end. */
 export function insertNearFamily(tabs: readonly string[], root: string, active: string | null, keyOf: (root: string) => string): string[] {
   if (tabs.includes(root)) return [...tabs];
   const key = keyOf(root);

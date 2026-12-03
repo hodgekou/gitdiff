@@ -129,7 +129,7 @@ export function remoteNodeMenu(root: string, remote: string, fulls: string[], al
   ];
 }
 
-/** Context menu of the REMOTE section header. */
+/** Context menu of the LOCAL section header. */
 export function localSectionMenu(root: string): MenuItem[] {
   return [{ label: cm.t("openMenu"), icon: <BrushCleaning size={16} />, onClick: () => openBranchCleanup(root, "local") }];
 }

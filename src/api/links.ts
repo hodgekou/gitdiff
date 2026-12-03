@@ -7,8 +7,5 @@ import { invoke } from "@tauri-apps/api/core";
  */
 export const openLink = (id: string) => invoke<void>("open_link", { id });
 
-/**
- * Try to star this app's own GitHub repository using the local `gh` CLI (short timeout, no repo
- * argument accepted). Returns true on success; returns false on any unavailable/error/timeout case.
- */
+/** Star this app's own GitHub repo via the local `gh` CLI (short timeout, no repo argument). False on any failure. */
 export const starSelfRepo = () => invoke<boolean>("star_self_repo");

@@ -3,10 +3,7 @@
 import type { RepoState } from "../api/git";
 import { hashString } from "./hash.ts";
 
-/**
- * Signature of the inputs of `git log`: HEAD (sha + branch), every ref (full name + sha, order-independent),
- * the stashes and the refs hidden from the graph. null state = no state read yet.
- */
+/** Signature of the inputs of `git log`: HEAD, every ref (order-independent), stashes and hidden refs. */
 export function refSignature(state: RepoState | null, hidden: readonly string[] = []): string {
   if (!state) return "none";
   const refs = state.refs.map((r) => `${r.full}=${r.sha}`).sort();
@@ -20,10 +17,8 @@ export function refSignature(state: RepoState | null, hidden: readonly string[] 
   return hashString(parts.join("\u0000"));
 }
 
-/**
- * What the work status depends on besides the index / working tree (which the fs watcher reports on
- * its own): the commit HEAD points at (staged = index vs HEAD) and the in-progress operation.
- */
+/** What the work status depends on besides index / working tree (reported by the fs watcher): HEAD's
+ *  commit (staged = index vs HEAD) and the in-progress operation. */
 export function statusKey(state: RepoState | null): string {
   return state ? `${state.head.sha ?? ""}|${state.operation ?? ""}` : "none";
 }

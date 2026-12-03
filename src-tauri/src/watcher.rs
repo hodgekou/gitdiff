@@ -1,24 +1,16 @@
 //! File-system watcher: tells the frontend when refs or the working tree change so the
 //! graph and WIP panel stay live (e.g. after commands run in the terminal).
 //!
-//! Cost model:
-//! - What is watched. macOS (FSEvents) and Windows (ReadDirectoryChangesW) watch a whole
-//!   tree with one stream / handle and no per-directory setup, so the work tree is
-//!   watched recursively there (`Mode::Recursive`). On Windows a handle per top-level
-//!   directory would also keep each of them open, which gets in the way of deleting and
-//!   recreating them. Elsewhere (inotify: one watch per directory, set up by walking
-//!   the tree, capped by `max_user_watches`) the root is watched non-recursively and
-//!   every top-level directory recursively, except ignored ones without tracked files
-//!   (`node_modules/`, `target/`, `.venv/`, `dist/`, ...; `Mode::Selective`). The
-//!   top-level set is re-evaluated when a top-level directory appears or disappears,
-//!   when ignore rules change and (for tracked files in excluded directories) when the
-//!   index changes.
-//! - What an event costs. Paths under `.git` are classified by name (`classify`); only
-//!   ref / operation-state files count as ref changes, so IDE auto-fetches
-//!   (`FETCH_HEAD`), reflogs, `ORIG_HEAD`, `COMMIT_EDITMSG`, ... don't make the UI
-//!   reload refs and the graph. Work-tree paths only count if git doesn't ignore them;
-//!   `IgnoreCache` remembers ignored directories per repository, so a build writing
-//!   into `target/` asks `git check-ignore` once instead of every 350 ms batch.
+//! - macOS (FSEvents) and Windows (ReadDirectoryChangesW) watch a whole tree with one
+//!   stream / handle, so the work tree is watched recursively (`Mode::Recursive`); on
+//!   Windows a handle per top-level directory would also block deleting / recreating
+//!   them. inotify needs one watch per directory (capped by `max_user_watches`), so
+//!   elsewhere the root is watched non-recursively and each top-level directory
+//!   recursively, except ignored ones without tracked files (`Mode::Selective`).
+//! - Only ref / operation-state files under `.git` count as ref changes (`classify`), so
+//!   auto-fetches (`FETCH_HEAD`), reflogs, ... don't reload the graph. Work-tree paths
+//!   count only if not ignored; `IgnoreCache` makes a build writing into `target/` cost
+//!   one `git check-ignore` instead of one per batch.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -50,7 +42,6 @@ pub(crate) struct RepoChanged {
     files: bool,
 }
 
-/// What one batch of events amounts to (the flags of `RepoChanged`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Changes {
     refs: bool,
@@ -58,7 +49,6 @@ struct Changes {
     files: bool,
 }
 
-/// Receives change notifications (the `repo-changed` event in the app).
 pub(crate) type Emit = Box<dyn Fn(RepoChanged) + Send>;
 
 /// How the work tree is watched (see the module docs).
@@ -142,12 +132,10 @@ fn ancestors(rel: &str) -> impl Iterator<Item = &str> {
     rel.match_indices('/').map(move |(i, _)| &rel[..i])
 }
 
-/// Per-repository knowledge about ignored directories, so changes under them (build
-/// output, dependency folders) are dropped without running git. Ignore rules can't
-/// re-include anything inside an ignored directory, so every *untracked* path below one
-/// is ignored too; tracked files there (`git add -f`) still count and are remembered
-/// per directory. Cleared when ignore rules may have changed (.gitignore, info/exclude,
-/// config); the tracked lists are refreshed after index changes.
+/// Per-repository ignored directories, so changes under them are dropped without
+/// running git. Ignore rules can't re-include anything inside an ignored directory, so
+/// every *untracked* path below one is ignored too; tracked files there (`git add -f`)
+/// still count and are remembered per directory.
 #[derive(Default)]
 pub(crate) struct IgnoreCache {
     /// Ignored directories (topmost known, repo-relative) -> tracked files below them.
@@ -156,7 +144,7 @@ pub(crate) struct IgnoreCache {
     not_ignored: HashSet<String>,
     /// The index changed since the tracked lists were read.
     tracked_stale: bool,
-    /// git processes run, for tests and diagnostics.
+    /// git processes run (for tests).
     pub(crate) git_calls: usize,
 }
 
@@ -201,7 +189,7 @@ impl IgnoreCache {
         (files.len() <= MAX_TRACKED_IN_IGNORED).then_some(files)
     }
 
-    /// Cache `dirs` (topmost ignored directories) with the tracked files below them.
+    /// `dirs`: topmost ignored directories.
     fn cache_ignored(&mut self, root: &Path, dirs: Vec<String>) {
         if dirs.is_empty() {
             return;
@@ -223,8 +211,6 @@ impl IgnoreCache {
         self.ignored.extend(map);
     }
 
-    /// Re-read the tracked files below the cached ignored directories if the index
-    /// changed since.
     fn ensure_tracked_fresh(&mut self, root: &Path) {
         if std::mem::take(&mut self.tracked_stale) && !self.ignored.is_empty() {
             let dirs: Vec<String> = self.ignored.drain().map(|(d, _)| d).collect();
@@ -268,9 +254,8 @@ impl IgnoreCache {
         Some(ignored)
     }
 
-    /// True if any of `rels` (repo-relative paths) is not ignored by git, i.e. the change
-    /// can affect `git status`. Changes under ignored directories must not cause refresh
-    /// storms during builds. Errs on the side of "changed" when git can't tell.
+    /// True if any of `rels` (repo-relative paths) is not ignored by git. Errs on the side
+    /// of "changed" when git can't tell.
     pub(crate) fn any_unignored(&mut self, root: &Path, rels: &[String]) -> bool {
         if rels.is_empty() {
             return false;
@@ -355,13 +340,11 @@ impl IgnoreCache {
     }
 }
 
-/// True if any of `rels` is not ignored by git (one-off, without a cache).
 #[cfg(test)]
 pub(crate) fn any_unignored(root: &Path, rels: &[String]) -> bool {
     IgnoreCache::default().any_unignored(root, rels)
 }
 
-/// What a changed path means for the UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Class {
     /// Irrelevant (object store, locks, reflogs, FETCH_HEAD, hooks, ...).
@@ -377,12 +360,10 @@ enum Class {
     /// A working-tree path: matters unless ignored.
     Worktree,
     /// The worktree registry (`<common>/worktrees/<name>`, its `gitdir` and `locked`
-    /// files): a worktree may have been added, removed, moved, locked or unlocked.
-    /// Counts as a ref change if `registry_snapshot` really differs.
+    /// files). Counts as a ref change if `registry_snapshot` really differs.
     Registry,
 }
 
-/// True for the registry paths inside a common git dir (`rel` relative to it).
 fn is_registry_path(rel: &str) -> bool {
     let mut parts = rel.split('/');
     parts.next() == Some("worktrees")
@@ -393,9 +374,8 @@ fn is_registry_path(rel: &str) -> bool {
 }
 
 /// The registered linked worktrees: (name, locked, contents of `gitdir`), sorted.
-/// Comparing snapshots keeps directory events that some platforms report whenever a
-/// file inside `worktrees/<name>` is replaced (another worktree's index) from counting
-/// as changes.
+/// Comparing snapshots filters the directory events some platforms report whenever a
+/// file inside `worktrees/<name>` is replaced (another worktree's index).
 fn registry_snapshot(dir: &Path) -> Vec<(String, bool, Vec<u8>)> {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -444,9 +424,7 @@ fn classify_git_path(rel: &str, shared: bool) -> Class {
         "HEAD" | "MERGE_HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD" | "BISECT_LOG"
         | "SQUASH_MSG" => Class::Refs,
         _ if under("rebase-merge") || under("rebase-apply") || under("sequencer") => Class::Refs,
-        // FETCH_HEAD, ORIG_HEAD, AUTO_MERGE, COMMIT_EDITMSG, MERGE_MSG, description,
-        // gc.pid / gc.log, logs/** (but the stash's), hooks/**, info/** (but exclude),
-        // rr-cache/**, objects/**, modules/**, lfs/**, worktrees/**, ...
+        // FETCH_HEAD, ORIG_HEAD, COMMIT_EDITMSG, logs/**, objects/**, modules/**, ...
         _ => Class::Noise,
     }
 }
@@ -490,7 +468,7 @@ fn common_dir(root: &Path, git_dir: &Path) -> Option<PathBuf> {
     (common != git_dir && common.is_dir()).then_some(common)
 }
 
-/// Top-level directories of the work tree (not following symlinks), without `.git`.
+/// Not following symlinks.
 fn top_level_dirs(root: &Path) -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(root) else {
         return Vec::new();
@@ -508,7 +486,6 @@ fn top_level_dirs(root: &Path) -> Vec<String> {
 /// Top-level directories in `Mode::Selective`.
 #[derive(Default)]
 struct TopLevel {
-    /// Watched recursively.
     watched: HashSet<String>,
     /// Not watched: ignored, no tracked files.
     excluded: HashSet<String>,
@@ -542,7 +519,6 @@ impl Handler {
                     self.sync_top_level();
                 }
                 self.registry = registry_snapshot(&self.registry_dir);
-                // Nobody knows what changed: files may have.
                 self.send(Changes {
                     refs: true,
                     worktree: true,
@@ -569,7 +545,6 @@ impl Handler {
         });
     }
 
-    /// What one batch changed: refs, working tree / index, unignored files.
     fn process(&mut self, paths: &[PathBuf]) -> Changes {
         let (mut refs, mut worktree, mut rules, mut index) = (false, false, false, false);
         let mut registry = false;
@@ -639,8 +614,7 @@ impl Handler {
         }
     }
 
-    /// Run `f` on the watcher (None before the debouncer was registered or after the
-    /// repository was unwatched).
+    /// No-op before the debouncer is registered or after the repository was unwatched.
     fn with_watcher(&self, f: impl FnOnce(&mut dyn notify_debouncer_mini::notify::Watcher)) {
         if let Some(d) = self.debouncer.get().and_then(Weak::upgrade) {
             if let Ok(mut d) = d.lock() {
@@ -773,11 +747,9 @@ pub(crate) fn start(
         if mode == Mode::Selective || !git_dir.starts_with(&root) {
             w.push((git_dir.clone(), RecursiveMode::Recursive));
         }
-        // Linked worktree: shared refs live in the common dir. Not recursively over all
-        // of it (objects/): its top level (packed-refs, config), refs/ recursively, the
-        // stash reflog, info/exclude and the worktree registry (worktrees/: recursive
-        // for the `locked` files; other worktrees' own state there is classified as
-        // noise). The main worktree sees the registry through its git dir.
+        // Linked worktree: shared refs live in the common dir. Watch only the parts that
+        // matter, not objects/ (worktrees/ recursively for the `locked` files; other
+        // worktrees' own state there is noise).
         if let Some(common) = common.as_deref() {
             if !common.starts_with(&root) || mode == Mode::Selective {
                 w.push((common.to_path_buf(), RecursiveMode::NonRecursive));
@@ -816,8 +788,6 @@ pub(crate) fn start(
     Ok(shared)
 }
 
-/// Async: setting up watches and asking git about the repository must not block the
-/// main thread.
 #[tauri::command(async)]
 pub fn watch_repo(
     app: AppHandle,

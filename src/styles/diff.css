@@ -1,5 +1,4 @@
-/* Diff view (center pane): header, toolbar, virtualized diff / file / blame rows, history.
-   Uses the global tokens from app.css so it follows light & dark themes. */
+/* Diff view (center pane): header, toolbar, virtualized diff / file / blame rows, history. */
 
 .dv { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); }
 
@@ -233,6 +232,5 @@
   background: color-mix(in srgb, var(--danger) 22%, var(--bg)); color: var(--danger); unicode-bidi: isolate;
 }
 
-/* Select All in a code pane (see components/selectAll.ts): the text sits in a hidden textarea, the pane
-   draws the selection over every rendered row's code. */
+/* Select All in a code pane (components/selectAll.ts): the pane draws the selection itself. */
 .dv-allsel .dv-code { background: var(--bg-selected); }

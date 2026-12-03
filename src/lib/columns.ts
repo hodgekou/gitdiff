@@ -10,8 +10,6 @@
 //   all lanes up to AUTO_GRAPH_CAP (further only as far as the lanes need at the compressed lane
 //   width). A user-set width is never grown; if it is narrower than the lanes need, the renderer
 //   compresses lanes and then clips them (fade + "+N" marker).
-// - After a drag, `settleColumns` persists every auto-narrowed width, so the layout the user saw while
-//   dragging stays put on release (otherwise the shrink order could immediately undo the drag).
 import { DEFAULTS, type Columns } from "./settingsSchema.ts";
 
 export type ColKey = keyof Columns;
@@ -100,10 +98,9 @@ export function fitColumns({ user, width, graphNeeded, graphCompressed, active =
 }
 
 /**
- * Widths to persist when a drag ends: the dragged column's effective width, plus every column the
- * fit narrowed, so the released layout is exactly the one shown during the drag. Columns the fit
- * didn't touch keep their stored value (in particular an auto graph stays auto), and so do hidden
- * columns (their 0 is not a width the user chose).
+ * Widths to persist when a drag ends: the dragged column plus every column the fit narrowed, so the
+ * released layout is exactly the one shown during the drag (otherwise the shrink order could undo the
+ * drag). Untouched columns keep their stored value (an auto graph stays auto), and so do hidden ones.
  */
 export function settleColumns(user: Columns, fitted: Columns, base: Columns, active: ColKey, hidden: readonly ColKey[] = []): Columns {
   const out = { ...user };

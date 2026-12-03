@@ -1,6 +1,5 @@
 /* Pull Requests UI: sidebar rows, compact PR header bar, PR Info overlay drawer,
-   right-panel file type filter card, and Global/Project filter settings dialog.
-   Uses only theme tokens from app.css so both Light and Dark themes render cleanly. */
+   right-panel file type filter card, and Global/Project filter settings dialog. */
 
 /* ---- Sidebar PR section ---- */
 .pr-states {

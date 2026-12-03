@@ -1,7 +1,6 @@
-// Settings shape, defaults and validation of what was persisted (pure: no React / Tauri, unit-tested).
-// Persisted data may come from an older version, a newer version, or be hand-edited / corrupted:
-// every field is type- and range-checked and falls back to its default, so a bad value can never
-// crash a consumer (e.g. `hiddenRefs: null` used to break every log refresh).
+// Settings shape, defaults and validation of what was persisted (pure, unit-tested).
+// Persisted data may be from another version, hand-edited or corrupted: every field is type- and
+// range-checked and falls back to its default, so a bad value can never crash a consumer.
 import type { CustomEditor } from "../api/editors";
 import { m } from "../i18n/locales/lib.ts";
 import { cleanHiddenColumns, type GraphColumn } from "./worktree.ts";
@@ -13,13 +12,11 @@ import {
 } from "./prFilter.ts";
 
 export type Theme = "system" | "light" | "dark";
-/** UI language: follow the OS, or a fixed locale. */
 export type Language = "system" | "zh-CN" | "en";
-/** Diff layout: one column (unified) or old / new side by side. */
 export type DiffLayout = "unified" | "split";
 /** What a diff shows: only the changed hunks (with context lines), or the whole file. */
 export type DiffRange = "hunks" | "full";
-/** Everything that decides how a diff is rendered (layout and range are independent). */
+/** How a diff is rendered (layout and range are independent). */
 export interface DiffMode {
   layout: DiffLayout;
   range: DiffRange;
@@ -53,6 +50,12 @@ export interface Settings {
   sidebarCounts: boolean;
   rightWidth: number;
   terminalHeight: number;
+  /** share of the WIP panel's file area taken by Unstaged Files (the rest is Staged Files) */
+  wipSplit: number;
+  /** height of the commit box's Description field, px */
+  commitDescHeight: number;
+  /** commit box folded down to its header */
+  commitBoxCollapsed: boolean;
   recent: string[]; // repo roots, most recent first
   openTabs: string[];
   activeTab: string | null;
@@ -68,13 +71,12 @@ export interface Settings {
   repoEditors: Record<string, string>;
   /** user-defined editors (Settings → 编辑器 / IDE) */
   customEditors: CustomEditor[];
-  /** global default PR file type filter settings */
   prFilterGlobal: PrFilterConfig;
   /** repo root -> project-specific PR file type filter override (absent = inherit global) */
   prFilterProjects: Record<string, PrFilterConfig>;
-  /** whether this app's own GitHub repository has been starred via one-click gh star */
+  /** this app's own GitHub repo was starred via one-click `gh` star */
   starredSelf: boolean;
-  /** automatically check for updates and pre-download compatible releases in the background */
+  /** check for updates and pre-download them in the background */
   autoUpdate: boolean;
 }
 
@@ -97,6 +99,9 @@ export const DEFAULTS: Settings = {
   sidebarCounts: false,
   rightWidth: 380,
   terminalHeight: 260,
+  wipSplit: 0.5,
+  commitDescHeight: 64,
+  commitBoxCollapsed: false,
   recent: [],
   openTabs: [],
   activeTab: null,
@@ -114,7 +119,7 @@ export const DEFAULTS: Settings = {
   autoUpdate: true,
 };
 
-// ---------------------------------------------------------------- editors
+// Editors
 export const CUSTOM_PREFIX = "custom:";
 export const DEFAULT_EDITOR_ARGS = ["{path}"];
 const MAX_EDITOR_ID = 200;
@@ -180,11 +185,7 @@ function strList(v: unknown, max = 500): string[] {
   return out.slice(0, max);
 }
 
-/**
- * Validate / migrate a parsed settings object (anything) into a complete, well-typed Settings.
- * Fields of older versions that no longer exist (e.g. the GitHub account binding's `defaultAccount`,
- * `accountProfiles`, `accountDefaultExcluded`, `accountSuggestDismissed`) are simply dropped.
- */
+/** Validate / migrate a parsed settings object (anything) into a complete Settings; unknown fields are dropped. */
 export function migrateSettings(raw: unknown): Settings {
   const p = isObj(raw) ? raw : {};
   const d = DEFAULTS;
@@ -242,6 +243,9 @@ export function migrateSettings(raw: unknown): Settings {
     sidebarCounts: bool(p.sidebarCounts, d.sidebarCounts),
     rightWidth: num(p.rightWidth, d.rightWidth, 280, 720),
     terminalHeight: num(p.terminalHeight, d.terminalHeight, 120, 800),
+    wipSplit: num(p.wipSplit, d.wipSplit, 0.1, 0.9),
+    commitDescHeight: num(p.commitDescHeight, d.commitDescHeight, 40, 1200, true),
+    commitBoxCollapsed: bool(p.commitBoxCollapsed, d.commitBoxCollapsed),
     recent: strList(p.recent, 20),
     openTabs: strList(p.openTabs, 100),
     activeTab: typeof p.activeTab === "string" && p.activeTab ? p.activeTab : null,
@@ -260,7 +264,7 @@ export function migrateSettings(raw: unknown): Settings {
   };
 }
 
-/** Parse the stored JSON text (null / garbage -> defaults). */
+/** null / garbage -> defaults. */
 export function parseSettings(text: string | null): Settings {
   if (!text) return migrateSettings({});
   try {

@@ -19,7 +19,6 @@ const EMPTY: WorktreeInfo[] = [];
 /** Worktrees of the repository `root` belongs to (empty: no linked worktrees, or not loaded yet). */
 export const worktreesOf = (root: string): WorktreeInfo[] => repos().repos[root]?.state?.worktrees ?? EMPTY;
 
-/** The open tab showing `path`, if any. */
 export function tabOf(path: string): string | null {
   return repos().tabs.find((t) => samePath(t, path)) ?? null;
 }
@@ -60,7 +59,7 @@ export async function goToWorktree(root: string, wt: WorktreeInfo): Promise<void
   else await useRepos.getState().openRepo(wt.path);
 }
 
-// ---------------------------------------------------------------- add
+// --- add
 const BAD_BRANCH = /[\s~^:?*[\\]|\.\.|@\{|^[-/.]|[/.]$|\.lock$/;
 
 /**
@@ -127,7 +126,7 @@ export async function addWorktree(root: string, from: { branch?: RefInfo; sha?: 
   return true;
 }
 
-// ---------------------------------------------------------------- remove
+// --- remove
 /** One removal at a time per worktree (a double click must not start two). */
 const removing = new Set<string>();
 
@@ -212,7 +211,7 @@ export async function removeWorktree(root: string, wt: WorktreeInfo): Promise<bo
   }
 }
 
-// ---------------------------------------------------------------- lock / unlock
+// --- lock / unlock
 async function simple(root: string, fn: () => Promise<unknown>, success: string): Promise<boolean> {
   try {
     await ops.trackGlobalGitOp("Worktree", fn);
@@ -242,7 +241,7 @@ export function unlockWorktree(root: string, wt: WorktreeInfo): Promise<boolean>
   return simple(root, () => git.action(runnerFor(root), { type: "worktreeUnlock", path: wt.path }), m.t("unlocked", { name: baseName(wt.path) }));
 }
 
-// ---------------------------------------------------------------- missing directories
+// --- missing directories
 /** Remove git's entries of worktrees whose directory is gone (`git worktree prune`). Branches stay. */
 export async function pruneWorktrees(root: string): Promise<boolean> {
   const n = worktreesOf(root).filter((w) => w.prunable).length;

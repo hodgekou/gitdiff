@@ -1,6 +1,5 @@
-// Center-pane body while viewing a Pull Request: shows an animated remote-fetching
-// transition while the PR's commits and diff are pulled locally, a retryable error state
-// if fetching fails, or the PR's DiffView once ready (with a slim top bar on refresh).
+// Center pane while viewing a Pull Request: a fetching state while its commits and diff are pulled,
+// a retryable error, or the PR's DiffView once ready (slim top bar on refresh).
 import { AlertCircle, ArrowRight, CloudDownload, ExternalLink, RefreshCw } from "lucide-react";
 import { openLink } from "../../api/links";
 import { useRepos } from "../../store/repo";
@@ -33,8 +32,7 @@ export default function PrCenterBody({
   const fetchError = repoPr?.fetchError[number] ?? null;
   const remoteName = repoPr?.remote?.remote ?? fallbackRemote;
 
-  // Initial fetch (or switching to an unfetched PR): replace the previous CommitGraph / DiffView
-  // immediately with a clear animated fetching state instead of leaving stale content on screen.
+  // Initial fetch (or an unfetched PR): show the fetching state at once instead of stale content.
   if (!diff && !fetchError) {
     return (
       <div className="pr-center-body">

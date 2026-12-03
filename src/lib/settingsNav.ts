@@ -1,23 +1,17 @@
 // Settings dialog navigation + field parsing (pure: no React / Tauri, unit-tested).
 
 /** Pages of the settings dialog, in nav order. */
-export const SETTINGS_PAGES = ["general", "appearance", "terminal", "editors", "ssh", "security", "cli", "shortcuts", "about"] as const;
+export const SETTINGS_PAGES = ["general", "appearance", "terminal", "editors", "fileTypes", "ssh", "security", "cli", "shortcuts", "about"] as const;
 export type SettingsPage = (typeof SETTINGS_PAGES)[number];
 
 const isPage = (v: string): v is SettingsPage => (SETTINGS_PAGES as readonly string[]).includes(v);
 
-/**
- * Page to show for an `openSettings(section)` request. Sections ("general", "editors", "ssh", "about") share
- * their page's id; anything unknown or missing opens the first page.
- */
+/** Page for an `openSettings(section)` request (sections share their page's id); unknown → first page. */
 export function pageForSection(section: string | null | undefined): SettingsPage {
   return section && isPage(section) ? section : SETTINGS_PAGES[0];
 }
 
-/**
- * Roving focus in a vertical tablist: index to move to for a key, or null when the key is not a
- * navigation key. Arrows wrap around; Home / End jump to the ends.
- */
+/** Roving focus in a vertical tablist: index to move to for `key`, or null when it isn't a navigation key. */
 export function tabKeyTarget(index: number, key: string, count: number): number | null {
   if (count <= 0) return null;
   switch (key) {

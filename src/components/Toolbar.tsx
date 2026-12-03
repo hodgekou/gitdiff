@@ -44,7 +44,6 @@ const PULL_LABELS = {
   rebase: "pullRebase",
 } as const satisfies Record<PullMode, string>;
 
-/** Open a menu right below an element. */
 function menuBelow(el: HTMLElement, items: MenuItem[]) {
   const r = el.getBoundingClientRect();
   showMenu({ clientX: r.left, clientY: r.bottom + 2 }, items);

@@ -12,35 +12,16 @@ import {
   RefreshCw,
   Settings,
 } from "lucide-react";
-import {
-  analyzePrFiles,
-  cycleChip,
-  FILE_ROLES,
-  isFilterActive,
-  matchesPrFilter,
-  type FileRole,
-  type PrFilterState,
-} from "../../lib/prFilter";
+import { analyzePrFiles, cycleChip, isFilterActive, matchesPrFilter, type PrFilterState } from "../../lib/prFilter";
 import { splitPath } from "../../lib/format";
 import { useRepos } from "../../store/repo";
 import { useSettings } from "../../store/settings";
 import { usePrStore } from "../../store/pr";
 import PrFilterSettingsDialog from "./PrFilterSettingsDialog";
+import RoleChips from "./RoleChips";
 import { useT } from "../../i18n";
 import { m } from "../../i18n/locales/pr";
 import "../../styles/pr.css";
-
-const ROLE_LABELS: Record<
-  FileRole,
-  "roleSource" | "roleTest" | "roleMock" | "roleGenerated" | "roleConfig" | "roleDocs"
-> = {
-  source: "roleSource",
-  test: "roleTest",
-  mock: "roleMock",
-  generated: "roleGenerated",
-  config: "roleConfig",
-  docs: "roleDocs",
-};
 
 export default function PrPanel({ root, number }: { root: string; number: number }) {
   const t = useT(m);
@@ -276,25 +257,11 @@ export default function PrPanel({ root, number }: { root: string; number: number
             </div>
 
             <div className="pr-flt-label">{t("roleHeading")}</div>
-            <div className="pr-chips">
-              {FILE_ROLES.filter((r) => (summary.roleCounts[r] ?? 0) > 0).map((role) => {
-                const st = filterState.role[role];
-                return (
-                  <button
-                    key={role}
-                    className={`pr-chip${st === 1 ? " inc" : st === -1 ? " exc" : ""}`}
-                    onClick={() =>
-                      setFilter(root, number, { ...filterState, role: cycleChip(filterState.role, role) })
-                    }
-                  >
-                    {st === 1 && <Check size={11} />}
-                    {st === -1 && <span>⊘</span>}
-                    <span>{t(ROLE_LABELS[role])}</span>
-                    <span className="pr-chip-cnt">{summary.roleCounts[role]}</span>
-                  </button>
-                );
-              })}
-            </div>
+            <RoleChips
+              counts={summary.roleCounts}
+              state={filterState.role}
+              onChange={(role) => setFilter(root, number, { ...filterState, role })}
+            />
 
             <div className="pr-flt-label">{t("extHeading")}</div>
             <div className="pr-chips">

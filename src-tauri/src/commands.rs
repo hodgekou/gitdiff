@@ -23,14 +23,12 @@ where
         .map_err(|e| e.to_string())?
 }
 
-/// Used with `-z`: every field is NUL-terminated (fields can't contain NUL), so a
-/// record is always exactly `LOG_FIELDS` tokens, whatever bytes names / subjects hold.
+/// Used with `-z`: fields are NUL-terminated, so a record is always `LOG_FIELDS` tokens
+/// whatever bytes names / subjects hold.
 const LOG_FORMAT: &str = "%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s";
 const LOG_FIELDS: usize = 9;
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
+// ---- Types ----
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -116,14 +114,11 @@ pub struct RepoState {
     submodules: Vec<String>,
     user_name: Option<String>,
     user_email: Option<String>,
-    /// Every worktree of the repository, main first. Empty when there are no linked
-    /// worktrees (see `repo_state_sync`).
+    /// Every worktree, main first; empty when there are no linked worktrees.
     worktrees: Vec<WorktreeInfo>,
 }
 
-/// A commit of the graph (`Commit` in src/api/git.ts), borrowing every string from
-/// git's output: `log` serializes straight from that buffer, with no per-commit
-/// allocations and no intermediate `Vec` (see `log_json`).
+/// A graph commit (`Commit` in src/api/git.ts), borrowing from git's output.
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Commit<'a> {
@@ -208,14 +203,13 @@ pub struct DiffRequest {
     parent: Option<String>, // commit kind: parent sha, None = root, "EMPTY" = empty tree
     context: u32,
     ignore_whitespace: bool,
-    /// Soft output limit in bytes (clamped to `MAX_DIFF`, the default): more output is
-    /// not read and the result is `too_large`.
+    /// Soft output limit in bytes (clamped to `MAX_DIFF`, the default); beyond it the
+    /// result is `too_large`.
     #[serde(default)]
     max_bytes: Option<f64>,
 }
 
 impl DiffRequest {
-    /// The effective output limit.
     fn limit(&self) -> usize {
         match self.max_bytes {
             Some(n) if n.is_finite() && n >= 0.0 => (n.min(MAX_DIFF as f64)) as usize,
@@ -271,13 +265,9 @@ pub struct HistoryEntry {
     status: String,
 }
 
-// ---------------------------------------------------------------------------
-// Parsing helpers
-// ---------------------------------------------------------------------------
+// ---- Parsing helpers ----
 
-/// Parse `git log -z --format=LOG_FORMAT` output: NUL-separated fields, `LOG_FIELDS`
-/// per commit (the last field of a record is followed by git's `-z` record NUL).
-/// Lazy: commits borrow from `out`.
+/// Parse `git log -z --format=LOG_FORMAT` output. Lazy: commits borrow from `out`.
 fn parse_log(out: &str) -> impl Iterator<Item = Commit<'_>> {
     let out = out.strip_suffix('\0').unwrap_or(out);
     let mut toks = out.split('\0').filter(|_| !out.is_empty());
@@ -301,8 +291,7 @@ fn parse_log(out: &str) -> impl Iterator<Item = Commit<'_>> {
     })
 }
 
-/// Serializes the commits of a `git log` output as a JSON array, without collecting
-/// them first.
+/// Serializes `git log` output as a JSON array without collecting the commits first.
 struct LogJson<'a>(&'a str);
 
 impl Serialize for LogJson<'_> {
@@ -311,7 +300,6 @@ impl Serialize for LogJson<'_> {
     }
 }
 
-/// Parse `--name-status -z` output.
 fn parse_name_status_z(out: &str) -> Vec<FileChange> {
     let mut res = Vec::new();
     let mut it = out.split('\0').filter(|s| !s.is_empty());
@@ -383,9 +371,8 @@ fn canonical(p: &Path) -> PathBuf {
         .unwrap_or_else(|_| native_separators(v::simplify(p.to_path_buf())))
 }
 
-/// A path that cannot be canonicalized (its directory is gone) still gets the
-/// platform's separators: git prints `C:/x/y` on Windows, canonical paths are `C:\x\y`,
-/// and the two must compare equal as strings in the UI.
+/// For paths that can't be canonicalized: git prints `C:/x/y` on Windows, canonical
+/// paths are `C:\x\y`, and the two must compare equal as strings in the UI.
 fn native_separators(p: PathBuf) -> PathBuf {
     if cfg!(windows) {
         // `/` is never part of a file name on Windows
@@ -502,8 +489,8 @@ fn parse_worktrees(out: &str, nul: bool) -> Vec<WorktreeInfo> {
 /// time `-z` fails and the plain form succeeds.
 static WORKTREE_LIST_Z: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// Every worktree of the repository `repo` (a canonical root) belongs to, in git's
-/// order: the main worktree first, then the linked ones sorted by path.
+/// Every worktree of `repo`'s repository (`repo`: a canonical root) in git's order:
+/// main first, then linked ones sorted by path.
 fn list_worktrees(repo: &Path) -> CmdResult<Vec<WorktreeInfo>> {
     use std::sync::atomic::Ordering;
     let z = WORKTREE_LIST_Z.load(Ordering::Relaxed).then(|| {
@@ -528,17 +515,15 @@ fn list_worktrees(repo: &Path) -> CmdResult<Vec<WorktreeInfo>> {
     Ok(list)
 }
 
-/// True if `<common>/worktrees` has entries, i.e. linked worktrees are registered
-/// (their directories may be gone: those are the prunable ones).
+/// True if linked worktrees are registered (their directories may be gone).
 fn has_linked_worktrees(common: &Path) -> bool {
     std::fs::read_dir(common.join("worktrees")).is_ok_and(|mut d| d.next().is_some())
 }
 
-/// Root of the main worktree: next to the common dir when that is a `.git` directory.
-/// Otherwise (separate git dir, submodule, bare repository): `repo` itself when it is
-/// the main worktree (`gd`, its git dir, is the common dir), else what git lists first.
-/// None for a bare repository, and when git can only name the git dir (a linked
-/// worktree of a repository with a separate git dir and no `core.worktree`).
+/// Root of the main worktree: the parent of a `.git` common dir; otherwise `repo` when
+/// it is the main worktree (its git dir `gd` is the common dir), else git's first entry.
+/// None for a bare repository, or when git only names the git dir (linked worktree of a
+/// separate-git-dir repository without `core.worktree`).
 fn main_root(repo: &Path, gd: &Path, common: &Path) -> Option<PathBuf> {
     if common.file_name().is_some_and(|n| n == ".git") {
         return common.parent().map(Path::to_path_buf);
@@ -567,7 +552,6 @@ fn empty_tree(repo: &Path) -> Result<String, String> {
         .map(|s| s.trim().to_string())
 }
 
-/// True if the index has unmerged entries.
 fn has_unmerged(repo: &Path) -> bool {
     git::try_run(repo, &["ls-files", "-u", "-z"]).is_some_and(|s| !s.is_empty())
 }
@@ -590,8 +574,7 @@ fn operation_in_progress(repo: &Path, gd: &Path) -> Option<&'static str> {
     if gd.join("REVERT_HEAD").exists() {
         return Some("revert");
     }
-    // A multi-commit cherry-pick / revert stopped between commits (e.g. after a
-    // conflict was committed): the sequencer still has work queued.
+    // A multi-commit cherry-pick / revert stopped between commits: work still queued.
     if let Ok(todo) = std::fs::read_to_string(gd.join("sequencer").join("todo")) {
         let first = todo
             .lines()
@@ -615,9 +598,7 @@ fn operation_in_progress(repo: &Path, gd: &Path) -> Option<&'static str> {
     None
 }
 
-// ---------------------------------------------------------------------------
-// Repository / read commands
-// ---------------------------------------------------------------------------
+// ---- Repository / read commands ----
 
 #[tauri::command]
 pub async fn resolve_repo(path: String) -> CmdResult<RepoInfo> {
@@ -711,10 +692,8 @@ pub struct RemoteUrls {
 }
 
 /// What git's config holds for one remote. A key is editable only when the repository's
-/// own config file is the single source of at most one value: `git remote set-url`
-/// and `git config --local` cannot change values that come from an included, global
-/// or per-worktree file, and with several values there is no telling which one a
-/// single text field stands for.
+/// own config file is the sole source of at most one value: `git remote set-url` can't
+/// change included / global / per-worktree values, and several values are ambiguous.
 struct RemoteConfig {
     url: Vec<String>,
     push_url: Vec<String>,
@@ -819,9 +798,8 @@ pub async fn remote_urls(repo: String, name: String) -> CmdResult<RemoteUrls> {
     .await
 }
 
-/// An existing remote whose name equals `name` ignoring case, other than `except`.
-/// Two such remotes share `refs/remotes/<name>/` on the case-insensitive file systems
-/// macOS and Windows use by default, so they are never created.
+/// An existing remote other than `except` whose name equals `name` ignoring case: two
+/// such remotes would share `refs/remotes/<name>/` on case-insensitive file systems.
 fn remote_name_clash(
     repo: &Path,
     name: &str,
@@ -835,10 +813,9 @@ fn remote_name_clash(
         .map(str::to_string))
 }
 
-/// `git remote rename`, which also moves refs/remotes/<old>/* and the upstream of local
-/// branches. A change of case only (`origin` -> `Origin`) goes through a temporary
-/// name: done directly, git fails on a case-insensitive file system after it has
-/// already renamed the config section, leaving branches without their upstream.
+/// `git remote rename`. A case-only change (`origin` -> `Origin`) goes through a
+/// temporary name: done directly, git fails on a case-insensitive file system after
+/// renaming the config section, leaving branches without their upstream.
 fn rename_remote(repo: &Path, old: &str, new: &str) -> Result<(), String> {
     if old.to_lowercase() != new.to_lowercase() {
         return git::run_verbose(repo, &["remote", "rename", old, new]).map(|_| ());
@@ -974,14 +951,11 @@ fn parse_ref_line(line: &str) -> Option<RefInfo> {
     })
 }
 
-/// `for-each-ref` format for `parse_ref_line`. `%(upstream:track)` (ahead / behind per
-/// tracking branch) is most of the command's cost, but measured at ~35 ms for 150
-/// tracking branches on a 20k-commit repository, so it stays (the UI shows it on every
-/// branch).
+/// `for-each-ref` format for `parse_ref_line`. `%(upstream:track)` is most of the cost
+/// (~35 ms for 150 tracking branches, 20k commits) but the UI shows it on every branch.
 const REF_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(HEAD)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(if:equals=refs/tags)%(refname:rstrip=-2)%(then)%(creatordate:unix)%(end)";
 
-/// user.name / user.email / remote names from one `git config -z --get-regexp` (instead
-/// of `git config user.name`, `git config user.email` and `git remote`).
+/// user.name / user.email / remote names from one `git config -z --get-regexp` process.
 #[derive(Default, Debug, PartialEq)]
 struct ConfigInfo {
     user_name: Option<String>,
@@ -992,9 +966,8 @@ struct ConfigInfo {
 
 const CONFIG_REGEXP: &str = r"^(user\.(name|email)$|remote\..+\.)";
 
-/// Parse `git config -z --get-regexp CONFIG_REGEXP`: `key\nvalue\0` per entry, `key\0`
-/// for a key without value. Like `git config <key>`, the last value wins, and a last
-/// entry without value (which `git config <key>` rejects) gives None.
+/// Parse `git config -z --get-regexp CONFIG_REGEXP` (`key\nvalue\0`, or `key\0` without
+/// value). Like `git config <key>` the last value wins; a value-less last one gives None.
 fn parse_config_info(out: &str) -> ConfigInfo {
     let mut info = ConfigInfo::default();
     for entry in out.split('\0').filter(|e| !e.is_empty()) {
@@ -1005,8 +978,7 @@ fn parse_config_info(out: &str) -> ConfigInfo {
         match key {
             "user.name" => info.user_name = value,
             "user.email" => info.user_email = value,
-            // `remote.<name>.<var>`: the name (a subsection, may contain dots) is
-            // everything between the first and the last dot.
+            // `remote.<name>.<var>`: the name may contain dots.
             _ => {
                 if let Some((name, _)) = key
                     .strip_prefix("remote.")
@@ -1024,9 +996,8 @@ fn parse_config_info(out: &str) -> ConfigInfo {
     info
 }
 
-/// `repo_state` without the thread hop. Typically 4 git processes (rev-parse,
-/// symbolic-ref, for-each-ref, config), plus one when there are stashes, one when
-/// there is a .gitmodules and one when there are linked worktrees.
+/// `repo_state` without the thread hop: typically 4 git processes, plus one each for
+/// stashes, a .gitmodules and linked worktrees.
 fn repo_state_sync(repo: &Path) -> CmdResult<RepoState> {
     // git dir, common dir and HEAD's commit in one process. With an unborn HEAD
     // `--verify` fails after the directories were printed.
@@ -1145,10 +1116,8 @@ fn repo_state_sync(repo: &Path) -> CmdResult<RepoState> {
         Vec::new()
     };
 
-    // This runs on every refresh, and most repositories have no linked worktrees: git
-    // is only asked when the registry (`<common>/worktrees`) has entries. Without any
-    // the list is empty (not even the main worktree), which the frontend reads as "no
-    // linked worktrees".
+    // Runs on every refresh: only ask git when `<common>/worktrees` has entries. An
+    // empty list (not even the main worktree) means "no linked worktrees".
     let worktrees = if has_linked_worktrees(&common) {
         list_worktrees(repo).unwrap_or_default()
     } else {
@@ -1181,9 +1150,8 @@ pub async fn log(repo: String, tips: Vec<String>, limit: u32) -> CmdResult<tauri
         .map(tauri::ipc::Response::new)
 }
 
-/// `log` as a JSON string. Serialized straight from git's output: for 5000 commits that
-/// avoids ~40k small allocations, a ~1 MB copy of the output and a ~1.9 MB owned
-/// `Vec<Commit>` (`perf_repo_state_and_log` in the tests measures it).
+/// `log` as a JSON string, serialized straight from git's output: for 5000 commits that
+/// saves ~40k allocations and ~3 MB of copies (measured by `perf_repo_state_and_log`).
 pub async fn log_json(repo: String, tips: Vec<String>, limit: u32) -> CmdResult<String> {
     blocking(move || {
         let repo = v::dir(&repo)?;
@@ -1200,8 +1168,7 @@ pub async fn log_json(repo: String, tips: Vec<String>, limit: u32) -> CmdResult<
             args.extend(tips.iter().map(String::as_str));
         }
         let rest = args.len();
-        // HEAD is included optimistically (one process instead of checking first);
-        // only an unborn HEAD makes this fail.
+        // HEAD optimistically (saves a check); only an unborn HEAD makes this fail.
         if tips.is_empty() {
             args.push("HEAD");
         }
@@ -1218,8 +1185,7 @@ pub async fn log_json(repo: String, tips: Vec<String>, limit: u32) -> CmdResult<
         if o.code != 0 {
             return Err(o.message());
         }
-        // No copy of the output when it is valid UTF-8 (git's `i18n.logOutputEncoding`
-        // is UTF-8; only broken commits can make it invalid).
+        // No copy when valid UTF-8 (only broken commits make it invalid).
         let out = String::from_utf8(o.stdout)
             .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
         serde_json::to_string(&LogJson(&out)).map_err(|e| e.to_string())
@@ -1430,10 +1396,9 @@ pub async fn diff(repo: String, req: DiffRequest) -> CmdResult<DiffResult> {
             lossy: false,
         };
         let mut args: Vec<String> = Vec::new();
-        // Patches for partial staging/discarding are built from these diffs, so they must
-        // show the real blob contents (never a textconv rendering or an external diff),
-        // and the user's `diff.submodule=log|diff` must not change the format. textconv
-        // is also a program the repository's config could make us run on every click.
+        // Partial staging/discarding builds patches from these diffs: they must show real
+        // blob contents in a fixed format (no textconv / external diff / diff.submodule).
+        // textconv would also run a program from the repository's config on every click.
         let common = [
             "--no-color",
             "--no-ext-diff",
@@ -1449,9 +1414,8 @@ pub async fn diff(repo: String, req: DiffRequest) -> CmdResult<DiffResult> {
         };
         let mut ok_codes = vec![0];
         match req.kind.as_str() {
-            // `diff-files`, not `diff`: porcelain `git diff` refreshes the index and
-            // rewrites .git/index even with optional locks off. Stat-only changes show
-            // nothing either way (the content is compared).
+            // `diff-files`, not `diff`: porcelain `git diff` refreshes and rewrites
+            // .git/index even with optional locks off.
             "unstaged" => {
                 if worktree_size(&repo, &path).is_some_and(|n| n > MAX_DIFF as u64) {
                     return Ok(too_large());
@@ -1573,8 +1537,7 @@ pub async fn file_content(repo: String, rev: Option<String>, path: String) -> Cm
                 } else {
                     format!("{}:{path}", v::rev(r)?)
                 };
-                // Read at most MAX bytes of a blob (never a directory tree): a huge blob
-                // is never read into memory.
+                // At most MAX bytes, and only of a blob (never a directory tree).
                 let o = git::exec_capped(
                     &repo,
                     &["cat-file", "blob", &spec],
@@ -1625,10 +1588,9 @@ pub async fn blame(repo: String, rev: Option<String>, path: String) -> CmdResult
         args.push(&path);
         let lit = git::Pathspec::Literal;
         let mut o = git::exec_capped(&repo, &args, lit, &[], MAX_BLAME)?;
-        // A global `blame.ignoreRevsFile` (common: `.git-blame-ignore-revs`) makes blame
-        // fail in every repository that lacks the file, and `-c blame.ignoreRevsFile=`
-        // can't clear it. Retry once without the global config (git >= 2.32); our own
-        // `-c` settings still apply.
+        // A global `blame.ignoreRevsFile` makes blame fail in every repository lacking the
+        // file, and `-c blame.ignoreRevsFile=` can't clear it: retry once without the
+        // global config (git >= 2.32).
         if !o.truncated
             && o.out.code != 0
             && o.out.stderr.contains("could not open object name list")
@@ -1692,10 +1654,9 @@ fn is_status_token(t: &str) -> bool {
         && cs.all(|c| c.is_ascii_digit())
 }
 
-/// Parse `git log -z --format=<6 NUL-separated fields> --name-status` output. Tokens are
-/// NUL-separated: 6 header fields, then (optionally) a status token (git puts a `\n`
-/// before it) and one or two paths (R / C). Fields and paths can't contain NUL, so any
-/// other byte (tabs, newlines, quotes, 0x1E) is just data.
+/// Parse `git log -z --format=<6 NUL-separated fields> --name-status` output: 6 header
+/// fields, then optionally a status token (preceded by `\n`) and one or two paths (R / C).
+/// Only NUL separates, so any other byte in fields and paths is just data.
 fn parse_file_history(out: &str, path: &str) -> Vec<HistoryEntry> {
     let toks: Vec<&str> = out.split('\0').collect();
     let mut res = Vec::new();
@@ -1783,9 +1744,7 @@ pub async fn head_message(repo: String) -> CmdResult<String> {
     .await
 }
 
-// ---------------------------------------------------------------------------
-// Working tree commands
-// ---------------------------------------------------------------------------
+// ---- Working tree commands ----
 
 // Paths go through `--pathspec-from-file` on stdin (no command-line length limit) and
 // are always literal; an empty list means "everything" (`.`).
@@ -1812,9 +1771,8 @@ pub async fn unstage(repo: String, paths: Vec<String>) -> CmdResult<()> {
         let _tx = git::try_enter_git_op()?;
         let repo = v::dir(&repo)?;
         let paths = v::rel_paths(&paths)?;
-        // `git reset <paths>` without a commit: resets the entries to HEAD, and in an
-        // unborn repository removes them from the index (`rm --cached` refused files
-        // with both staged and unstaged changes, "AM").
+        // `git reset <paths>` resets entries to HEAD and, in an unborn repository, removes
+        // them from the index (`rm --cached` would refuse "AM" files).
         let base: &[&str] = &["reset", "-q"];
         if paths.is_empty() {
             let mut args = base.to_vec();
@@ -1828,8 +1786,6 @@ pub async fn unstage(repo: String, paths: Vec<String>) -> CmdResult<()> {
     .await
 }
 
-/// Discard unstaged changes for tracked files and delete untracked ones. Never acts on
-/// the whole repository: "." / "" are rejected, and empty lists are no-ops.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscardRename {
@@ -1837,6 +1793,8 @@ pub struct DiscardRename {
     old_path: String,
 }
 
+/// Discard unstaged changes for tracked files and delete untracked ones. Never acts on
+/// the whole repository: "." / "" are rejected, and empty lists are no-ops.
 #[tauri::command]
 pub async fn discard(
     repo: String,
@@ -1849,9 +1807,8 @@ pub async fn discard(
         let repo = v::dir(&repo)?;
         let tracked = v::rel_file_paths(&tracked)?;
         let untracked = v::rel_file_paths(&untracked)?;
-        // Untracked directories are only listed when they are separate repositories:
-        // never delete one (its commits may exist nowhere else). Check all before
-        // touching anything.
+        // Untracked directories are listed only when they are separate repositories: never
+        // delete one (its commits may exist nowhere else). Check all before touching any.
         for p in &untracked {
             let is_dir = std::fs::symlink_metadata(repo.join(p)).is_ok_and(|m| m.is_dir());
             if is_dir || p.ends_with('/') || p.ends_with('\\') {
@@ -1893,8 +1850,7 @@ pub async fn discard(
     .await
 }
 
-/// Per-repository-family lock so concurrent worktree tabs never race on `refs/stash`
-/// during `discard_all`.
+/// Per-repository-family lock: worktree tabs share `refs/stash` during `discard_all`.
 fn discard_family_lock(repo: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
     use std::sync::{Arc, Mutex, OnceLock};
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
@@ -1961,11 +1917,9 @@ pub async fn discard_all(repo: String) -> CmdResult<Option<String>> {
         let Some((idx, sha)) = find_stash_by_nonce(&repo, &nonce) else {
             return Err("stash 列表已变化，未能确认临时 stash，已保留以防误删".into());
         };
-        // Keep the snapshot reachable (gc must not prune it, and a failed undo must not
-        // lose it) under a ref the UI never lists.
+        // Keep the snapshot reachable (gc, failed undo) under a ref the UI never lists.
         keep_discard_snapshot(&repo, &sha)?;
-        // Only drop if stash@{0} is still the exact entry we created; otherwise leave it
-        // intact rather than risking dropping an external writer's stash.
+        // Only drop stash@{0} if it is still our entry, never an external writer's.
         if idx != 0 {
             return Err("stash 列表已变化，已保留临时 stash 以防误删".into());
         }
@@ -2076,8 +2030,8 @@ pub async fn commit(repo: String, message: String, amend: bool) -> CmdResult<Com
     .await
 }
 
-/// Append a pattern to the repository's .gitignore. Appends in place (never rewrites
-/// the file), so a failure can't truncate existing rules.
+/// Append a pattern to .gitignore in place (never rewritten, so a failure can't
+/// truncate existing rules).
 #[tauri::command]
 pub async fn ignore_path(repo: String, pattern: String) -> CmdResult<()> {
     blocking(move || {
@@ -2122,9 +2076,7 @@ pub async fn ignore_path(repo: String, pattern: String) -> CmdResult<()> {
     .await
 }
 
-// ---------------------------------------------------------------------------
-// Ref-changing actions
-// ---------------------------------------------------------------------------
+// ---- Ref-changing actions ----
 
 #[derive(Deserialize)]
 #[serde(
@@ -2396,8 +2348,7 @@ fn reset_with_index(
     serde_json::to_string(&IndexReset { before, after }).map_err(|e| e.to_string())
 }
 
-/// Why a config key makes git start a program, if it does. `value` is needed for keys
-/// that only run something in a particular form.
+/// Why a config key makes git start a program, if it does (some only in a `value` form).
 fn config_runs_program(key: &str, value: &str) -> Option<&'static str> {
     let k = key.to_ascii_lowercase();
     // `section.<subsection>.name` → (section, name); subsections may contain dots.
@@ -2443,8 +2394,7 @@ fn runs_on_fetch(key: &str) -> bool {
 /// Hooks `git fetch` may run (ref updates, auto gc).
 const FETCH_HOOKS: [&str; 2] = ["reference-transaction", "pre-auto-gc"];
 
-/// One reason the repository could run a program: the config key / hook name (for
-/// matching) and a human-readable description.
+/// One reason the repository could run a program (`key`: config key or hook name).
 struct TrustReason {
     key: String,
     hook: bool,
@@ -2578,9 +2528,8 @@ fn fetch_runs_program(repo: &Path) -> Result<Option<String>, String> {
         }))
 }
 
-/// Reasons this repository's own config / hooks would make GitDiff's automatic or
-/// user-initiated git commands run programs (empty = nothing to trust). Only runs
-/// `git config` and `git rev-parse`, so it is safe before the repo is trusted.
+/// Reasons this repository's own config / hooks would make GitDiff's git commands run
+/// programs (empty = nothing to trust). Safe before the repo is trusted.
 #[tauri::command]
 pub async fn trust_check(repo: String) -> CmdResult<Vec<String>> {
     blocking(move || {
@@ -2618,9 +2567,8 @@ fn worktree_snapshot(repo: &Path) -> Option<Vec<u8>> {
 }
 
 /// `git stash pop|apply --index <stash>`; if that fails *without touching anything*
-/// (typically "conflicts in index", or the index can't be restored), retry without
-/// `--index`. If the first attempt changed the working tree (e.g. merge conflicts),
-/// report its error instead of piling a second apply on top.
+/// (e.g. "conflicts in index"), retry without `--index`. If it changed the working
+/// tree, report its error instead of piling a second apply on top.
 fn stash_apply(repo: &Path, verb: &str, stash: &str) -> Result<String, String> {
     let before = worktree_snapshot(repo);
     match git::run_verbose(repo, &["stash", verb, "--index", stash]) {
@@ -2896,9 +2844,8 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
             }
             Action::RemoveRemote { name } => {
                 let n = v::remote(&name)?;
-                // `git remote remove` deletes the tracking refs and branch upstreams
-                // before it finds out it can't remove a section that lives in an
-                // included / global config file: refuse before anything is touched.
+                // `git remote remove` deletes tracking refs and upstreams before failing on
+                // a section in an included / global config: refuse before touching anything.
                 let cfg = remote_config(r, &n)?;
                 if !cfg.local {
                     return Err(format!(
@@ -3101,9 +3048,7 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
     .await
 }
 
-// ---------------------------------------------------------------------------
-// OS integration
-// ---------------------------------------------------------------------------
+// ---- OS integration ----
 
 fn file_in_repo(repo: &str, path: &str) -> Result<PathBuf, String> {
     let repo = v::dir(repo)?;

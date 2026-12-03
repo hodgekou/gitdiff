@@ -9,12 +9,10 @@
 //! - it is linear (no merge commits, at most `MAX_REBASE_COMMITS`) and every one of its
 //!   commits has the same patch-id as some base commit (rebase merge).
 //!
-//! Patch-ids use `git patch-id --verbatim` (whitespace matters) over diffs made with the same
-//! explicit options on both sides. Nothing is written to the repository: diffs stream from
-//! `git diff-tree` straight into `git patch-id`. Anything unusual (no or several merge
-//! bases, empty change, missing objects, errors, time budget used up) leaves the tip
-//! unmatched: a wrong "merged" would offer unmerged work for deletion, a missed one only
-//! keeps a branch.
+//! Patch-ids use `git patch-id --verbatim` over diffs streamed from `git diff-tree` (nothing
+//! is written to the repository). Anything unusual (no or several merge bases, empty change,
+//! missing objects, errors, budget used up) leaves the tip unmatched: a wrong "merged" would
+//! offer unmerged work for deletion, a missed one only keeps a branch.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -75,8 +73,7 @@ fn is_oid(s: &str) -> bool {
     (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Run a read-only pipeline; None (and the budget marked incomplete) unless it finished
-/// with exit code 0.
+/// Run a read-only pipeline; None (budget marked incomplete) unless it exits 0.
 fn piped(
     repo: &Path,
     stages: &[&[&str]],

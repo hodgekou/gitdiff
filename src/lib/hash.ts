@@ -1,10 +1,7 @@
 // Cheap content fingerprints: compare big values (repo state, work status, ref lists) without keeping
 // their full JSON / text around.
 
-/**
- * Fingerprint of a string: its length plus two independent 32-bit hashes (FNV-1a and a multiplicative
- * one), so a collision needs the same length and both hashes to match (~2^-64 for unrelated inputs).
- */
+/** Length plus two independent 32-bit hashes: a collision needs all three to match (~2^-64). */
 export function hashString(s: string): string {
   let fnv = 0x811c9dc5;
   let mul = 0;

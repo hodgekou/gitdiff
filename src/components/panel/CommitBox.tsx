@@ -1,6 +1,8 @@
 // Commit message editor (Summary + Description + Amend) at the bottom of the WIP panel.
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { git, errMsg } from "../../api/git";
+import { useSettings } from "../../store/settings";
 import { useRepos } from "../../store/repo";
 import * as ops from "../../store/ops";
 import { toast } from "../ui";
@@ -46,6 +48,9 @@ export default function CommitBox({ root, stagedCount }: { root: string; stagedC
   const hasHead = !!headSha;
   const [committing, setCommitting] = useState(false);
   const summaryRef = useRef<HTMLInputElement>(null);
+  const descHeight = useSettings((s) => s.commitDescHeight);
+  const collapsed = useSettings((s) => s.commitBoxCollapsed);
+  const setSettings = useSettings((s) => s.set);
 
   useEffect(() => {
     setDraftState(drafts.get(root) ?? EMPTY);
@@ -148,14 +153,25 @@ export default function CommitBox({ root, stagedCount }: { root: string; stagedC
   const idle = !draft.amend && stagedCount === 0;
 
   return (
-    <div className="cb">
+    <div className={`cb${collapsed ? " collapsed" : ""}`}>
       <div className="cb-head">
-        <span className="cb-title">{t("commitMessageTitle")}</span>
+        <button
+          className="cb-toggle"
+          aria-expanded={!collapsed}
+          title={t(collapsed ? "expandCommitBox" : "collapseCommitBox")}
+          onClick={() => setSettings({ commitBoxCollapsed: !collapsed })}
+        >
+          {collapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+          <span className="cb-title">{t("commitMessageTitle")}</span>
+          {collapsed && draft.summary.trim() && <span className="cb-peek">{draft.summary}</span>}
+        </button>
         <label className="cb-amend" title={hasHead ? t("amendTitle") : t("amendNoCommit")}>
           <input type="checkbox" checked={draft.amend} disabled={!hasHead} onChange={(e) => void toggleAmend(e.target.checked)} />
           {t("amend")}
         </label>
       </div>
+      {!collapsed && (
+      <>
       <div className="cb-fields">
         <div className="cb-summary-row">
           <input
@@ -173,11 +189,17 @@ export default function CommitBox({ root, stagedCount }: { root: string; stagedC
         </div>
         <textarea
           className="cb-desc"
+          style={{ height: descHeight }}
           placeholder={t("descriptionPlaceholder")}
           value={draft.description}
           spellCheck={false}
           onChange={(e) => setDraft({ description: e.target.value })}
           onKeyDown={onKeyDown}
+          // the native resize grip: keep the size it was dragged to
+          onMouseUp={(e) => {
+            const h = Math.round(e.currentTarget.offsetHeight);
+            if (h !== descHeight) setSettings({ commitDescHeight: h });
+          }}
         />
       </div>
       <button
@@ -188,6 +210,8 @@ export default function CommitBox({ root, stagedCount }: { root: string; stagedC
       >
         {committing ? t("committing") : label}
       </button>
+      </>
+      )}
     </div>
   );
 }

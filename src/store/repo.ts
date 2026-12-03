@@ -331,10 +331,9 @@ export const useRepos = create<RepoStore>((set, get) => ({
 }));
 
 /**
- * Bumped after every completed status refresh of a repo, even when the status itself is unchanged: file
- * contents (and so their diffs) change while every path keeps its status letter, e.g. after staging some
- * lines of an already partly staged file, or editing an already modified file. Working-tree views re-read
- * on it. Kept out of RepoData so an unchanged refresh doesn't re-render everything that reads the repo.
+ * Bumped after every completed status refresh, even when the status is unchanged: file contents (and their
+ * diffs) change while every path keeps its status letter. Working-tree views re-read on it. Kept out of
+ * RepoData so an unchanged refresh doesn't re-render everything that reads the repo.
  */
 export const useStatusTick = create<{ ticks: Record<string, number> }>(() => ({ ticks: {} }));
 function bumpStatusTick(root: string) {
@@ -342,7 +341,7 @@ function bumpStatusTick(root: string) {
   useStatusTick.setState({ ticks: { ...ticks, [root]: (ticks[root] ?? 0) + 1 } });
 }
 
-// ---------------------------------------------------------------- tabs / trust plumbing
+// --- tabs / trust plumbing
 /** Saved tab order while restoring tabs at startup (tabs resolve in any order but keep their places). */
 let bootOrder: string[] = [];
 export function setBootOrder(order: string[]) {
@@ -442,13 +441,12 @@ function ensureTrusted(root: string, mainRoot: string | null = null): Promise<"o
   return p;
 }
 
-/** Data for the active tab (or null). */
 export function useActiveRepo(): RepoData | null {
   return useRepos((s) => (s.active ? s.repos[s.active] ?? null : null));
 }
 export const repos = () => useRepos.getState();
 
-// ---------------------------------------------------------------- refresh plumbing
+// --- refresh plumbing
 type RefreshKind = "state" | "log" | "status";
 
 /** One refresh kind of one repo: at most one request in flight, plus at most one trailing run. */
@@ -556,7 +554,7 @@ function sameValue(root: string, kind: RefreshKind, cur: unknown, next: unknown)
   return same;
 }
 
-// ---------------------------------------------------------------- what needs re-reading
+// --- what needs re-reading
 /** Fingerprint of the refs / HEAD / stashes / hidden refs the current log was read from (see refSignature). */
 const logSigs = new Map<string, string>();
 /** HEAD commit + operation the current status was read with (see statusKey). */
@@ -586,7 +584,7 @@ const holdsData = (r: RepoData) => r.loaded || r.loading;
 /** At most this many repos refresh in the background at once (startup restore, inactive tabs). */
 export const backgroundLimit = createLimiter(3);
 
-// ---------------------------------------------------------------- lazy / inactive tabs
+// --- lazy / inactive tabs
 /** What an inactive tab must re-read when it is activated next (set by watcher events meanwhile). */
 interface Stale {
   state: boolean;
@@ -699,7 +697,7 @@ export function startTabSweep(everyMs = 60_000): () => void {
   return () => window.clearInterval(id);
 }
 
-// ---------------------------------------------------------------- app-initiated refresh vs. the watcher
+// --- app-initiated refresh vs. the watcher
 /**
  * After the app itself changed a repo and re-read it, the fs watcher reports the same change again
  * (~350 ms debounce in the backend + 250 ms here). Coalesce events inside the quiet interval into a
@@ -731,7 +729,7 @@ function quietDelay(root: string, refs: boolean, worktree: boolean): number {
   return (refs && q.refs) || (worktree && q.worktree) ? remaining : 0;
 }
 
-// ---------------------------------------------------------------- live refresh
+// --- live refresh
 const refreshTimers: Record<string, number> = {};
 const pending: Record<string, { refs: boolean; worktree: boolean; files: boolean }> = {};
 

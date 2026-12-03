@@ -55,7 +55,7 @@ export function patchHost(host: SshHost) {
   if (report) useSsh.setState({ report: upsertHost(report, host) });
 }
 
-// ---------------------------------------------------------------- dialogs
+// --- dialogs
 export interface PushRefusedReq {
   remote: RepoRemote & { host: string; owner: string; repo: string };
   refusal: PushRefusal;

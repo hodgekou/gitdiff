@@ -51,7 +51,7 @@ const report = (p: Partial<SshReport> = {}): SshReport => ({
 
 const form = (p: Partial<AddForm> = {}): AddForm => ({ alias: "github-work", mode: "new", dir: "~/.ssh", file: "id_ed25519_github-work", existingKey: "", ...p });
 
-// ---------------------------------------------------------------- host block
+// host block
 test("hostBlock is exactly the block the backend appends", () => {
   assert.equal(
     hostBlock("github-work", "~/.ssh/id_ed25519_github-work"),
@@ -73,7 +73,7 @@ test("appendPreview: block lines, with a separating empty line only when the fil
   assert.deepEqual(appendPreview("a", "~/k", "\n"), lines);
 });
 
-// ---------------------------------------------------------------- paths
+// paths
 test("tildify collapses the home directory only", () => {
   assert.equal(tildify("/Users/me/.ssh/id_ed25519", "/Users/me"), "~/.ssh/id_ed25519");
   assert.equal(tildify("/Users/me/.ssh/id_ed25519", "/Users/me/"), "~/.ssh/id_ed25519");
@@ -100,7 +100,7 @@ test("joinKeyPath joins folder and file name", () => {
   assert.equal(joinKeyPath("C:\\Users\\me\\.ssh", "id"), "C:\\Users\\me\\.ssh\\id");
 });
 
-// ---------------------------------------------------------------- add form
+// add form
 test("validateAdd: a well-formed new-key form is valid", () => {
   assert.deepEqual(validateAdd(form(), report()), {});
   assert.deepEqual(validateAdd(form({ dir: "/Users/me/keys" }), report()), {});
@@ -192,7 +192,7 @@ test("addBackendError maps coded refusals to their field", () => {
   assert.equal(addBackendError("permission denied", f), null);
 });
 
-// ---------------------------------------------------------------- host status
+// host status
 test("statusText: short text per status, backend message for the rest", () => {
   setLocale("zh-CN");
   assert.equal(statusText(host("a", { status: "denied" })), "Permission denied (publickey)");
@@ -252,7 +252,7 @@ test("upsertHost replaces by alias or appends (and marks the alias taken)", () =
   assert.equal(r.hosts.length, 1, "not mutated");
 });
 
-// ---------------------------------------------------------------- push refused
+// push refused
 test("parsePushRefusal recognizes GitHub's SSH refusals", () => {
   assert.deepEqual(
     parsePushRefusal("ERROR: Permission to acme/widgets.git denied to octo-cat.\nfatal: Could not read from remote repository.\n"),

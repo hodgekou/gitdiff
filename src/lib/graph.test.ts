@@ -113,7 +113,7 @@ test("duplicate parents are ignored", () => {
   assert.deepEqual(sig(rows[0].segments), ["bottom:0"]);
 });
 
-// ---------------------------------------------------------------- geometry self-check
+// geometry self-check
 
 import { layoutConflicts, segmentPath, CONVERGE_Y, MERGE_Y } from "./graph.ts";
 
