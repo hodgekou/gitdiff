@@ -4,6 +4,21 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- **Clean up branches** also finds branches whose changes reached `main` / `master` through a squash or rebase merge, and marks them **Merged** like the others. A branch counts only when every one of its changes matches a commit made on the base after the branch was created. Branches that were merged only in part, merged and then reverted, or never changed anything stay unselected. It compares against your own remotes only and writes nothing to the repository.
+- A branch checked out in another worktree can now be deleted together with that worktree (on by default). The current worktree, the main one and locked ones are kept. A worktree with uncommitted changes is not forced away, and its branch is kept.
+- **Also delete their remote branches** (on by default): deleting a local branch also deletes the branch of the same name it tracks on your own remote, only when both point at the same commit and the local branch was deleted.
+- The "no commits for" rule offers 3 months, 1 month, 1 week or 3 days, from a drop-down.
+
+### Changed
+
+- Opening **Clean up branches** fetches only your own remotes: the one you push to, and those owned by the account one of your SSH connections signs in as. Every remote is fetched the first time you open the Remote tab.
+
+### Fixed
+
+- The PR Info drawer closes when you click outside it.
+
 ## [0.4.0] - 2026-12-03
 
 ### Added

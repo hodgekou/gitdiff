@@ -1,6 +1,7 @@
 #[cfg(feature = "bridge")]
 pub mod bridge;
 mod cleanup;
+mod cleanup_content;
 mod cli_install;
 mod commands;
 mod editors;

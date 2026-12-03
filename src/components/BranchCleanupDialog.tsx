@@ -1,5 +1,6 @@
 // "清理分支" dialog (sidebar bottom button, Local / Remote section menus): fetch --prune, list the
-// branches merged into master / main or without commits for 3 months, delete the selected ones.
+// branches merged into master / main (also by squash / rebase) or without commits for a chosen time,
+// delete the selected ones.
 // Mounted once in App; opened with openBranchCleanup(root, tab).
 import { useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
@@ -7,7 +8,21 @@ import { AlertTriangle, ChevronDown, ChevronRight, Cloud, Laptop, LoaderCircle, 
 import { errMsg, git, type CleanupBranch, type CleanupScan } from "../api/git";
 import { useRepos } from "../store/repo";
 import * as ops from "../store/ops";
-import { classify, defaultSelection, groupByRemote, monthsSince, ownRemote, staleCutoff, type CleanupRow, type SkipReason } from "../lib/branchCleanup";
+import { loadSsh } from "../store/ssh";
+import {
+  ageSince,
+  classify,
+  contentOnly,
+  defaultSelection,
+  DEFAULT_STALE_PERIOD,
+  groupByRemote,
+  ownRemote,
+  STALE_PERIODS,
+  staleCutoff,
+  type CleanupRow,
+  type SkipReason,
+  type StalePeriod,
+} from "../lib/branchCleanup";
 import { formatDay } from "../lib/format";
 import { Modal } from "./SettingsDialog";
 import { useT } from "../i18n";
@@ -25,6 +40,13 @@ export default function BranchCleanupHost() {
   return req ? <CleanupDialog key={req.id} root={req.root} initialTab={req.tab} /> : null;
 }
 
+/** The last chosen stale period, kept while the app runs. */
+let lastPeriod: StalePeriod = DEFAULT_STALE_PERIOD;
+/** Longest first, as offered. */
+const PERIOD_ORDER: readonly StalePeriod[] = [...STALE_PERIODS].reverse();
+const PERIOD_LABEL: Record<StalePeriod, "period3d" | "period1w" | "period1m" | "period3m"> = { "3d": "period3d", "1w": "period1w", "1m": "period1m", "3m": "period3m" };
+const AGE_LABEL = { month: "chipStale", week: "chipStaleWeeks", day: "chipStaleDays" } as const;
+
 type Phase = "fetching" | "scanning" | "ready" | "deleting" | "done" | "error";
 const SKIP_LABEL: Record<SkipReason, "skipBase" | "skipProtected" | "skipHead" | "skipWorktree" | "skipHeadUpstream"> = {
   base: "skipBase",
@@ -41,7 +63,18 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
   const [error, setError] = useState<string | null>(null);
   const [fetchOk, setFetchOk] = useState(true);
   const [scan, setScan] = useState<CleanupScan | null>(null);
-  const [rules, setRules] = useState({ merged: true, stale: true });
+  const [rules, setRules] = useState({ merged: true, stale: true, period: lastPeriod, worktrees: true });
+  /** delete the remote copies of the deleted local branches */
+  const [copies, setCopies] = useState(true);
+  /** every remote's branches: fetched and listed the first time the Remote tab is shown */
+  const [remotePhase, setRemotePhase] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [remoteError, setRemoteError] = useState<string | null>(null);
+  const [remoteFetchOk, setRemoteFetchOk] = useState(true);
+  const [total, setTotal] = useState(0);
+  const setPeriod = (period: StalePeriod) => {
+    lastPeriod = period;
+    setRules((r) => ({ ...r, stale: true, period }));
+  };
   const [tab, setTab] = useState<Tab>(initialTab);
   const [overrides, setOverrides] = useState<Map<string, boolean>>(new Map());
   /** expanded remote groups (all collapsed at first) */
@@ -50,17 +83,27 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
   const [results, setResults] = useState<Map<string, ops.CleanupOutcome>>(new Map());
   const [now] = useState(() => new Date());
 
+  /** the opening fetch (own remotes only), shared by effect re-runs (StrictMode) */
   const fetchRequest = useRef<Promise<boolean> | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   useEffect(() => {
     let live = true;
+    // The scan asks SSH which remotes are the user's own (cached ~10 min): probe while fetching.
+    void loadSsh();
     void (async () => {
       try {
-        fetchRequest.current ??= ops.fetchForCleanup(root);
+        fetchRequest.current ??= ops.fetchForCleanup(root, false);
         const fetched = await fetchRequest.current;
         if (!live) return;
         setFetchOk(fetched);
         setPhase("scanning");
-        const s = await git.cleanupScan(root, fetched);
+        const s = await git.cleanupScan(root, fetched, false);
         if (!live) return;
         setScan(s);
         setPhase("ready");
@@ -75,28 +118,72 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
     };
   }, [root]);
 
+  // Every remote is fetched only once the Remote tab is shown (after the opening scan, so the two
+  // fetches never run at once); the local list stays usable meanwhile.
+  const remoteStarted = useRef(false);
+  useEffect(() => {
+    if (tab !== "remote" || phase !== "ready" || !scan || scan.allRemotes || remoteStarted.current) return;
+    remoteStarted.current = true;
+    setRemotePhase("loading");
+    void (async () => {
+      try {
+        const fetched = await ops.fetchForCleanup(root, true);
+        const s = await git.cleanupScan(root, fetched, true);
+        if (!mounted.current) return;
+        setRemoteFetchOk(fetched);
+        setScan(s);
+        setRemotePhase("ready");
+      } catch (e) {
+        if (!mounted.current) return;
+        remoteStarted.current = false;
+        setRemoteError(errMsg(e));
+        setRemotePhase("error");
+      }
+    })();
+  }, [tab, phase, scan, root]);
+
   // Context from the state at scan time: the protections must not shift under the user's selection.
   const ctx = useMemo(() => {
     return {
       headBranch: state?.head.branch ?? null,
       headUpstream: scan?.headUpstream ?? null,
-      worktreeBranches: (state?.worktrees ?? []).map((w) => w.branch).filter((b): b is string => !!b),
+      worktrees: (state?.worktrees ?? []).flatMap((w) =>
+        w.branch ? [{ branch: w.branch, path: w.path, head: w.head, removable: !w.isMain && !w.isCurrent && !w.locked && !w.bare }] : [],
+      ),
       now,
     };
   }, [scan]);
-  const rows = useMemo(() => (scan ? classify(scan, ctx, rules) : { local: [], remote: [] }), [scan, ctx, rules]);
+  // Without "check all remotes" the scan holds only the user's own remotes, not listed as such.
+  const rows = useMemo(() => {
+    if (!scan) return { local: [], remote: [] };
+    const r = classify(scan, ctx, rules);
+    return scan.allRemotes ? r : { local: r.local, remote: [] };
+  }, [scan, ctx, rules]);
   const deletable = useMemo(() => [...rows.local, ...rows.remote].filter((r) => r.skip === null), [rows]);
   // The remote the user pushes to; other remotes are usually shared and start unselected.
   const own = useMemo(() => (scan ? ownRemote(scan.remotes, scan.pushRemote) : null), [scan, ctx]);
 
-  const selected = useMemo(() => defaultSelection(deletable, own, overrides), [deletable, own, overrides]);
+  const selected = useMemo(() => defaultSelection(deletable, own, overrides, rules.period), [deletable, own, overrides, rules.period]);
 
   const chosen = deletable.filter((r) => selected.has(r.branch.full));
+  /** remote copies of the chosen local branches (not chosen themselves) */
+  const chosenCopies = useMemo(() => {
+    if (!copies) return [];
+    const picked = new Set(chosen.map((r) => r.branch.full));
+    const out = new Map<string, { copy: CleanupBranch; local: CleanupRow }>();
+    for (const r of chosen) {
+      if (r.remoteCopy && !picked.has(r.remoteCopy.full)) out.set(r.remoteCopy.full, { copy: r.remoteCopy, local: r });
+    }
+    return [...out.values()];
+  }, [chosen, copies]);
   const nLocal = chosen.filter((r) => r.branch.kind === "local").length;
-  const nRemote = chosen.length - nLocal;
+  const nRemote = chosen.length - nLocal + chosenCopies.length;
   const nUnmerged = chosen.filter((r) => !r.merged).length;
+  const nWorktrees = chosen.filter((r) => r.worktree).length;
   const busy = phase === "deleting";
   const locked = phase !== "ready";
+  /** the scan is replaced when the remotes arrive: no deleting from the old one meanwhile */
+  const remoteLoading = remotePhase === "loading";
 
   const close = () => {
     if (!busy) closeCleanup();
@@ -105,11 +192,23 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
     setOverrides((cur) => new Map(cur).set(full, on));
 
   const start = async () => {
-    const list: CleanupBranch[] = chosen.map((r) => r.branch);
+    const list: CleanupBranch[] = [...chosen.map((r) => r.branch), ...chosenCopies.map((c) => c.copy)];
     if (!list.length) return;
     setPhase("deleting");
     setProgress(0);
-    const out = await ops.deleteBranchesBulk(root, list, setProgress);
+    setTotal(list.length);
+    const bases = new Map<string, { name: string; sha: string }>();
+    if (scan?.base) {
+      for (const b of scan.branches) {
+        if (b.kind === "remote" && b.remote && b.name === `${b.remote}/${scan.base}`) bases.set(b.remote, { name: scan.base, sha: b.sha });
+      }
+    }
+    const worktrees = new Map(chosen.flatMap((r) => (r.worktree ? [[r.branch.full, r.worktree] as const] : [])));
+    const contentOnlySet = new Set(chosen.filter((r) => contentOnly(r, rules)).map((r) => r.branch.full));
+    for (const c of chosenCopies) if (contentOnly(c.local, rules)) contentOnlySet.add(c.copy.full);
+    const copyOf = new Map(chosenCopies.map((c) => [c.copy.full, c.local.branch.full] as const));
+    const guard = { contentOnly: contentOnlySet, bases, worktrees, copies: copyOf };
+    const out = await ops.deleteBranchesBulk(root, list, setProgress, guard);
     setResults(new Map(out.map((o) => [o.full, o])));
     setPhase("done");
   };
@@ -215,20 +314,34 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
     const all = deletable.filter((r) => r.branch.kind === kind);
     return `${all.filter((r) => selected.has(r.branch.full)).length}/${all.length}`;
   };
-  const mergedCount = (kind: Tab) => (scan ? scan.branches.filter((b) => b.kind === kind && b.merged).length : 0);
+  const mergedCount = (kind: Tab) => (scan?.base ? scan.branches.filter((b) => b.kind === kind && b.merged).length : 0);
   const okCount = [...results.values()].filter((r) => r.ok).length;
 
   const row = (r: CleanupRow) => {
     const b = r.branch;
     const res = results.get(b.full);
-    const months = monthsSince(b.time, now);
+    const age = ageSince(b.time, now);
     return (
       <label key={b.full} className={`bc-row${res?.ok ? " done" : ""}${res && !res.ok ? " failed" : ""}`} title={res?.message ?? b.name}>
         <input type="checkbox" checked={selected.has(b.full)} disabled={locked} onChange={(e) => toggle(b.full, e.target.checked)} />
         <span className="bc-name ellipsis">{b.name}</span>
         <span className="bc-chips">
-          {r.merged && <span className="bc-chip ok">{t("chipMerged")}</span>}
-          {r.stale && <span className="bc-chip warn">{t("chipStale", { n: months })}</span>}
+          {r.merged && (
+            <span className="bc-chip ok" title={r.merged === "content" ? t("chipContentTip", { base: scan?.base ?? "" }) : undefined}>
+              {t("chipMerged")}
+            </span>
+          )}
+          {r.stale && <span className="bc-chip warn">{t(AGE_LABEL[age.unit], { n: age.n })}</span>}
+          {r.worktree && (
+            <span className="bc-chip" title={t("chipWorktreeTip", { path: r.worktree })}>
+              {t("chipWorktree")}
+            </span>
+          )}
+          {copies && r.remoteCopy && (
+            <span className="bc-chip" title={t("chipCopyTip", { name: r.remoteCopy.name })}>
+              {t("chipCopy")}
+            </span>
+          )}
           {!r.merged && <span className="bc-chip danger">{t("chipUnmerged")}</span>}
         </span>
         <span className="bc-date">{res ? (res.ok ? t("deleted") : <span className="ellipsis">{res.message}</span>) : formatDay(b.time)}</span>
@@ -247,35 +360,72 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
       ) : (
         <>
           <div className="bc-meta">
-            {scan.base ? t("baseLine", { base: scan.base }) : t("noBase")}
+            <span title={scan.base ? t(scan.contentRemotes.length ? "contentRemotes" : "contentRemotesNone", { remotes: scan.contentRemotes.join(", ") }) : undefined}>
+              {scan.base ? t("baseLine", { base: scan.base }) : t("noBase")}
+            </span>
             {!fetchOk && (
               <span className="bc-warn">
                 <AlertTriangle size={14} aria-hidden /> {t("fetchFailed")}
               </span>
             )}
+            {scan.contentIncomplete && rules.merged && (
+              <span className="bc-warn" title={t("contentIncompleteTip")}>
+                <AlertTriangle size={14} aria-hidden /> {t("contentIncomplete")}
+              </span>
+            )}
           </div>
           <div className="bc-rules">
-            <label className={`dialog-choice${rules.merged && scan.base ? " active" : ""}`}>
-              <input type="checkbox" checked={rules.merged && !!scan.base} disabled={locked || !scan.base} onChange={(e) => setRules({ ...rules, merged: e.target.checked })} />
-              <span>
-                <b>{scan.base ? t("ruleMerged", { base: scan.base }) : t("ruleMergedNoBase")}</b>
-                <span className="bc-rule-desc">{t("ruleMergedDesc", { local: mergedCount("local"), remote: mergedCount("remote") })}</span>
+            <div className="bc-rule">
+              <label className="bc-rule-check">
+                <input type="checkbox" checked={rules.merged && !!scan.base} disabled={locked || !scan.base} onChange={(e) => setRules({ ...rules, merged: e.target.checked })} />
+                <span className="bc-rule-title">{scan.base ? t("ruleMerged", { base: scan.base }) : t("ruleMergedNoBase")}</span>
+              </label>
+              <span className="bc-rule-desc">
+                {scan.allRemotes ? t("ruleMergedDesc", { local: mergedCount("local"), remote: mergedCount("remote") }) : t("ruleMergedDescLocal", { local: mergedCount("local") })}
               </span>
-            </label>
-            <label className={`dialog-choice${rules.stale ? " active" : ""}`}>
-              <input type="checkbox" checked={rules.stale} disabled={locked} onChange={(e) => setRules({ ...rules, stale: e.target.checked })} />
-              <span>
-                <b>{t("ruleStale")}</b>
-                <span className="bc-rule-desc">{t("ruleStaleDesc", { date: formatDay(staleCutoff(now)) })}</span>
-              </span>
-            </label>
+            </div>
+            <div className="bc-rule">
+              <label className="bc-rule-check">
+                <input type="checkbox" checked={rules.stale} disabled={locked} onChange={(e) => setRules({ ...rules, stale: e.target.checked })} />
+                <span className="bc-rule-title">{t("ruleStale")}</span>
+              </label>
+              <select
+                className="set-select bc-select"
+                aria-label={t("ruleStale")}
+                value={rules.period}
+                disabled={locked || !rules.stale}
+                onChange={(e) => setPeriod(e.target.value as StalePeriod)}
+              >
+                {PERIOD_ORDER.map((p) => (
+                  <option key={p} value={p}>
+                    {t(PERIOD_LABEL[p])}
+                  </option>
+                ))}
+              </select>
+              <span className="bc-rule-desc">{t("ruleStaleDesc", { date: formatDay(staleCutoff(now, rules.period)) })}</span>
+            </div>
+            <div className="bc-rule">
+              <label
+                className="bc-rule-check"
+                title={t(scan.contentRemotes.length ? "ruleCopiesTip" : "ruleCopiesNone", { remotes: scan.contentRemotes.join(", ") })}
+              >
+                <input type="checkbox" checked={copies && scan.contentRemotes.length > 0} disabled={locked || !scan.contentRemotes.length} onChange={(e) => setCopies(e.target.checked)} />
+                <span className="bc-rule-title">{t("ruleCopies")}</span>
+              </label>
+            </div>
+            <div className="bc-rule">
+              <label className="bc-rule-check" title={t("ruleWorktreesTip")}>
+                <input type="checkbox" checked={rules.worktrees} disabled={locked} onChange={(e) => setRules({ ...rules, worktrees: e.target.checked })} />
+                <span className="bc-rule-title">{t("ruleWorktrees")}</span>
+              </label>
+            </div>
           </div>
           <div className="bc-tabs" role="tablist">
             {(["local", "remote"] as const).map((k) => (
               <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "active" : ""} onClick={() => setTab(k)}>
                 {k === "local" ? <Laptop size={15} aria-hidden /> : <Cloud size={15} aria-hidden />}
                 {t(k === "local" ? "tabLocal" : "tabRemote")}
-                <span className="bc-tab-count">{countOf(k)}</span>
+                {(k === "local" || scan.allRemotes) && <span className="bc-tab-count">{countOf(k)}</span>}
               </button>
             ))}
           </div>
@@ -285,7 +435,26 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
             ) : (
               <>
                 {tab === "remote" ? (
-                  list.length ? groupByRemote(list, own).map((g) => remoteGroup(g.remote, g.rows)) : <div className="bc-empty">{t("nothing")}</div>
+                  !scan.allRemotes ? (
+                    remotePhase === "error" ? (
+                      <div className="dialog-error" role="alert">{t("scanFailed", { error: remoteError ?? "" })}</div>
+                    ) : remoteLoading ? (
+                      <div className="bc-loading" role="status">
+                        <LoaderCircle size={16} className="spin" aria-hidden /> {t("fetchingAll")}
+                      </div>
+                    ) : (
+                      <div className="bc-empty">{t("remoteOff")}</div>
+                    )
+                  ) : (
+                    <>
+                      {!remoteFetchOk && (
+                        <div className="bc-warn">
+                          <AlertTriangle size={14} aria-hidden /> {t("fetchFailed")}
+                        </div>
+                      )}
+                      {list.length ? groupByRemote(list, own).map((g) => remoteGroup(g.remote, g.rows)) : <div className="bc-empty">{t("nothing")}</div>}
+                    </>
+                  )
                 ) : (
                   <>
                     {shown.length ? (
@@ -318,14 +487,15 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
                 <AlertTriangle size={14} aria-hidden /> {t("unmergedWarn", { n: nUnmerged })}
               </div>
             )}
+            {nWorktrees > 0 && <div className="faint small">{t("worktreeNote", { n: nWorktrees })}</div>}
             {nRemote > 0 && <div className="faint small">{t("remoteWarn")}</div>}
           </div>
         )}
         {phase === "deleting" && (
           <div className="bc-summary">
-            {t("deleting", { done: progress, total: chosen.length })}
+            {t("deleting", { done: progress, total })}
             <div className="bc-progress">
-              <i style={{ width: `${chosen.length ? (progress / chosen.length) * 100 : 0}%` }} />
+              <i style={{ width: `${total ? (progress / total) * 100 : 0}%` }} />
             </div>
           </div>
         )}
@@ -337,9 +507,9 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
           ) : (
             <>
               <button className="btn" onClick={close} disabled={busy}>{t("cancel")}</button>
-              <button className="btn btn-danger" disabled={phase !== "ready" || chosen.length === 0} onClick={() => void start()}>
+              <button className="btn btn-danger" disabled={phase !== "ready" || remoteLoading || chosen.length === 0} onClick={() => void start()}>
                 {busy && <LoaderCircle size={15} className="spin" aria-hidden />}
-                {t("delete", { n: chosen.length })}
+                {phase === "ready" || busy ? t("delete", { n: busy ? total : chosen.length + chosenCopies.length }) : t("deleteIdle")}
               </button>
             </>
           )}

@@ -2821,7 +2821,7 @@ fn worktree_remove_lock_unlock_prune() {
 
 #[test]
 fn cleanup_scan_and_remote_delete_with_lease() {
-    use crate::cleanup::{cleanup_scan, delete_remote_branches, RemoteDelete};
+    use crate::cleanup::{cleanup_scan, delete_remote_branches, MergeKind, RemoteDelete};
     let base = temp_repo("cleanup-base");
     let origin = base.join("origin.git");
     let dir = base.join("work");
@@ -2872,15 +2872,15 @@ fn cleanup_scan_and_remote_delete_with_lease() {
     );
     sh(&dir, &["update-ref", "-d", "refs/remotes/origin/done"]);
     sh(&dir, &["config", "fetch.pruneTags", "true"]);
-    crate::cleanup::fetch_for_cleanup(&dir).unwrap();
+    crate::cleanup::fetch_for_cleanup(&dir, true).unwrap();
     for keep in ["refs/heads/keep-local", "refs/tags/keep-tag"] {
         assert_eq!(sh_code(&dir, &["show-ref", "--verify", keep]), 0);
     }
-    let offline = block(cleanup_scan(r.clone(), false)).unwrap();
+    let offline = block(cleanup_scan(r.clone(), false, Some(true))).unwrap();
     assert_eq!(offline.base_refs, ["refs/heads/master"]);
     assert!(offline.branches.iter().all(|b| b.kind == "local"));
     sh(&dir, &["push", "origin", "master:refs/heads/+release"]);
-    let scan = block(cleanup_scan(r.clone(), true)).unwrap();
+    let scan = block(cleanup_scan(r.clone(), true, Some(true))).unwrap();
     assert_eq!(scan.base.as_deref(), Some("master"));
     assert_eq!(scan.remotes, ["mirror", "origin"]);
     // master has no upstream yet: no push remote is known
@@ -2890,8 +2890,11 @@ fn cleanup_scan_and_remote_delete_with_lease() {
         ["refs/heads/master", "refs/remotes/origin/master"]
     );
     let get = |name: &str| scan.branches.iter().find(|b| b.name == name).unwrap();
-    assert!(get("done").merged && get("origin/done").merged && get("master").merged);
-    assert!(!get("old").merged && !get("moved").merged);
+    assert!([get("done"), get("origin/done"), get("master")]
+        .iter()
+        .all(|b| b.merged == Some(MergeKind::Ancestor)));
+    assert!(get("old").merged.is_none() && get("moved").merged.is_none());
+    assert!(!scan.content_incomplete);
     assert_eq!(get("origin/old").time, 1577836800);
     assert_eq!(get("origin/old").remote.as_deref(), Some("origin"));
 
@@ -2907,6 +2910,7 @@ fn cleanup_scan_and_remote_delete_with_lease() {
     let req = |n: &str| RemoteDelete {
         name: n.into(),
         sha: get(&format!("origin/{n}")).sha.clone(),
+        content: false,
     };
     let res = block(delete_remote_branches(
         r.clone(),
@@ -2918,6 +2922,7 @@ fn cleanup_scan_and_remote_delete_with_lease() {
             req("moved"),
             req("+release"),
         ],
+        None,
     ))
     .unwrap();
     assert!(res[0].ok && res[2].ok && res[4].ok, "{res:?}");
@@ -2956,7 +2961,9 @@ fn cleanup_scan_and_remote_delete_with_lease() {
         vec![RemoteDelete {
             name: "master".into(),
             sha: get("origin/master").sha.clone(),
+            content: false,
         }],
+        None,
     ))
     .unwrap();
     assert!(!res[0].ok);
@@ -2969,7 +2976,7 @@ fn cleanup_scan_and_remote_delete_with_lease() {
     );
     sh(&dir, &["branch", "--set-upstream-to=origin/master"]);
     sh(&dir, &["tag", "origin/master"]); // ambiguous short spelling for the upstream
-    let scan2 = block(cleanup_scan(r.clone(), true)).unwrap();
+    let scan2 = block(cleanup_scan(r.clone(), true, Some(true))).unwrap();
     assert_eq!(scan2.push_remote.as_deref(), Some("origin"));
     assert_eq!(
         scan2.head_upstream.as_deref(),
@@ -2977,12 +2984,13 @@ fn cleanup_scan_and_remote_delete_with_lease() {
     );
     // A separate push destination can contain a different branch at exactly the scanned tip.
     sh(&dir, &["config", "remote.origin.pushurl", &s(&other)]);
-    let split = block(cleanup_scan(r.clone(), true)).unwrap();
+    let split = block(cleanup_scan(r.clone(), true, Some(true))).unwrap();
     assert!(split.branches.iter().all(|b| b.kind == "local"));
     assert!(block(delete_remote_branches(
         r.clone(),
         "origin".into(),
-        vec![req("moved")]
+        vec![req("moved")],
+        None,
     ))
     .is_err());
     sh(&dir, &["config", "--unset", "remote.origin.pushurl"]);
@@ -2992,9 +3000,275 @@ fn cleanup_scan_and_remote_delete_with_lease() {
         "origin".into(),
         vec![RemoteDelete {
             name: "*".into(),
-            sha: "abcd".into()
-        }]
+            sha: "abcd".into(),
+            content: false,
+        }],
+        None,
     ))
     .is_err());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn cleanup_detects_squash_and_rebase_merges_without_false_positives() {
+    use crate::cleanup::{
+        cleanup_scan, delete_remote_branches, MergeKind, RemoteBase, RemoteDelete,
+    };
+    let base = temp_repo("cleanup-content");
+    let dir = base.join("work");
+    let origin = base.join("origin.git");
+    std::fs::create_dir_all(&dir).unwrap();
+    sh(&base, &["init", "-q", "--bare", "-b", "main", &s(&origin)]);
+    sh(&dir, &["init", "-q", "-b", "main"]);
+    sh(&dir, &["config", "commit.gpgsign", "false"]);
+    sh(&dir, &["config", "core.autocrlf", "false"]);
+    let lines =
+        |n: usize, tag: &str| -> String { (0..n).map(|i| format!("{tag} line {i}\n")).collect() };
+    let put = |f: &str, body: &str| std::fs::write(dir.join(f), body).unwrap();
+    let edit = |f: &str, from: &str, to: &str| {
+        let body = std::fs::read_to_string(dir.join(f)).unwrap();
+        assert!(body.contains(from), "{f}: {from}");
+        std::fs::write(dir.join(f), body.replacen(from, to, 1)).unwrap();
+    };
+    let head = || sh(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+    let checkout = |args: &[&str]| {
+        let mut a = vec!["checkout", "-q"];
+        a.extend_from_slice(args);
+        sh(&dir, &a);
+    };
+    let squash_into_main = |branch: &str| {
+        checkout(&["main"]);
+        sh(&dir, &["merge", "-q", "--squash", branch]);
+        sh(&dir, &["commit", "-qm", &format!("squash {branch}")]);
+    };
+    for f in ["a", "b", "c", "d", "e", "w"] {
+        put(f, &lines(30, f));
+    }
+    put("v", "version = 0.1\n");
+    std::fs::write(dir.join("img.bin"), [0u8, 1, 2, 3, 255, 0, 7]).unwrap();
+    commit_all(&dir, "base");
+
+    // squash merge of two commits, with a binary change
+    checkout(&["-b", "squash"]);
+    edit("a", "a line 3\n", "a line 3 changed\n");
+    commit_all(&dir, "s1");
+    edit("a", "a line 20\n", "a line 20 changed\n");
+    std::fs::write(dir.join("img.bin"), [9u8, 0, 8, 0, 7]).unwrap();
+    commit_all(&dir, "s2");
+    squash_into_main("squash");
+
+    // squash merge, then main changes the same line again
+    checkout(&["-b", "version", "main"]);
+    edit("v", "0.1", "0.2");
+    commit_all(&dir, "bump");
+    squash_into_main("version");
+    edit("v", "0.2", "0.3");
+    commit_all(&dir, "bump again");
+
+    // rebase merge: both commits replayed onto main
+    checkout(&["-b", "rebased", "main~2"]);
+    edit("b", "b line 1\n", "b line 1 x\n");
+    commit_all(&dir, "r1");
+    edit("b", "b line 25\n", "b line 25 y\n");
+    commit_all(&dir, "r2");
+    checkout(&["main"]);
+    sh(&dir, &["cherry-pick", "main..rebased"]);
+
+    // branch merges main into itself, then gets squash merged
+    checkout(&["-b", "synced", "main~3"]);
+    edit("c", "c line 2\n", "c line 2 z\n");
+    commit_all(&dir, "c1");
+    sh(&dir, &["merge", "-q", "--no-edit", "main"]);
+    edit("c", "c line 28\n", "c line 28 z\n");
+    commit_all(&dir, "c2");
+    squash_into_main("synced");
+
+    // squash merged, then the branch got one more commit
+    checkout(&["-b", "extra", "main"]);
+    edit("d", "d line 4\n", "d line 4 e\n");
+    commit_all(&dir, "x1");
+    squash_into_main("extra");
+    checkout(&["extra"]);
+    edit("d", "d line 26\n", "d line 26 e\n");
+    commit_all(&dir, "x2 unmerged");
+
+    // only one of two commits made it
+    checkout(&["-b", "partial", "main"]);
+    edit("e", "e line 5\n", "e line 5 p\n");
+    commit_all(&dir, "p1");
+    let p1 = head();
+    edit("e", "e line 27\n", "e line 27 p\n");
+    commit_all(&dir, "p2 unmerged");
+    checkout(&["main"]);
+    sh(&dir, &["cherry-pick", &p1]);
+
+    // differs from a main change only in whitespace
+    checkout(&["-b", "spaces", "main"]);
+    edit("w", "w line 6\n", "w line 6 b a r\n");
+    commit_all(&dir, "spaces");
+    checkout(&["main"]);
+    edit("w", "w line 6\n", "w line 6 bar\n");
+    commit_all(&dir, "bar");
+
+    // the same change was on main once, but reverted before the branch started
+    edit("w", "w line 15\n", "w line 15 again\n");
+    commit_all(&dir, "m1");
+    sh(&dir, &["revert", "--no-edit", "HEAD"]);
+    checkout(&["-b", "redo", "main"]);
+    edit("w", "w line 15\n", "w line 15 again\n");
+    commit_all(&dir, "redo");
+
+    // no net change
+    checkout(&["-b", "empty", "main"]);
+    sh(&dir, &["commit", "-q", "--allow-empty", "-m", "nothing"]);
+    checkout(&["-b", "undone", "main"]);
+    edit("w", "w line 9\n", "w line 9 u\n");
+    commit_all(&dir, "u");
+    sh(&dir, &["revert", "--no-edit", "HEAD"]);
+
+    // unrelated history
+    checkout(&["--orphan", "orphan"]);
+    sh(&dir, &["rm", "-rfq", "."]);
+    put("o", "o\n");
+    commit_all(&dir, "orphan");
+    checkout(&["main"]);
+
+    sh(&dir, &["remote", "add", "origin", &s(&origin)]);
+    sh(
+        &dir,
+        &[
+            "push", "-q", "origin", "main", "squash", "version", "spaces",
+        ],
+    );
+
+    // squash merged into the local main only: origin's copy must stay unmerged
+    checkout(&["-b", "localonly", "main"]);
+    edit("e", "e line 15\n", "e line 15 l\n");
+    commit_all(&dir, "l");
+    sh(&dir, &["push", "-q", "origin", "localonly"]);
+    squash_into_main("localonly");
+    sh(&dir, &["fetch", "-q", "origin"]);
+    sh(
+        &dir,
+        &["branch", "-q", "--set-upstream-to=origin/squash", "squash"],
+    );
+    // someone else's remote: listed, but never compared by content
+    sh(&dir, &["remote", "add", "colleague", &s(&origin)]);
+    sh(&dir, &["fetch", "-q", "colleague"]);
+
+    let objects = || sh(&dir, &["count-objects", "-v"]);
+    let before = objects();
+    let scan = block(cleanup_scan(s(&dir), true, Some(true))).unwrap();
+    assert_eq!(objects(), before, "the scan must not write objects");
+    assert!(!scan.content_incomplete);
+    assert_eq!(scan.content_remotes, ["origin"]);
+    assert!(scan.all_remotes);
+    // by default only the user's own remotes are listed; local branches know their upstream
+    let own = block(cleanup_scan(s(&dir), true, Some(false))).unwrap();
+    assert!(!own.all_remotes);
+    assert!(own
+        .branches
+        .iter()
+        .all(|b| b.remote.as_deref() != Some("colleague")));
+    assert!(own.branches.iter().any(|b| b.name == "origin/squash"));
+    let local_only = own.branches.iter().find(|b| b.name == "localonly").unwrap();
+    assert_eq!(local_only.upstream, None);
+    let squash = own.branches.iter().find(|b| b.name == "squash").unwrap();
+    assert_eq!(
+        squash.upstream.as_deref(),
+        Some("refs/remotes/origin/squash")
+    );
+    let kind = |name: &str| {
+        scan.branches
+            .iter()
+            .find(|b| b.name == name)
+            .unwrap_or_else(|| panic!("{name}"))
+            .merged
+    };
+    for name in [
+        "squash",
+        "version",
+        "rebased",
+        "synced",
+        "localonly",
+        "origin/squash",
+        "origin/version",
+    ] {
+        assert_eq!(kind(name), Some(MergeKind::Content), "{name}");
+    }
+    for name in [
+        "extra",
+        "partial",
+        "spaces",
+        "redo",
+        "empty",
+        "undone",
+        "orphan",
+        "origin/spaces",
+        "origin/localonly",
+        "colleague/squash",
+        "colleague/version",
+    ] {
+        assert_eq!(kind(name), None, "{name}");
+    }
+
+    // remote delete of a content-merged branch: only while origin's main is unchanged
+    let sha_of = |name: &str| {
+        scan.branches
+            .iter()
+            .find(|b| b.name == name)
+            .unwrap()
+            .sha
+            .clone()
+    };
+    let req = |n: &str| RemoteDelete {
+        name: n.into(),
+        sha: sha_of(&format!("origin/{n}")),
+        content: true,
+    };
+    let scanned = || {
+        Some(RemoteBase {
+            name: "main".into(),
+            sha: sha_of("origin/main"),
+        })
+    };
+    let other = base.join("other");
+    sh(&base, &["clone", "-q", &s(&origin), &s(&other)]);
+    sh(&other, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(other.join("n"), "new\n").unwrap();
+    commit_all(&other, "moves main");
+    sh(&other, &["push", "-q", "origin", "main"]);
+    let res = block(delete_remote_branches(
+        s(&dir),
+        "origin".into(),
+        vec![req("squash")],
+        scanned(),
+    ))
+    .unwrap();
+    assert!(!res[0].ok, "{res:?}");
+    let res = block(delete_remote_branches(
+        s(&dir),
+        "origin".into(),
+        vec![req("squash")],
+        None,
+    ))
+    .unwrap();
+    assert!(!res[0].ok, "{res:?}");
+    assert_eq!(
+        sh_code(
+            &origin,
+            &["rev-parse", "-q", "--verify", "refs/heads/squash"]
+        ),
+        0
+    );
+    sh(&other, &["push", "-q", "--force", "origin", "HEAD~1:main"]);
+    let res = block(delete_remote_branches(
+        s(&dir),
+        "origin".into(),
+        vec![req("squash")],
+        scanned(),
+    ))
+    .unwrap();
+    assert!(res[0].ok, "{res:?}");
     let _ = std::fs::remove_dir_all(&base);
 }

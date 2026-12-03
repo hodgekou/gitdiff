@@ -1,20 +1,36 @@
 //! Branch cleanup: list the local / remote branches with the time of their last commit and
-//! whether the base branch (`master` / `main`) already contains them, and delete remote
+//! whether the base branch (`master` / `main`) already contains them (their history, or only
+//! their changes after a squash / rebase merge, see cleanup_content.rs), and delete remote
 //! branches in bulk. Which branches to offer and which to protect is decided by the
 //! frontend (src/lib/branchCleanup.ts); local branches are deleted with the `deleteBranch`
 //! action.
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::cleanup_content;
 use crate::commands::{blocking, redact_credentials, CmdResult};
 use crate::git;
 use crate::validate as v;
 
 /// Base branch names, in order of preference.
 const BASE_NAMES: [&str; 2] = ["master", "main"];
+
+/// Time the content check of one scan may take; branches left unchecked stay unmerged.
+const CONTENT_BUDGET: Duration = Duration::from_secs(5);
+
+/// How the base branch contains a branch.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum MergeKind {
+    /// The tip is reachable from the base (`--merged`).
+    Ancestor,
+    /// Only the changes are in the base (squash / rebase merge, cherry-pick).
+    Content,
+}
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -24,12 +40,16 @@ pub struct CleanupBranch {
     /// "feat/x" | "origin/feat/x"
     pub name: String,
     pub full: String,
+    /// A local branch's upstream (full ref, `refs/remotes/origin/feat/x`).
+    pub upstream: Option<String>,
     pub remote: Option<String>,
     pub sha: String,
     /// Committer date of the tip (unix seconds).
     pub time: i64,
-    /// The tip is reachable from the base branch (local or any remote's copy of it).
-    pub merged: bool,
+    /// None: not merged. Ancestor: the tip is reachable from the base branch (local or any
+    /// remote's copy). Content: its changes are in the base: a local branch's in any copy of
+    /// it, a remote branch's in the same remote's copy.
+    pub merged: Option<MergeKind>,
 }
 
 #[derive(Serialize, Debug)]
@@ -46,12 +66,22 @@ pub struct CleanupScan {
     /// `remote.pushDefault`, `branch.<name>.remote`), else `remote.pushDefault`.
     pub push_remote: Option<String>,
     pub head_upstream: Option<String>,
+    /// The branches of every cleanable remote are listed; else only the user's own remotes'
+    /// (`content_remotes`).
+    pub all_remotes: bool,
+    /// The user's own remotes, whose branches are also compared by content: the push remote and the user's own
+    /// (SSH login = repository owner). Other people's remotes never are.
+    pub content_remotes: Vec<String>,
+    /// The content check didn't finish for every branch (time budget, limits, old git):
+    /// some branches merged that way may show as unmerged.
+    pub content_incomplete: bool,
 }
 
 /// Never deleted on a remote, whatever the caller asks for (the frontend filters them too).
 const PROTECTED: [&str; 3] = ["master", "main", "develop"];
 
-const SCAN_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(committerdate:unix)";
+const SCAN_FORMAT: &str =
+    "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(upstream)";
 
 /// The configured remote a `refs/remotes/...` ref belongs to: the longest remote name that
 /// prefixes it (remote names may contain `/`). None for refs of no configured remote.
@@ -120,7 +150,7 @@ fn cleanable_remotes(config: &str, remotes: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Branches from `for-each-ref SCAN_FORMAT refs/heads refs/remotes` (merged = false).
+/// Branches from `for-each-ref SCAN_FORMAT refs/heads refs/remotes` (merged = None).
 /// Remote-tracking refs count only for `cleanable` remotes (see `cleanable_remotes`); the
 /// longest matching name among `all` remotes decides which remote a ref belongs to.
 /// Skips `<remote>/HEAD` and malformed lines.
@@ -128,7 +158,7 @@ fn parse_branches(out: &str, all: &[String], cleanable: &[String]) -> Vec<Cleanu
     out.lines()
         .filter_map(|line| {
             let f: Vec<&str> = line.split('\0').collect();
-            if f.len() != 3 || f[1].is_empty() {
+            if !(3..=4).contains(&f.len()) || f[1].is_empty() {
                 return None;
             }
             let full = f[0];
@@ -145,14 +175,22 @@ fn parse_branches(out: &str, all: &[String], cleanable: &[String]) -> Vec<Cleanu
                 }
                 ("remote", n.to_string(), Some(remote.clone()))
             };
+            let upstream = f
+                .get(3)
+                .map(|u| u.trim())
+                .filter(|u| {
+                    kind == "local" && !u.is_empty() && !u.contains(char::REPLACEMENT_CHARACTER)
+                })
+                .map(str::to_string);
             Some(CleanupBranch {
                 kind,
                 name,
                 full: full.to_string(),
+                upstream,
                 remote,
                 sha: f[1].to_string(),
                 time: f[2].trim().parse().unwrap_or(0),
-                merged: false,
+                merged: None,
             })
         })
         .collect()
@@ -219,8 +257,15 @@ fn same_push_destination(repo: &Path, remote: &str) -> bool {
         && urls(&["remote", "get-url", "--push", "--all", remote]).as_ref() == Some(&fetch)
 }
 
-pub(crate) fn fetch_for_cleanup(repo: &Path) -> CmdResult<String> {
-    for rm in cleanable(repo, &remote_names(repo)?) {
+/// Fetch the cleanable remotes (`all`), or only the user's own (see `own_remotes`).
+pub(crate) fn fetch_for_cleanup(repo: &Path, all: bool) -> CmdResult<String> {
+    let names = remote_names(repo)?;
+    let mut list = cleanable(repo, &names);
+    if !all {
+        let (push_remote, _) = push_and_upstream(repo)?;
+        list = own_remotes(repo, &names, &list, &push_remote);
+    }
+    for rm in list {
         let mapping = format!("+refs/heads/*:refs/remotes/{rm}/*");
         git::run(
             repo,
@@ -240,37 +285,10 @@ pub(crate) fn fetch_for_cleanup(repo: &Path) -> CmdResult<String> {
     Ok(String::new())
 }
 
-fn scan(repo: &Path, include_remotes: bool) -> CmdResult<CleanupScan> {
-    let all = remote_names(repo)?;
-    let remotes = if include_remotes {
-        cleanable(repo, &all)
-    } else {
-        Vec::new()
-    };
-    let out = git::run(
-        repo,
-        &["for-each-ref", SCAN_FORMAT, "refs/heads", "refs/remotes"],
-    )?;
-    let mut branches = parse_branches(&out, &all, &remotes);
-    let (base, refs) = base_refs(&branches);
-    let mut merged: HashSet<String> = HashSet::new();
-    for r in &refs {
-        let list = git::run(
-            repo,
-            &[
-                "for-each-ref",
-                &format!("--merged={r}"),
-                "--format=%(refname)",
-                "refs/heads",
-                "refs/remotes",
-            ],
-        )?;
-        merged.extend(list.lines().map(str::to_string));
-    }
-    for b in &mut branches {
-        b.merged = merged.contains(&b.full);
-    }
-    // Where `git push` goes from the current branch, as git resolves it.
+/// Where `git push` goes from the current branch (`branch.<name>.pushRemote`,
+/// `remote.pushDefault`, `branch.<name>.remote`), else `remote.pushDefault`; and the current
+/// branch's upstream (full ref).
+fn push_and_upstream(repo: &Path) -> CmdResult<(Option<String>, Option<String>)> {
     let heads = git::run(
         repo,
         &[
@@ -290,19 +308,167 @@ fn scan(repo: &Path, include_remotes: bool) -> CmdResult<CleanupScan> {
                 .map(|s| s.trim_end_matches(['\r', '\n']).to_string())
         })
         .filter(|s| !s.is_empty());
+    Ok((
+        push_remote,
+        Some(upstream.to_owned()).filter(|s| !s.is_empty()),
+    ))
+}
+
+/// The user's own cleanable remotes: the push remote (else `origin`, else the only remote, like
+/// `ownRemote` in src/lib/branchCleanup.ts) first, then those whose SSH login owns the
+/// repository. Other people's remotes are never among them.
+fn own_remotes(
+    repo: &Path,
+    all: &[String],
+    cleanable: &[String],
+    push_remote: &Option<String>,
+) -> Vec<String> {
+    let default_remote = match push_remote {
+        Some(r) => Some(r.clone()),
+        None if all.iter().any(|r| r == "origin") => Some("origin".to_string()),
+        None if all.len() == 1 => all.first().cloned(),
+        None => None,
+    };
+    let mut own: Vec<String> = default_remote
+        .into_iter()
+        .filter(|r| cleanable.contains(r))
+        .collect();
+    // Asking SSH who the user is only matters when there are other remotes.
+    if cleanable.iter().any(|r| !own.contains(r)) {
+        for r in crate::ssh::own_remotes(repo) {
+            if cleanable.contains(&r) && !own.contains(&r) {
+                own.push(r);
+            }
+        }
+    }
+    own
+}
+
+/// `include_remotes`: false lists local branches only (fetching failed). `all_remotes`: list
+/// the branches of every cleanable remote; else only of the user's own remotes (needed for
+/// their base branches and for the remote copies of local branches).
+fn scan(repo: &Path, include_remotes: bool, all_remotes: bool) -> CmdResult<CleanupScan> {
+    let all = remote_names(repo)?;
+    let cleanable_list = if include_remotes {
+        cleanable(repo, &all)
+    } else {
+        Vec::new()
+    };
+    let (push_remote, head_upstream) = push_and_upstream(repo)?;
+    let own = own_remotes(repo, &all, &cleanable_list, &push_remote);
+    let listed = if all_remotes {
+        cleanable_list.clone()
+    } else {
+        own.clone()
+    };
+    let out = git::run(
+        repo,
+        &["for-each-ref", SCAN_FORMAT, "refs/heads", "refs/remotes"],
+    )?;
+    let mut branches = parse_branches(&out, &all, &listed);
+    let (base, refs) = base_refs(&branches);
+    let mut merged: HashSet<String> = HashSet::new();
+    for r in &refs {
+        let list = git::run(
+            repo,
+            &[
+                "for-each-ref",
+                &format!("--merged={r}"),
+                "--format=%(refname)",
+                "refs/heads",
+                "refs/remotes",
+            ],
+        )?;
+        merged.extend(list.lines().map(str::to_string));
+    }
+    for b in &mut branches {
+        if merged.contains(&b.full) {
+            b.merged = Some(MergeKind::Ancestor);
+        }
+    }
+    let content_incomplete = mark_content_merged(repo, &mut branches, &refs, &own);
     Ok(CleanupScan {
         base,
         base_refs: refs,
         remotes: all,
-        head_upstream: Some(upstream.to_owned()).filter(|s| !s.is_empty()),
+        head_upstream,
         push_remote,
         branches,
+        all_remotes: all_remotes && include_remotes,
+        content_remotes: own,
+        content_incomplete,
     })
 }
 
+/// Mark the branches whose changes (not history) are in a base ref, comparing only with
+/// `compare` remotes (in that order) and the local base. Remote branches are checked against
+/// their own remote's base only (a fork having the change says nothing about another remote);
+/// local ones against each of those bases. Other remotes' branches and bases are never
+/// compared. Returns whether the check was incomplete.
+fn mark_content_merged(
+    repo: &Path,
+    branches: &mut [CleanupBranch],
+    base_refs: &[String],
+    compare: &[String],
+) -> bool {
+    let deadline = Instant::now() + CONTENT_BUDGET;
+    let mut incomplete = false;
+    let bases: Vec<(String, Option<String>)> = {
+        let mut list: Vec<(String, Option<String>)> = branches
+            .iter()
+            .filter(|b| base_refs.contains(&b.full))
+            .filter(|b| b.remote.as_ref().is_none_or(|r| compare.contains(r)))
+            .map(|b| (b.sha.clone(), b.remote.clone()))
+            .collect();
+        // compare order, the local base last
+        list.sort_by_key(|(_, remote)| match remote {
+            Some(r) => compare.iter().position(|c| c == r).unwrap_or(usize::MAX),
+            None => usize::MAX,
+        });
+        list
+    };
+    let mut checked: HashSet<(String, String)> = HashSet::new();
+    for (base_sha, base_remote) in bases {
+        let idx: Vec<usize> = branches
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| {
+                b.merged.is_none()
+                    && !base_refs.contains(&b.full)
+                    && !checked.contains(&(base_sha.clone(), b.sha.clone()))
+                    && match &base_remote {
+                        Some(r) => b.kind == "local" || b.remote.as_ref() == Some(r),
+                        None => b.kind == "local",
+                    }
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if idx.is_empty() {
+            continue;
+        }
+        let tips: Vec<String> = idx.iter().map(|&i| branches[i].sha.clone()).collect();
+        let d = cleanup_content::detect(repo, &base_sha, &tips, deadline);
+        incomplete |= d.incomplete;
+        for i in idx {
+            let b = &mut branches[i];
+            if d.found.contains(&b.sha) {
+                b.merged = Some(MergeKind::Content);
+            } else if !d.incomplete {
+                checked.insert((base_sha.clone(), b.sha.clone()));
+            }
+        }
+    }
+    incomplete
+}
+
 #[tauri::command]
-pub async fn cleanup_scan(repo: String, include_remotes: bool) -> CmdResult<CleanupScan> {
-    blocking(move || scan(&v::dir(&repo)?, include_remotes)).await
+pub async fn cleanup_scan(
+    repo: String,
+    include_remotes: bool,
+    all_remotes: Option<bool>,
+) -> CmdResult<CleanupScan> {
+    let all_remotes = all_remotes.unwrap_or(true);
+    blocking(move || scan(&v::dir(&repo)?, include_remotes, all_remotes)).await
 }
 
 #[derive(Deserialize, Debug)]
@@ -311,6 +477,19 @@ pub struct RemoteDelete {
     /// Branch name on the remote (without the `<remote>/` prefix).
     pub name: String,
     /// The tip the user reviewed: the remote branch is only deleted while it still points there.
+    pub sha: String,
+    /// Offered only because its changes are in the base (see `MergeKind::Content`): deleted
+    /// only while the remote's base branch is still where the scan saw it.
+    #[serde(default)]
+    pub content: bool,
+}
+
+/// The remote's base branch as scanned.
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBase {
+    /// Branch name on the remote (`main`).
+    pub name: String,
     pub sha: String,
 }
 
@@ -361,10 +540,24 @@ fn parse_push(stdout: &str, names: &[String], fallback: &str) -> Vec<DeleteResul
         .collect()
 }
 
+/// Where the remote's base branch is now (`git ls-remote`), None when that can't be told.
+fn remote_base_now(repo: &Path, remote: &str, base: &str) -> Option<String> {
+    let target = format!("refs/heads/{base}");
+    let out = git::exec(repo, &["ls-remote", remote, &target], None).ok()?;
+    if out.code != 0 {
+        return None;
+    }
+    let text = out.stdout_str();
+    let mut lines = text.lines().filter(|l| !l.is_empty());
+    let (sha, name) = lines.next()?.split_once('\t')?;
+    (name == target && lines.next().is_none()).then(|| sha.to_string())
+}
+
 fn delete_remote(
     repo: &Path,
     remote: &str,
     branches: &[RemoteDelete],
+    base: Option<&RemoteBase>,
 ) -> CmdResult<Vec<DeleteResult>> {
     let rm = v::remote(remote)?;
     // `<remote>/<x>` must mean the remote's `refs/heads/<x>`, or the wrong branch could go.
@@ -373,6 +566,14 @@ fn delete_remote(
             "远端 {rm} 无法安全地将已扫描的分支映射到推送目标，不能批量清理"
         ));
     }
+    // Content-merged branches are justified by the base as scanned: if it moved since
+    // (force-push, revert, deletion) or can't be read, they are kept.
+    let base_ok = branches.iter().any(|b| b.content)
+        && base.is_some_and(|b| {
+            v::refspec_part(&b.name).is_ok()
+                && v::sha(&b.sha).is_ok()
+                && remote_base_now(repo, &rm, &b.name).is_some_and(|now| now == b.sha)
+        });
     let mut results = Vec::with_capacity(branches.len());
     let mut checked = Vec::with_capacity(branches.len());
     for (index, b) in branches.iter().enumerate() {
@@ -399,6 +600,15 @@ fn delete_remote(
                     name,
                     ok: false,
                     message: Some("受保护分支，未删除".into()),
+                },
+            ));
+        } else if b.content && !base_ok {
+            results.push((
+                index,
+                DeleteResult {
+                    name,
+                    ok: false,
+                    message: Some("基准分支在扫描后发生了变化，未删除，请重新检查".into()),
                 },
             ));
         } else {
@@ -459,15 +669,17 @@ fn delete_remote(
 
 /// Delete branches of one remote (`git push --porcelain --force-with-lease=… <remote> :refs/heads/<name>…`).
 /// One result per branch in request order. Invalid requests are rejected before pushing.
+/// `base`: the remote's base branch as scanned, required by `content` branches.
 #[tauri::command]
 pub async fn delete_remote_branches(
     repo: String,
     remote: String,
     branches: Vec<RemoteDelete>,
+    base: Option<RemoteBase>,
 ) -> CmdResult<Vec<DeleteResult>> {
     blocking(move || {
         let _tx = git::try_enter_git_op()?;
-        delete_remote(&v::dir(&repo)?, &remote, &branches)
+        delete_remote(&v::dir(&repo)?, &remote, &branches, base.as_ref())
     })
     .await
 }

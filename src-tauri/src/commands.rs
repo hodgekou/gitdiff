@@ -2252,7 +2252,11 @@ pub enum Action {
     RemoveRemote {
         name: String,
     },
-    FetchForCleanup,
+    FetchForCleanup {
+        /// Every cleanable remote; else only the user's own.
+        #[serde(default)]
+        all: bool,
+    },
     Fetch {
         remote: Option<String>,
         prune: bool,
@@ -2903,7 +2907,7 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
                 }
                 git::run_verbose(r, &["remote", "remove", &n])
             }
-            Action::FetchForCleanup => crate::cleanup::fetch_for_cleanup(r),
+            Action::FetchForCleanup { all } => crate::cleanup::fetch_for_cleanup(r, all),
             Action::Fetch { remote, prune, background } => {
                 if background {
                     match fetch_runs_program(r) {

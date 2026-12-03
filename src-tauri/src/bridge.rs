@@ -37,11 +37,13 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
         "cleanup_scan" => val(block_on(crate::cleanup::cleanup_scan(
             arg(a, "repo")?,
             arg(a, "includeRemotes")?,
+            arg(a, "allRemotes")?,
         ))),
         "delete_remote_branches" => val(block_on(crate::cleanup::delete_remote_branches(
             arg(a, "repo")?,
             arg(a, "remote")?,
             arg(a, "branches")?,
+            arg(a, "base")?,
         ))),
         "log" => block_on(c::log_json(
             arg(a, "repo")?,
