@@ -90,15 +90,11 @@ mod mac {
 
     pub fn on_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         let id = event.id().as_ref();
-        // The "More from hodgekou" items open in the browser.
         if let Some(link) = id.strip_prefix(LINK_PREFIX) {
             let _ = links::open(app, link);
             return;
         }
-        // Custom Undo/Redo items: the frontend decides between text undo in a focused
-        // input and git undo/redo; Select All is scoped the same way. "Check for Updates…" opens Settings and checks there,
-        // "About GitDiff" opens Settings ▸ About, and "Star GitDiff on GitHub" runs the
-        // shared star-or-open-browser flow in the frontend.
+        // Custom items the frontend handles (see `build`).
         let action = match id {
             UNDO => "undo",
             REDO => "redo",
@@ -108,8 +104,7 @@ mod mac {
             STAR_REPO => "star-repo",
             _ => return,
         };
-        // These two show something in the window, so bring it back if it is minimized
-        // (⌘M) or hidden. A window that is already on screen is left as it is.
+        // These show something in the window: bring it back if minimized (⌘M) or hidden.
         if matches!(id, ABOUT | CHECK_UPDATE) {
             if let Some(w) = app.get_webview_window("main") {
                 let minimized = w.is_minimized().unwrap_or(false);
@@ -124,19 +119,15 @@ mod mac {
         let _ = app.emit("menu-action", action);
     }
 
-    /// Custom app menu. The default macOS menu binds ⌘W to "Close Window", which would
-    /// close the app instead of the current repo tab, and ⌘Z/⌘⇧Z to the native text undo,
-    /// which would swallow our git undo/redo shortcuts. Instead ⌘Z/⌘⇧Z are custom items
-    /// that emit `menu-action` ("undo" / "redo") to the frontend, which routes them to
-    /// the focused text field or to git. ⌘A is a custom item too: the native Select All
-    /// selects the whole page, so the frontend scopes it (text field, terminal, file list or
-    /// code pane under the last click). Clipboard items stay so copy/paste keep working
-    /// in inputs and the terminal.
+    /// Custom app menu. The default macOS menu binds ⌘W to "Close Window" (closing the app,
+    /// not the repo tab) and ⌘Z/⌘⇧Z to native text undo (swallowing git undo/redo). So
+    /// ⌘Z/⌘⇧Z/⌘A are custom items emitting `menu-action`, and the frontend routes them to the
+    /// focused text field, git, or the pane under the last click (native Select All selects
+    /// the whole page). Clipboard items stay so copy/paste work in inputs and the terminal.
     ///
-    /// "About GitDiff" is a custom item too: the native About panel cannot show a
-    /// clickable link, so it opens Settings ▸ About, which has the Star / repository row.
-    /// "Star GitDiff on GitHub" emits a `menu-action` so the frontend runs the shared
-    /// `gh` star-or-browser flow, and "More from hodgekou" opens catalog links (links.rs).
+    /// "About GitDiff" opens Settings ▸ About because the native About panel cannot show a
+    /// clickable link. "Star GitDiff on GitHub" runs the frontend's `gh` star-or-browser flow;
+    /// "More from hodgekou" opens catalog links (links.rs).
     pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         let table = tables().get(INITIAL_LOCALE);
         let text = |key: &'static str| -> &str {
@@ -146,8 +137,7 @@ mod mac {
                 .unwrap_or(key)
         };
         let mut localized: Vec<(&'static str, Entry<R>)> = Vec::new();
-        // The three constructors below build an entry with its menu.json label and
-        // remember it, so `relabel` can change the label later.
+        // Constructors below remember each entry so `relabel` can change its label later.
         let mut item = |id: String, key: &'static str, accelerator: Option<&str>| {
             let i = MenuItem::with_id(app, id, text(key), true, accelerator)?;
             localized.push((key, Entry::Item(i.clone())));

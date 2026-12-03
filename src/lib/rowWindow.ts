@@ -1,6 +1,5 @@
-// Row window of a virtualized list that changes in steps: scrolling inside a step renders nothing new,
-// so a scroll handler can store just the step index (`scrollStep`) and React only re-renders when the
-// index changes (once every `step` rows instead of on every scroll event).
+// Row window of a virtualized list that changes in steps: a scroll handler stores just the step index
+// (`scrollStep`), so React re-renders once every `step` rows instead of on every scroll event.
 
 /** Index of the step `scrollTop` falls in. */
 export function scrollStep(scrollTop: number, rowH: number, step: number): number {
@@ -8,10 +7,7 @@ export function scrollStep(scrollTop: number, rowH: number, step: number): numbe
   return Math.max(0, Math.floor(Math.max(0, scrollTop) / (rowH * step)));
 }
 
-/**
- * Rows [start, end) to render for scroll step `stepIndex` in a viewport `viewH` px tall: every row that
- * can be visible anywhere within the step, plus `overscan` rows on each side, clamped to [0, count).
- */
+/** Rows [start, end) visible anywhere within step `stepIndex`, plus `overscan` on each side, clamped to [0, count). */
 export function stepWindow(
   stepIndex: number,
   viewH: number,

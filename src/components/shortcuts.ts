@@ -177,8 +177,7 @@ let lastSelectAll = 0;
  *  - terminal → the terminal buffer (Windows/Linux: Ctrl+A stays the shell's start-of-line),
  *  - a select-all target under the last click (file list, code pane) → that target (see selectAll.ts),
  *  - anywhere else → nothing.
- * `fromMenu`: the menu swallowed the key, so text select-all has to be triggered by hand.
- * Returns false when the keydown should keep its default action.
+ * `fromMenu`: as in routeUndo. Returns false when the keydown should keep its default action.
  */
 export function routeSelectAll(fromMenu: boolean): boolean {
   const el = document.activeElement;
@@ -191,7 +190,6 @@ export function routeSelectAll(fromMenu: boolean): boolean {
     if (fromMenu) document.execCommand("selectAll");
     return fromMenu;
   }
-  // If both the keydown and the menu item fire for the same keystroke, act once.
   const now = Date.now();
   if (now - lastSelectAll < 250) return true;
   lastSelectAll = now;

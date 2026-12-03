@@ -22,10 +22,9 @@ export const MAX_HIGHLIGHT_CHARS = 400 * 1024;
 const LIGHT = "github-light";
 const DARK = "github-dark";
 
-// ---------------------------------------------------------------- theme
 export { isDarkTheme, subscribeTheme };
 
-// ---------------------------------------------------------------- language detection
+// Language detection
 const EXTRA_EXT: Record<string, string> = {
   js: "javascript",
   mjs: "javascript",
@@ -107,7 +106,6 @@ export function langForPath(path: string): string | null {
   return id;
 }
 
-// ---------------------------------------------------------------- highlighter
 let hlPromise: Promise<HighlighterCore> | null = null;
 function highlighter(): Promise<HighlighterCore> {
   if (!hlPromise) {
@@ -141,9 +139,8 @@ function ensure(hl: HighlighterCore, kind: "lang" | "theme", id: string): Promis
   return p;
 }
 
-// Token cache: LRU bounded by an estimate of the memory the tokens take (not by entry count: one 400 KB
-// file used to cost as much as 24 small ones). Keyed by lang|theme|fingerprint of the text, so the key
-// is ~30 chars instead of a copy of the whole text.
+// Token cache: LRU bounded by estimated memory, not entry count (one 400 KB file costs as much as many
+// small ones). Keyed by lang|theme|text fingerprint rather than a copy of the text.
 /** Estimated bytes of token data kept at most (≈ 4 MB of source text plus its token objects). */
 export const HIGHLIGHT_CACHE_BYTES = 8 * 1024 * 1024;
 const TOKEN_BYTES = 40; // one Tok object + its array slot
@@ -174,9 +171,8 @@ function convert(line: ThemedToken[], defaultFg: string): LineTokens {
 /** Lines longer than this are not tokenized by shiki (left plain, cheap). */
 const MAX_TOKENIZE_LINE = 3000;
 /**
- * Tokenize at most about this many characters per shiki call. Tokenizing costs roughly 2-6 ms per KB, so
- * a chunk stays well under a frame; chunks run back to back until TIME_SLICE_MS has passed, then the UI
- * gets a turn. (Chunking by line count blocked ~0.9 s on files with long lines.)
+ * Characters per shiki call (~2-6 ms per KB, well under a frame); chunks run back to back until
+ * TIME_SLICE_MS has passed, then the UI gets a turn. Chunk by chars, not lines: long lines blocked ~0.9 s.
  */
 const CHUNK_CHARS = 4 * 1024;
 const TIME_SLICE_MS = 12;
@@ -209,7 +205,7 @@ function chunkEnd(lines: string[], from: number): number {
 }
 
 // Fingerprint per lines array: callers pass the same array on every render, so the text is hashed once
-// (a re-render no longer joins up to 400 KB just to look the cache up). null = too large.
+// instead of joined on every cache lookup. null = too large.
 const fingerprints = new WeakMap<readonly string[], LinesFingerprint | null>();
 function fingerprintOf(lines: readonly string[]): LinesFingerprint | null {
   let fp = fingerprints.get(lines);

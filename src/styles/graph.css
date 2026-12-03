@@ -82,7 +82,9 @@
   flex: none; height: 18px; padding: 0 5px; border-radius: 9px;
   display: inline-flex; align-items: center; font-size: 12px; color: var(--fg-muted);
 }
-.cg-pill-line { flex: 1 0 6px; height: 1px; align-self: center; }
+/* Continues on the canvas (drawGraph step 1), whose 1px line spans y ∈ [rowH/2, rowH/2 + 1]. Centering alone puts
+   this one at [rowH/2 - 0.5, rowH/2 + 0.5], a visible step at the column edge on 2x displays; shift it to match. */
+.cg-pill-line { flex: 1 0 6px; height: 1px; align-self: center; position: relative; top: 0.5px; }
 
 /* ---------------------------------------------------------------- load more + empty */
 .cg-more {

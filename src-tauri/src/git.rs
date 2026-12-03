@@ -274,8 +274,7 @@ fn is_mutating_or_network(args: &[&str]) -> bool {
     }
 }
 
-/// Error returned when a mutating or network git command is rejected because an in-app
-/// update installation / restart is already in progress.
+/// Error for a mutating or network git command rejected during update installation.
 pub const UPDATE_INSTALLING: &str = "正在安装应用更新，请等待重启完成";
 
 struct GateInner {
@@ -283,15 +282,9 @@ struct GateInner {
     installing_update: bool,
 }
 
-/// Shared bidirectional admission gate between mutating/network Git commands and in-app
-/// update installation / restart.
-///
-/// Both sides synchronize on the same mutex so there is no TOCTOU gap:
-/// - `try_enter_git_op` rejects new mutating/network Git ops once `installing_update` is
-///   set, and otherwise tracks `active_ops` until its RAII guard drops.
-/// - `try_enter_update_install` refuses while `active_ops > 0`, and otherwise atomically
-///   flips `installing_update = true` so no new write/network Git op can enter until
-///   installation fails (guard dropped uncommitted) or the process exits (`commit()`).
+/// Mutual exclusion between mutating/network Git commands and update installation. Both
+/// sides check and update under one mutex, so there is no TOCTOU gap: Git ops are refused
+/// once `installing_update` is set, and installation is refused while `active_ops > 0`.
 pub(crate) struct AdmissionGate {
     inner: Mutex<GateInner>,
 }
@@ -349,18 +342,14 @@ impl Drop for ActiveOpGuard<'_> {
     }
 }
 
-/// RAII guard for the update installation / restart phase.
-///
-/// While held, new mutating/network Git operations are rejected. Call `commit()` once the
-/// update has been installed and the process is exiting/relaunching so the gate stays
-/// closed through teardown; dropping without `commit()` (install failure) reopens Git ops.
+/// While held, mutating/network Git ops are rejected. Dropping it without `commit()`
+/// (install failed) reopens them; after `commit()` they stay closed through process exit.
 pub(crate) struct UpdateInstallGate<'a> {
     gate: &'a AdmissionGate,
     committed: bool,
 }
 
 impl UpdateInstallGate<'_> {
-    /// Keep the gate closed through process exit / relaunch after a successful install.
     pub(crate) fn commit(&mut self) {
         self.committed = true;
     }
@@ -382,15 +371,13 @@ pub(crate) fn active_ops_count() -> usize {
     GIT_GATE.active_ops_count()
 }
 
-/// Acquire a transaction-level Git operation guard across multi-step backend commands
-/// (e.g. `rename_remote`, `discard_all`, `ssh_set_remote_host`). Reentrant with inner
-/// `exec_inner` guards so update installation cannot interleave between steps or rollbacks.
+/// Guard held across multi-step commands (e.g. `rename_remote`, `discard_all`) so update
+/// installation can't slip in between steps or rollbacks. Nests with `exec_inner`'s guards.
 pub(crate) fn try_enter_git_op() -> Result<ActiveOpGuard<'static>, String> {
     GIT_GATE.try_enter_git_op()
 }
 
-/// Atomically enter the update installation / restart phase if no mutating/network Git
-/// operations are active; returns `Err(active_ops)` otherwise.
+/// `Err(active_ops)` while mutating/network Git ops run.
 pub(crate) fn try_enter_update_install() -> Result<UpdateInstallGate<'static>, usize> {
     GIT_GATE.try_enter_update_install()
 }
@@ -408,9 +395,8 @@ const NETWORK_CONFIG: &[&str] = &[
 const DEFAULT_SSH_COMMAND: &str =
     "ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3";
 
-/// Use `DEFAULT_SSH_COMMAND` unless the user configured ssh themselves (in the env we
-/// pass to git, including what was imported from the login shell, or via
-/// `core.sshCommand`).
+/// Use `DEFAULT_SSH_COMMAND` unless the user configured ssh themselves (env, including
+/// the login shell's, or `core.sshCommand`).
 fn configure_ssh(cmd: &mut Command, cwd: &Path) {
     if env::effective_var("GIT_SSH_COMMAND").is_some() || env::effective_var("GIT_SSH").is_some() {
         return;
@@ -430,7 +416,6 @@ fn configure_ssh(cmd: &mut Command, cwd: &Path) {
     }
 }
 
-// ---------------------------------------------------------------------------------
 // Running network commands, so the UI can cancel them.
 
 struct Running {
@@ -446,10 +431,8 @@ fn registry() -> &'static Registry {
     R.get_or_init(Default::default)
 }
 
-/// Registry keys of a network command: the directory it runs in (the canonical repo
-/// root for repo operations). A clone is registered under both the parent directory
-/// it runs in and the target directory (`<parent>/<last arg>`), so it can be cancelled
-/// with either.
+/// The directory a network command runs in; a clone also under its target directory
+/// (`<parent>/<last arg>`), so it can be cancelled with either.
 fn network_keys(cwd: &Path, args: &[&str]) -> Vec<PathBuf> {
     let mut keys = vec![cwd.to_path_buf()];
     if args.first() == Some(&"clone") && args.len() >= 2 {
@@ -563,10 +546,8 @@ fn cancel_key(repo: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// Kill the running network git commands (fetch / pull / push / clone / ls-remote /
-/// submodule) of `repo`: the repository root, or for a clone the parent directory or
-/// the target directory. Each killed command fails with `CANCELLED`. Returns how many
-/// were running.
+/// Kill the running network git commands of `repo` (for a clone: its parent or target
+/// directory). Each fails with `CANCELLED`. Returns how many were running.
 #[tauri::command(async)]
 pub fn cancel_network(repo: String) -> Result<u32, String> {
     let key = cancel_key(&repo)?;
@@ -608,8 +589,6 @@ pub fn cancel_network(repo: String) -> Result<u32, String> {
     Ok(targets.len() as u32)
 }
 
-// ---------------------------------------------------------------------------------
-
 /// How pathspec arguments of a command are interpreted.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Pathspec {
@@ -642,7 +621,6 @@ pub fn exec_env(
     exec_inner(cwd, args, stdin, spec, extra_env, None).map(|(out, _)| out)
 }
 
-/// Output of `exec_capped`.
 pub struct Capped {
     pub out: Output,
     /// stdout had more than the limit: only the first `max` bytes were kept and git was
@@ -650,9 +628,8 @@ pub struct Capped {
     pub truncated: bool,
 }
 
-/// Like `exec_env`, but reads at most `max` bytes of stdout. If git writes more, the
-/// pipe is closed and git is killed instead of reading (and buffering) the rest, so a
-/// huge diff / blob / blame costs at most `max` bytes of memory.
+/// Like `exec_env`, but reads at most `max` bytes of stdout; if git writes more it is
+/// killed, so a huge diff / blob / blame costs at most `max` bytes of memory.
 pub fn exec_capped(
     cwd: &Path,
     args: &[&str],
@@ -664,7 +641,6 @@ pub fn exec_capped(
         .map(|(out, truncated)| Capped { out, truncated })
 }
 
-/// How `pipeline` ended.
 pub enum Piped {
     /// Every stage ran to the end; `code` is the first non-zero exit code (or 0).
     Done(Output),
@@ -674,11 +650,10 @@ pub enum Piped {
     Truncated,
 }
 
-/// Read-only commands chained like a shell pipe (`git a | git b`): `stdin` goes to the first
-/// stage, each stage's stdout feeds the next one directly (never buffered here), and the last
-/// stage's stdout (at most `max_stdout` bytes) is returned. All stages are killed when
-/// `deadline` passes. Only for commands that neither write to the repository nor use the
-/// network: they bypass the operation gate.
+/// Read-only commands chained like a shell pipe (`git a | git b`), stage to stage without
+/// buffering here; returns the last stage's stdout (at most `max_stdout` bytes). All
+/// stages are killed when `deadline` passes. Bypasses the operation gate, so only for
+/// commands that neither write nor use the network.
 pub fn pipeline(
     cwd: &Path,
     stages: &[&[&str]],
@@ -814,13 +789,9 @@ pub fn pipeline(
     }))
 }
 
-// ---------------------------------------------------------------------------------
-// Limiting concurrent git processes.
-
-/// Most local git processes running at once. Every open tab refreshes (status, refs,
-/// log, diff) on file changes and focus; without a limit a burst across many tabs forks
-/// dozens of gits that all compete for the same disk and CPU. Network commands
-/// (fetch / pull / push / clone, which can take minutes) don't count and never wait.
+/// Most local git processes running at once: every open tab refreshes on file changes and
+/// focus, and a burst across many tabs would otherwise fork dozens of competing gits.
+/// Network commands (which can take minutes) don't count and never wait.
 const MAX_CONCURRENT_GIT: usize = 8;
 
 struct Permits {
@@ -836,7 +807,6 @@ fn permits() -> &'static Permits {
     })
 }
 
-/// Held for the lifetime of one git process.
 struct Permit;
 
 impl Permit {
@@ -1005,9 +975,6 @@ fn exec_inner_with_gate(
     ))
 }
 
-// ---------------------------------------------------------------------------------
-// System info.
-
 /// `system_info` (see `SystemInfo` in src/api/git.ts).
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1108,8 +1075,6 @@ pub fn system_info() -> SystemInfo {
     static INFO: OnceLock<SystemInfo> = OnceLock::new();
     INFO.get_or_init(resolve_system_info).clone()
 }
-
-// ---------------------------------------------------------------------------------
 
 pub fn exec(cwd: &Path, args: &[&str], stdin: Option<&[u8]>) -> Result<Output, String> {
     exec_with(cwd, args, stdin, Pathspec::Default)
@@ -1568,7 +1533,6 @@ mod tests {
 
         {
             let _install = gate.try_enter_update_install().unwrap();
-            // Mutating and network commands are rejected immediately before spawning git.
             let write_err = exec_inner_with_gate(
                 &repo,
                 &["commit", "--allow-empty", "-m", "blocked"],
@@ -1709,14 +1673,11 @@ mod tests {
         }
         let _ = installer.join().unwrap();
         assert_eq!(gate.active_ops_count(), 0);
-        // Gate is cleanly reopened after all uncommitted guards dropped.
         assert!(gate.try_enter_update_install().is_ok());
     }
 
-    /// Regression test for multi-step backend transactions (such as `rename_remote` ->
-    /// temporary rename -> final rename / rollback): holding the outer transaction guard
-    /// keeps `active_ops >= 1` across the gap between subcommands, so update installation
-    /// cannot interleave mid-transaction or break rollback.
+    /// The outer guard of a multi-step command (`rename_remote`) keeps installation out
+    /// between its subcommands, and its rollback isn't rejected.
     #[test]
     fn multi_step_transaction_blocks_install_between_steps_and_rollback() {
         use std::sync::Barrier;
@@ -1744,20 +1705,16 @@ mod tests {
         let b2 = after_install_probe.clone();
         let b3 = after_tx_done.clone();
         let installer = std::thread::spawn(move || {
-            // Wait until step 1 of the multi-step transaction has completed.
             b1.wait();
-            // Right between step 1 and step 2/rollback, install MUST still be blocked.
+            // Between step 1 and step 2 / rollback.
             assert_eq!(g_inst.try_enter_update_install().err(), Some(1));
             b2.wait();
-            // Once the whole multi-step transaction completes and drops its outer guard,
-            // update install can proceed cleanly.
             b3.wait();
             assert!(g_inst.try_enter_update_install().is_ok());
         });
 
         {
             let _tx = gate.try_enter_git_op().unwrap();
-            // Step 1: rename origin -> temporary name.
             let (s1, _) = exec_inner_with_gate(
                 &repo,
                 &["remote", "rename", "origin", "origin-gitdiff-renaming"],
@@ -1770,11 +1727,9 @@ mod tests {
             .unwrap();
             assert_eq!(s1.code, 0);
 
-            // Pause deterministically in the gap between step 1 and step 2/rollback.
             after_step1.wait();
             after_install_probe.wait();
 
-            // Step 2 / rollback: must NOT be rejected by UPDATE_INSTALLING.
             let (rollback, _) = exec_inner_with_gate(
                 &repo,
                 &["remote", "rename", "origin-gitdiff-renaming", "origin"],

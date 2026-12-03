@@ -13,9 +13,8 @@
 //               to the row bottom (a secondary parent of a merge commit)
 //
 // Converge horizontals run ABOVE the node center and merge horizontals BELOW it, so a line
-// ending at the node and a line leaving it never share a stroke (they used to, at the
-// center, which made "lane 3 → node" and "node → lane 2" look like one line 3 → 2). Both
-// heights are close enough to the center to meet the node lane inside the node circle.
+// ending at the node and one leaving it never share a stroke (which would read as one line
+// "lane 3 → lane 2"). Both heights stay inside the node circle.
 // `segmentPath` is the single source of this geometry (renderer + layoutConflicts).
 //
 // Rules:
@@ -26,7 +25,6 @@
 //   converge into it in that row;
 // - lanes freed in a row are reused by later rows (never by the same row, so a converging
 //   line and a new merge line can't look like one straight line).
-// - `color` is the lane index whose color the segment uses (see laneColor()).
 
 export interface GraphNode {
   sha: string;
@@ -43,7 +41,6 @@ export interface Segment {
   from: number;
   /** lane where the segment ends (equals `from` for vertical-only kinds) */
   to: number;
-  /** lane index used to pick the color */
   color: number;
   dashed: boolean;
 }
@@ -71,12 +68,9 @@ interface Slot {
   dashed: boolean;
 }
 
-// ---------------------------------------------------------------- compact storage
-//
-// "pass" segments are O(rows × lanes): every open lane passes through every row. Storing them as objects
-// cost ~60 bytes each (50k rows × 10 lanes ≈ 30 MB); here they are packed as (lane << 1 | dashed) into
-// one typed array shared by all rows (2 bytes each). Every other segment is a pure function of
-// (kind, from, to, dashed), so those are interned and shared between rows.
+// Compact storage: "pass" segments are O(rows × lanes) (~30 MB as objects at 50k rows × 10 lanes), so
+// they are packed as (lane << 1 | dashed) into one shared typed array. Every other segment is a pure
+// function of (kind, from, to, dashed) and is interned.
 
 /** Growable packed-integer buffer: Uint16 until a value needs more, then Uint32. */
 class PackedBuffer {
@@ -91,7 +85,6 @@ class PackedBuffer {
     }
     this.data[this.length++] = v;
   }
-  /** Copy trimmed to the used length. */
   trimmed(): Uint16Array | Uint32Array {
     return this.data.slice(0, this.length);
   }
@@ -236,7 +229,7 @@ export function computeGraph(nodes: readonly GraphNode[]): GraphLayout {
   return { rows, maxWidth };
 }
 
-// ---------------------------------------------------------------- geometry
+// Geometry
 
 /** Height (fraction of the row, from its top) of converge horizontals: above the node center. */
 export const CONVERGE_Y = 0.3;
@@ -262,7 +255,7 @@ export function segmentPath(s: Segment): PathPoint[] {
   }
 }
 
-// ---------------------------------------------------------------- self-check (tests / fuzz harness)
+// Self-check (tests / fuzz harness)
 
 interface Piece {
   /** true: horizontal (y fixed, x from a to b), false: vertical (x fixed, y from a to b) */
@@ -280,13 +273,10 @@ interface Piece {
 
 /**
  * Checks a layout geometrically and returns human-readable problems (empty = fine):
- * - every line ends at the commit it was heading for (lane bookkeeping is consistent);
- * - all pieces are horizontal or vertical (no diagonals);
- * - two pieces of different edges never overlap collinearly, and never touch except in a proper
- *   "+" crossing (interior point of both). Pieces that touch or overlap are fine only when they
- *   belong to edges that share their source or their target commit (lines converging into a node,
- *   an octopus fanning out of one, a merge line joining a lane already heading to that parent), or
- *   when they meet at the node itself.
+ * - every line ends at the commit it was heading for;
+ * - no diagonal pieces;
+ * - pieces of different edges never overlap or touch except in a proper "+" crossing, unless the edges
+ *   share their source or target commit, or they meet at the node itself.
  */
 export function layoutConflicts(
   nodes: readonly GraphNode[],

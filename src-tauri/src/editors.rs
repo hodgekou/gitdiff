@@ -24,9 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::validate as v;
 
-// ---------------------------------------------------------------------------
-// Catalog
-// ---------------------------------------------------------------------------
+// ---- Catalog ----
 
 /// How an editor takes its arguments (and which `kind` the frontend sees).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -397,9 +395,7 @@ fn entry(id: &str) -> Option<&'static Entry> {
     CATALOG.iter().find(|e| e.id == id)
 }
 
-// ---------------------------------------------------------------------------
-// Detection result + cache
-// ---------------------------------------------------------------------------
+// ---- Detection result + cache ----
 
 /// How a detected editor is started.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -469,9 +465,7 @@ fn detect() -> Vec<Found> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Detection: macOS
-// ---------------------------------------------------------------------------
+// ---- Detection: macOS ----
 
 fn is_catalog_mac_id(id: &str) -> bool {
     CATALOG
@@ -623,9 +617,7 @@ fn mac_launcher(e: &Entry, app: &Path) -> Launcher {
         .unwrap_or_else(|| Launcher::MacDocuments(app.to_path_buf()))
 }
 
-// ---------------------------------------------------------------------------
-// Detection: Windows
-// ---------------------------------------------------------------------------
+// ---- Detection: Windows ----
 
 fn env_dir(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
@@ -961,9 +953,7 @@ fn win_visual_studio() -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-// ---------------------------------------------------------------------------
-// Detection: Linux / other Unix
-// ---------------------------------------------------------------------------
+// ---- Detection: Linux / other Unix ----
 
 fn detect_unix_path() -> Vec<Found> {
     CATALOG
@@ -1006,9 +996,7 @@ fn capture(mut cmd: Command, timeout: Duration) -> Option<Vec<u8>> {
     out.filter(|_| ok)
 }
 
-// ---------------------------------------------------------------------------
-// Recommendation by project markers
-// ---------------------------------------------------------------------------
+// ---- Recommendation by project markers ----
 
 enum Marker {
     /// A file / directory with this exact name at the repo root.
@@ -1106,9 +1094,7 @@ fn recommend(root: &Path) -> Vec<String> {
     out
 }
 
-// ---------------------------------------------------------------------------
-// Launching
-// ---------------------------------------------------------------------------
+// ---- Launching ----
 
 /// What to open: always the repository, optionally a file in it at a line.
 #[derive(Debug)]
@@ -1246,9 +1232,7 @@ fn spawn_detached(program: &Path, args: &[OsString], cwd: &Path) -> Result<(), S
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Custom editors
-// ---------------------------------------------------------------------------
+// ---- Custom editors ----
 
 /// A user-defined editor from the frontend settings (`id` is ignored here).
 #[derive(Deserialize, Debug)]
@@ -1353,9 +1337,7 @@ fn custom_command(c: &CustomEditor, t: &Target) -> Result<(PathBuf, Vec<OsString
     Ok((program, args))
 }
 
-// ---------------------------------------------------------------------------
-// Commands
-// ---------------------------------------------------------------------------
+// ---- Commands ----
 
 async fn blocking<T, F>(f: F) -> Result<T, String>
 where
@@ -1367,7 +1349,7 @@ where
         .map_err(|e| e.to_string())?
 }
 
-/// Installed editors from the catalog, in catalog order (cached; `refresh` rescans).
+/// Installed editors, in catalog order.
 #[tauri::command]
 pub async fn editors_list(refresh: bool) -> Result<Vec<EditorInfo>, String> {
     blocking(move || Ok(installed(refresh).iter().map(Found::info).collect())).await

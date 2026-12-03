@@ -34,16 +34,11 @@ function currentBranch(root: string) {
   return st(root)?.head.branch ?? null;
 }
 
-// ---------------------------------------------------------------- serialisation
+// --- serialisation
 // Git ops of one repo run one at a time (concurrent git commands race on index.lock / refs).
-// Rule:
-//  - network ops (fetch / pull / push / remote deletes / tag push) are *rejected* with a toast while
-//    anything else runs or is queued: they are slow, and silently queueing a push behind a pull
-//    (or a second click on Pull) would surprise the user;
-//  - every other op is *queued* (FIFO) and runs as soon as the previous one finishes, so quick
-//    local actions (stage, unstage, discard, commit, checkout, …) never get lost.
-// `busy` shows the label of the op currently running and is cleared only when the queue is empty.
-// The periodic background fetch does NOT use this queue (see backgroundFetch below).
+// Network ops are *rejected* with a toast while anything else runs or is queued (they are slow, and
+// silently queueing a push behind a pull would surprise the user); every other op is *queued* FIFO so
+// quick local actions never get lost. The periodic background fetch bypasses this queue.
 interface OpQueue {
   tail: Promise<void>;
   /** running + queued ops */
@@ -61,16 +56,12 @@ let nextGlobalOpId = 1;
 const globalGitOps = new Map<number, string>();
 const gitOpGate = createGitOpGate();
 
-/**
- * Synchronously check if any Git business op is active; if idle, close admission for all
- * new Git operations (queues, trackGlobalGitOp, backgroundFetch)
- * before invoking backend `update_install`.
- */
+/** If no Git op is active, close admission for new ones (queues, trackGlobalGitOp, backgroundFetch) before `update_install`. */
 export function tryLockGitOpsForUpdate(): string[] | null {
   return gitOpGate.tryLockForUpdate(activeGitOps);
 }
 
-/** Reopen frontend Git business operation admission after a non-installed / failed attempt. */
+/** Reopen Git op admission after an update attempt that did not install. */
 export function unlockGitOpsForUpdate(): void {
   gitOpGate.unlockForUpdate();
 }
@@ -131,8 +122,7 @@ function enqueue<T>(root: string, label: string, network: boolean, task: () => P
 
 export interface RunOpts {
   success?: string;
-  /** Undo entry recorded on success. Passing this option (even when the function returns null) means the
-   *  op is accounted for in the undo history, so it is no barrier (see `barrier`). */
+  /** Undo entry recorded on success. Passing it at all (even a function returning null) makes the op no `barrier`. */
   undo?: UndoEntry | (() => UndoEntry | null);
   /** no error toast (and no "busy" toast) */
   quiet?: boolean;
@@ -144,11 +134,9 @@ export interface RunOpts {
   /** internal: undo/redo themselves must not touch the history stacks */
   history?: boolean;
   /**
-   * Clear the undo AND redo stacks after the op ran (successfully or not). Entries recorded before a
-   * ref-moving op that records no entry of its own (merge, pull, rebase, cherry-pick, stash, …) would
-   * replay against a history they no longer match. Default: true for local ops that refresh "all" and
-   * record no undo; false for network ops (fetch / push don't move local branches), "status" ops and
-   * undo / redo.
+   * Clear the undo AND redo stacks after the op ran (successfully or not): after a ref-moving op with no
+   * entry of its own (merge, pull, rebase, …) older entries would replay against a history they no longer
+   * match. Default: true for local "all"-refresh ops without undo; false for network, "status" and undo / redo ops.
    */
   barrier?: boolean;
 }
@@ -200,9 +188,8 @@ export async function run(root: string, label: string, fn: () => Promise<unknown
     const entry = typeof opts.undo === "function" ? opts.undo() : opts.undo;
     if (entry && !opts.history) pushUndo(root, entry);
   }
-  // Refresh outside the lock: a burst of quick ops (stage, stage, stage…) coalesces into one refresh.
-  // The watcher coalesces events during this refresh and rechecks them after the quiet window.
-  // "status" ops leave ref events to the watcher.
+  // Refresh outside the lock: a burst of quick ops coalesces into one refresh. "status" ops leave ref
+  // events to the watcher.
   const r = repos();
   if (r.repos[root]) {
     const statusOnly = opts.refresh === "status";
@@ -213,7 +200,6 @@ export async function run(root: string, label: string, fn: () => Promise<unknown
   return ok;
 }
 
-/** Kill the running network op (fetch / pull / push …) of a repo. */
 export async function cancelNetwork(root: string) {
   cancelled.add(root);
   try {
@@ -243,7 +229,7 @@ const shaOf = (out: string): string | null => {
   return FULL_SHA.test(t) ? t : null;
 };
 
-// ---------------------------------------------------------------- undo / redo
+// --- undo / redo
 export function pushUndo(root: string, entry: UndoEntry) {
   const d = repos().repos[root];
   if (!d) return;
@@ -322,7 +308,7 @@ async function history(root: string, dir: "undo" | "redo"): Promise<boolean> {
 export const undo = (root: string) => history(root, "undo");
 export const redo = (root: string) => history(root, "redo");
 
-// ---------------------------------------------------------------- branches
+// --- branches
 /** Checkout a local branch, a remote branch (creates tracking branch), a tag or a commit. */
 export async function checkout(root: string, target: { ref?: RefInfo; sha?: string }) {
   const ref = target.ref;
@@ -602,7 +588,7 @@ export async function rebase(root: string, onto: RefInfo, branch?: string) {
   );
 }
 
-// ---------------------------------------------------------------- commits
+// --- commits
 export async function cherryPick(root: string, sha: string) {
   return run(root, m.t("cherryPick"), () => act(root, { type: "cherryPick", sha }), { success: m.t("cherryPicked", { sha: short(sha) }) });
 }
@@ -674,7 +660,7 @@ export async function commit(root: string, message: string, amend: boolean): Pro
   });
 }
 
-// ---------------------------------------------------------------- tags
+// --- tags
 export async function createTag(root: string, sha: string, annotated = false) {
   const r = await openDialog({
     title: m.t(annotated ? "newAnnotatedTag" : "newTag"),
@@ -719,7 +705,7 @@ export async function deleteTag(root: string, ref: RefInfo) {
   });
 }
 
-// ---------------------------------------------------------------- remotes
+// --- remotes
 /** Same rules as the backend (`validate::remote`), so mistakes show up in the dialog. */
 function remoteNameError(name: string, taken: string[]): string | null {
   const bad =
@@ -865,7 +851,7 @@ export async function deleteRemoteTag(root: string, ref: RefInfo) {
   });
 }
 
-// ---------------------------------------------------------------- remote sync
+// --- remote sync
 /** Repos whose automatic fetch was skipped for safety (told once per session). */
 const fetchSkipToldFor = new Set<string>();
 
@@ -903,7 +889,6 @@ async function backgroundFetch(root: string): Promise<boolean> {
     bgFetches.delete(root);
   }
   lastGitSync.set(root, Date.now());
-  // Refresh refs promptly after fetch. Watcher events are coalesced during this refresh.
   const r = repos();
   if (ok && r.repos[root]) await refreshAfterWrite(root, { refs: true, worktree: false }, () => r.refreshRefs(root));
   return ok;
@@ -917,7 +902,7 @@ export async function fetchAll(root: string, background = false) {
   return ok;
 }
 
-// ---------------------------------------------------------------- branch cleanup
+// --- branch cleanup
 /** Refresh only the remote-tracking refs eligible for cleanup: of every remote (`all`) or of the
  *  user's own. True when this succeeded (or there is no remote to fetch). */
 export async function fetchForCleanup(root: string, all = false): Promise<boolean> {
@@ -1223,7 +1208,7 @@ async function switchRemoteHost(root: string, remoteName: string, label: string,
   return run(root, sm.t("setRemoteHost"), () => ssh.setRemoteHost(root, remote.name, alias, remote.url), { barrier: false });
 }
 
-// ---------------------------------------------------------------- stash
+// --- stash
 export async function stash(root: string, askMessage = false) {
   let message: string | null = null;
   if (askMessage) {
@@ -1290,7 +1275,7 @@ export async function stashDrop(root: string, sha: string) {
   });
 }
 
-// ---------------------------------------------------------------- working tree
+// --- working tree
 export async function discardAll(root: string) {
   const ok = await confirmDialog({
     title: m.t("discardAllTitle"),
@@ -1350,7 +1335,7 @@ export async function applyPatch(root: string, patch: string, cached: boolean, r
   return run(root, label, () => git.applyPatch(root, patch, cached, reverse), { refresh: "status" });
 }
 
-// ---------------------------------------------------------------- in-progress operations
+// --- in-progress operations
 export async function abortOp(root: string) {
   const op = st(root)?.operation;
   if (!op) return false;
@@ -1382,9 +1367,9 @@ export async function resolveWith(root: string, path: string, side: "ours" | "th
   });
 }
 
-// ---------------------------------------------------------------- tabs
-/** Close a tab; asks first while one of its ops is running or queued (it would finish unseen). */
-/** `force`: no question even while an operation runs (the tab's directory is already gone). */
+// --- tabs
+/** Close a tab; asks first while one of its ops is running or queued (it would finish unseen), unless
+ *  `force` (the tab's directory is already gone). */
 export async function closeTab(root: string, force = false) {
   const d = repos().repos[root];
   if (!d) return;
@@ -1406,7 +1391,7 @@ export async function closeTab(root: string, force = false) {
   repos().closeTab(root);
 }
 
-// ---------------------------------------------------------------- misc
+// --- misc
 /** Install the `gd` command-line launcher (Welcome page and Settings). */
 export async function installCli() {
   try {

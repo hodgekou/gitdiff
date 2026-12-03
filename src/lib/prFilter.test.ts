@@ -87,7 +87,7 @@ test("sanitizePrFilterConfig handles malformed data and initialFilterState seeds
 });
 
 test("countPrsByState and activePrCount exclude merged and closed PRs from sidebar badge", () => {
-  // Exact user scenario: Open 0 | Draft 0 | Merged 30 -> active badge must be 0, not 30.
+  // Reported case: 30 merged, nothing open -> badge 0, not 30.
   const onlyMerged = Array.from({ length: 30 }, () => ({ state: "merged" as const }));
   assert.deepEqual(countPrsByState(onlyMerged), { open: 0, draft: 0, merged: 30, closed: 0 });
   assert.equal(activePrCount(onlyMerged), 0);

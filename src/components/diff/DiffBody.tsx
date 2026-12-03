@@ -320,7 +320,6 @@ function DiffRows({
     if (dst.scrollLeft !== before) echo.current = dst;
   };
 
-  // ---- rows
   const rows = useMemo(() => {
     const out: Row[] = [];
     file.hunks.forEach((hunk, h) => {

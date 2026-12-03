@@ -1,18 +1,15 @@
-//! SSH connections to GitHub (see src/api/ssh.ts for the contract): the `Host` entries
-//! of `~/.ssh/config` (+ `Include`) that reach github.com, what GitHub says each one is,
-//! adding a new one, small fixes (key permissions, port 443, Windows ssh-agent) and
+//! SSH connections to GitHub (contract: src/api/ssh.ts): the `Host` entries of
+//! `~/.ssh/config` (+ `Include`) that reach github.com, which account each one logs in
+//! as, adding a new one, small fixes (key permissions, port 443, Windows ssh-agent) and
 //! pointing a repository's remote at one.
 //!
-//! GitDiff stores nothing about accounts and creates no files of its own. Every value is
-//! read live: the config files are parsed here (for file / line / taken aliases), each
-//! concrete alias is resolved with `ssh -G` (effective HostName / Port / IdentityFile)
-//! and asked who it is with `ssh -T -o BatchMode=yes git@<alias>` ("Hi <login>! You've
-//! successfully authenticated…" on stderr). The only files written are the ones the user
-//! confirmed: a new key pair (generated in-process with the `ssh-key` crate, so a
-//! passphrase never reaches a command line), a Host block appended to a config file,
-//! the mode of a key file, a Host block's HostName / Port (+ the matching known_hosts
-//! entry), and a repository's remote URL. Private keys are never opened; public keys
-//! (`<key>.pub`) are read to show them. Every process gets an argv array, never a shell.
+//! GitDiff stores nothing about accounts and creates no files of its own; everything is
+//! read live (config parsed here, aliases resolved with `ssh -G`, identified with
+//! `ssh -T -o BatchMode=yes git@<alias>` → "Hi <login>!" on stderr). Only user-confirmed
+//! writes happen: a new key pair (generated in-process with `ssh-key`, so a passphrase
+//! never reaches a command line), an appended Host block, a key file's mode, a Host
+//! block's HostName / Port (+ known_hosts entry) and a remote URL. Private keys are never
+//! opened. Every process gets an argv array, never a shell.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
@@ -27,9 +24,7 @@ use crate::{env, git, validate as v};
 
 type CmdResult<T> = Result<T, String>;
 
-// ---------------------------------------------------------------------------
-// Types (src/api/ssh.ts)
-// ---------------------------------------------------------------------------
+// ---- Types (src/api/ssh.ts) ----
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -130,7 +125,7 @@ pub struct RepoRemote {
 const GITHUB: &str = "github.com";
 const GITHUB_SSH_443: &str = "ssh.github.com";
 const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
-/// Overall budget for all probes (they run in parallel).
+/// Shared budget for all probes (see `probe_all`).
 const PROBE_BUDGET: Duration = Duration::from_secs(8);
 /// `ssh -G` is local, but `Match exec` in the user's config could hang.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(4);
@@ -169,9 +164,7 @@ const GITHUB_PAGES: [(&str, &str); 3] = [
     ),
 ];
 
-// ---------------------------------------------------------------------------
-// Validation
-// ---------------------------------------------------------------------------
+// ---- Validation ----
 
 /// GitHub login / organisation name: alphanumerics and `-`, at most 39, no leading `-`.
 pub fn valid_login(s: &str) -> bool {
@@ -206,7 +199,6 @@ fn valid_key_file_name(s: &str) -> bool {
     name_re(s) && !RESERVED_NAMES.contains(&s) && !s.ends_with(".pub")
 }
 
-/// GitHub repository name.
 fn valid_repo_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 100
@@ -271,9 +263,7 @@ fn validate_key_path(given: &str, home: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-// ---------------------------------------------------------------------------
-// Paths
-// ---------------------------------------------------------------------------
+// ---- Paths ----
 
 /// Where SSH lives for this user. Inner functions take a `Ctx` instead of reading
 /// `$HOME`, so tests run against a throwaway home.
@@ -346,9 +336,7 @@ fn ps(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-// ---------------------------------------------------------------------------
-// ssh config parsing
-// ---------------------------------------------------------------------------
+// ---- ssh config parsing ----
 
 /// Split an ssh_config line into its keyword and arguments (`Keyword arg "quoted arg"`,
 /// `Keyword=arg`). None for blank lines and comments.
@@ -578,9 +566,7 @@ fn walk_config(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Processes: ssh -G / ssh -T / ssh-keygen
-// ---------------------------------------------------------------------------
+// ---- Processes: ssh -G / ssh -T / ssh-keygen ----
 
 fn tool_command(program: &Path) -> Command {
     let mut cmd = Command::new(program);
@@ -1053,9 +1039,8 @@ fn check_host(ctx: &Ctx, alias: &str) -> Result<SshHost, String> {
     Ok(make_host(alias, source, &r, p))
 }
 
-/// Private keys directly in `ssh_dir` that have a `.pub` next to them and are not in
-/// `used` (identity files of "ok" hosts). Private files are recognised by their `.pub`
-/// sibling and only stat'ed, never opened.
+/// Private keys directly in `ssh_dir` (recognised by a `.pub` sibling; only stat'ed,
+/// never opened) that are not in `used` (identity files of "ok" hosts).
 fn spare_keys(ssh_dir: &Path, used: &[String]) -> Vec<String> {
     let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let used: HashSet<PathBuf> = used.iter().map(|u| canon(Path::new(u))).collect();
@@ -1151,9 +1136,7 @@ fn detect(ctx: &Ctx) -> SshReport {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Cache
-// ---------------------------------------------------------------------------
+// ---- Cache ----
 
 static CACHE: Mutex<Option<(Instant, SshReport)>> = Mutex::new(None);
 /// Serializes detections so concurrent callers share one run.
@@ -1243,9 +1226,7 @@ fn fresh_spare_keys(ctx: &Ctx, parsed: &ParsedConfig) -> Vec<String> {
     spare_keys(&ctx.ssh_dir, &ok_identity_files(&have))
 }
 
-// ---------------------------------------------------------------------------
-// Writing files
-// ---------------------------------------------------------------------------
+// ---- Writing files ----
 
 /// Create `dir` and missing parents (0700 on Unix: ~/.ssh must not be group-writable).
 fn create_dirs(dir: &Path) -> Result<(), String> {
@@ -1283,9 +1264,8 @@ fn write_new(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
     let mut f = o
         .open(path)
         .map_err(|e| format!("无法创建 {}：{e}", path.display()))?;
-    // Windows ignores the mode: a private file gets an owner-only ACL before any byte is
-    // written (inherited permissions could expose a key in a shared folder, and OpenSSH
-    // refuses such keys anyway).
+    // Windows ignores the mode: give a private file an owner-only ACL before any byte is
+    // written (inherited ACLs could expose the key; OpenSSH refuses such keys anyway).
     #[cfg(windows)]
     if mode & 0o077 == 0 {
         if let Err(e) = restrict_to_owner(path) {
@@ -1462,11 +1442,10 @@ fn append_host_block(path: &Path, block: &str) -> Result<(), String> {
     write_atomic(&target, &append_block_text(&existing, block), 0o600)
 }
 
-/// In the Host block whose `Host` line is `host_line` (1-based, must name only `alias`), set
-/// `HostName ssh.github.com` and `Port 443`: existing lines (any case) are replaced, keeping
-/// their indentation; missing ones are inserted right after the Host line with the
-/// block's indentation (two spaces in an empty block). The block ends at the next
-/// `Host` / `Match` line.
+/// Set `HostName ssh.github.com` and `Port 443` in the block whose `Host` line is
+/// `host_line` (1-based, must name only `alias`; the block ends at the next `Host` /
+/// `Match`). Existing lines (any case) are replaced in place; missing ones go right after
+/// the Host line with the block's indentation (two spaces in an empty block).
 fn set_port_443(text: &str, host_line: usize, alias: &str) -> Result<String, String> {
     let mut lines: Vec<String> = text.split_inclusive('\n').map(String::from).collect();
     let idx = host_line.wrapping_sub(1);
@@ -1612,9 +1591,7 @@ fn ensure_port_443_known(keygen: &Path, known_hosts: &Path) -> Result<(), String
         .map_err(|e| format!("{}：{e}", known_hosts.display()))
 }
 
-// ---------------------------------------------------------------------------
-// Keys
-// ---------------------------------------------------------------------------
+// ---- Keys ----
 
 fn valid_key_type(t: &str) -> bool {
     matches!(
@@ -1739,11 +1716,8 @@ fn generate_key(path: &Path, comment: &str, passphrase: &str) -> Result<String, 
     Ok(public)
 }
 
-// ---------------------------------------------------------------------------
-// Add
-// ---------------------------------------------------------------------------
+// ---- Add ----
 
-/// A validated `add`.
 #[derive(Debug)]
 struct AddPlan {
     alias: String,
@@ -1836,11 +1810,8 @@ fn execute_add(plan: &AddPlan, passphrase: &str, comment: &str) -> Result<String
     read_public_key(&plan.key_path)
 }
 
-// ---------------------------------------------------------------------------
-// Repository remotes
-// ---------------------------------------------------------------------------
+// ---- Repository remotes ----
 
-/// A remote URL taken apart.
 #[derive(Debug, PartialEq, Eq)]
 struct ParsedUrl {
     kind: RemoteKind,
@@ -2013,10 +1984,9 @@ fn config_values(dir: &Path, key: &str, local: bool) -> Result<Vec<String>, Stri
     }
 }
 
-/// Remotes of `dir` that push over SSH to a GitHub repository owned by the account their SSH
-/// alias logs in as: the user's own repositories / forks (not a colleague's fork, not an
-/// organisation's). Uses the cached SSH report, probing when there is none. Empty when
-/// that can't be told.
+/// Remotes of `dir` that push over SSH to a GitHub repository owned by the login of their
+/// SSH alias (own repos / forks, not an organisation's or a colleague's). Uses the cached
+/// SSH report, probing when there is none; empty when that can't be told.
 pub(crate) fn own_remotes(dir: &Path) -> Vec<String> {
     let Ok(ctx) = Ctx::system() else {
         return Vec::new();
@@ -2061,7 +2031,6 @@ pub(crate) fn repo_remotes_in(ctx: &Ctx, dir: &Path) -> Result<Vec<RepoRemote>, 
         if v::remote(name).is_err() {
             continue;
         }
-        // where `git push <name>` goes: pushurl if set, else url, after insteadOf / pushInsteadOf
         let Ok(pushes) = push_urls(dir, name) else {
             continue;
         };
@@ -2127,11 +2096,10 @@ fn push_urls(dir: &Path, name: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// Point remote `remote` (and every pushurl of it that points at GitHub) at `alias`.
-/// `expected` is the push URL the user confirmed (`RepoRemote.url`): if the remote now
-/// pushes elsewhere, nothing is written. Afterwards git must push to the same GitHub
-/// owner/repo through `alias`, otherwise (e.g. a pushInsteadOf rule maps the raw URL to a
-/// different repository) every write is undone. Returns the new fetch URL.
+/// Point remote `remote` (and its GitHub pushurls) at `alias`; returns the new fetch URL.
+/// Nothing is written if the remote no longer pushes to `expected` (the URL the user
+/// confirmed), and every write is undone unless git then pushes to the same GitHub
+/// owner/repo through `alias` (a pushInsteadOf rule could map it elsewhere).
 pub(crate) fn set_remote_host_in(
     ctx: &Ctx,
     dir: &Path,
@@ -2252,9 +2220,7 @@ pub(crate) fn set_remote_host_in(
     Ok(new_url)
 }
 
-// ---------------------------------------------------------------------------
-// Commands
-// ---------------------------------------------------------------------------
+// ---- Commands ----
 
 async fn blocking<T, F>(f: F) -> CmdResult<T>
 where
@@ -2455,10 +2421,6 @@ pub async fn ssh_set_remote_host(
     })
     .await
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {

@@ -1,7 +1,5 @@
-// The hodgekou product family: this app's own repository, its sibling projects and the author
-// profile. The data lives in products.json, the one source of truth, which the Rust side embeds
-// too (src-tauri/src/links.rs) for the macOS app menu and for opening the links.
-// Pure (no React / Tauri), unit-tested.
+// The hodgekou product family: this app, its sibling projects and the author profile. products.json is
+// the one source of truth; the Rust side embeds it too (src-tauri/src/links.rs).
 import catalog from "./products.json" with { type: "json" };
 import type { Locale } from "../i18n/index.ts";
 
@@ -24,7 +22,6 @@ function own(): Product {
   if (!p) throw new Error(`products.json: no entry for "${catalog.self}"`);
   return p;
 }
-/** This app. */
 export const SELF: Product = own();
 /** Every other project, in catalog order. */
 export const SIBLINGS: readonly Product[] = PRODUCTS.filter((p) => p.id !== SELF.id);

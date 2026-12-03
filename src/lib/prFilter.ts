@@ -1,6 +1,5 @@
-// Pure PR file classification, dynamic type analysis, 3-state chip + glob filter engine,
-// PR state counting, stale-diff detection, auto-refresh throttling,
-// and Global / Per-Project filter config defaults & sanitization (unit-tested).
+// Pure PR helpers: file classification, 3-state chip + glob filter engine, filter config sanitization,
+// PR counts / search and stale-diff detection (unit-tested).
 import type { PrLocalDiff, PrState, PullRequest } from "../api/pr.ts";
 
 export type FileRole = "source" | "test" | "mock" | "generated" | "config" | "docs";
@@ -232,7 +231,7 @@ export function clonePrFilterConfig(c: PrFilterConfig): PrFilterConfig {
   };
 }
 
-// ---------------------------------------------------------------- PR counts & search
+// PR counts & search
 
 export interface PrStateCounts {
   open: number;
@@ -241,7 +240,6 @@ export interface PrStateCounts {
   closed: number;
 }
 
-/** Count pull requests grouped by `open`, `draft`, `merged`, and `closed`. */
 export function countPrsByState(prs: readonly { state: PrState }[]): PrStateCounts {
   const counts: PrStateCounts = { open: 0, draft: 0, merged: 0, closed: 0 };
   for (const p of prs) {
@@ -253,10 +251,7 @@ export function countPrsByState(prs: readonly { state: PrState }[]): PrStateCoun
   return counts;
 }
 
-/**
- * Count active (unmerged, unclosed) pull requests (`open + draft`) shown in the sidebar
- * section badge and collapsed icon rail, excluding already merged or closed PRs.
- */
+/** `open + draft` count shown in the sidebar section badge and collapsed icon rail. */
 export function activePrCount(prs: readonly { state: PrState }[]): number {
   const c = countPrsByState(prs);
   return c.open + c.draft;
@@ -277,14 +272,12 @@ export function matchesPrQuery(
   );
 }
 
-// ---------------------------------------------------------------- PR stale diff & auto-refresh scheduling
+// PR stale diff
 
 /**
- * Determine whether an open PR's locally cached diff (`diffs[number]`) is behind the latest
- * remote PR metadata. The diff is `merge-base(base, head)..head`, so it only changes when the
- * PR head moves (new push, force-push, rebase) or the PR is retargeted to another base branch.
- * The base branch tip (`pr.baseSha`) advancing with unrelated merges does not change it.
- * `fetchedBaseRef` is the base branch name the cached diff was computed against.
+ * Whether an open PR's cached diff is behind the remote PR metadata. The diff is
+ * `merge-base(base, head)..head`, so only a moved head or a retargeted base branch outdates it, not
+ * the base tip advancing. `fetchedBaseRef` is the base branch the cached diff was computed against.
  */
 export function isPrDiffOutdated(
   pr: Pick<PullRequest, "headSha" | "baseRef"> | null | undefined,

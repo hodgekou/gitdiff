@@ -20,6 +20,8 @@ export interface CleanupRow {
   /** how it counts as merged under the current rules; null = not merged */
   merged: MergeKind | null;
   stale: boolean;
+  /** a local branch whose upstream was deleted on the remote */
+  gone: boolean;
   /** why it is kept although it matches a rule; null = offered for deletion */
   skip: SkipReason | null;
 }
@@ -34,11 +36,9 @@ export interface CleanupContext {
   now: Date;
 }
 
-/** A worktree with a branch checked out. */
 export interface CleanupWorktree {
   branch: string;
   path: string;
-  /** its HEAD commit */
   head: string | null;
   /** a linked worktree other than this one, not locked: `git worktree remove` may delete it */
   removable: boolean;
@@ -48,6 +48,8 @@ export interface CleanupRules {
   /** merged into the base: its history, or its changes after a squash / rebase merge */
   merged: boolean;
   stale: boolean;
+  /** local branches whose upstream was deleted on the remote (`[gone]`), usually after their PR was merged */
+  gone: boolean;
   /** how long without commits counts as stale */
   period: StalePeriod;
   /** also offer branches checked out in a removable worktree (the worktree is removed first) */
@@ -67,7 +69,6 @@ export function staleCutoff(now: Date, period: StalePeriod = DEFAULT_STALE_PERIO
   return Math.floor(d.getTime() / 1000);
 }
 
-/** Branch name without the `<remote>/` prefix. */
 export function shortName(b: CleanupBranch): string {
   return b.kind === "remote" && b.remote && b.name.startsWith(b.remote + "/") ? b.name.slice(b.remote.length + 1) : b.name;
 }
@@ -101,11 +102,12 @@ export function classify(scan: CleanupScan, ctx: CleanupContext, rules: CleanupR
   for (const b of scan.branches) {
     const merged = scan.base ? b.merged : null;
     const stale = b.time > 0 && b.time < cutoff;
-    if (!((rules.merged && merged) || (rules.stale && stale))) continue;
+    const gone = b.kind === "local" && b.gone;
+    if (!((rules.merged && merged) || (rules.stale && stale) || (rules.gone && gone))) continue;
     const skip = skipReason(b, scan.base, ctx, rules);
     const worktree = skip === null && b.kind === "local" ? (worktreeOf(b, ctx)?.path ?? null) : null;
     const copy = skip === null ? remoteCopy(b, scan, ctx, rules) : null;
-    rows.push({ branch: b, worktree, remoteCopy: copy, merged, stale, skip });
+    rows.push({ branch: b, worktree, remoteCopy: copy, merged, stale, gone, skip });
   }
   rows.sort((a, b) => Number(a.skip !== null) - Number(b.skip !== null) || a.branch.time - b.branch.time || a.branch.name.localeCompare(b.branch.name));
   return { local: rows.filter((r) => r.branch.kind === "local"), remote: rows.filter((r) => r.branch.kind === "remote") };
@@ -125,10 +127,9 @@ export function remoteCopy(b: CleanupBranch, scan: CleanupScan, ctx: CleanupCont
 /** Offered only because its changes are in the base: such a remote branch is deleted only while
  *  that remote's base is where the scan saw it. */
 export function contentOnly(row: CleanupRow, rules: CleanupRules): boolean {
-  return row.merged === "content" && !(rules.stale && row.stale);
+  return row.merged === "content" && !(rules.stale && row.stale) && !(rules.gone && row.gone);
 }
 
-/** Whole months between `time` and `now` (at least 0). */
 export function monthsSince(time: number, now: Date): number {
   const d = new Date(time * 1000);
   let months = (now.getFullYear() - d.getFullYear()) * 12 + (now.getMonth() - d.getMonth());
@@ -154,18 +155,20 @@ export function ownRemote(remotes: readonly string[], pushRemote: string | null)
 }
 
 /** Initially selected: every deletable local branch, and the deletable branches of `own` only
- *  (other remotes are usually shared: their branches are listed but must be ticked by hand).
- *  Unmerged ones only when `period` is the default: a shorter one also lists branches still being
- *  worked on, which must be ticked by hand. */
+ *  (other remotes are usually shared, so their branches must be ticked by hand). Unmerged ones only
+ *  when `period` is the default, or the gone rule is on and their upstream was deleted: a shorter
+ *  period also lists branches still being worked on. */
 export function defaultSelection(
   rows: readonly CleanupRow[],
   own: string | null,
   overrides?: ReadonlyMap<string, boolean>,
-  period: StalePeriod = DEFAULT_STALE_PERIOD,
+  rules: Pick<CleanupRules, "period" | "gone"> = { period: DEFAULT_STALE_PERIOD, gone: false },
 ): Set<string> {
   return new Set(
-    rows.filter(({ branch, skip, merged }) => {
-      const byDefault = (branch.kind === "local" || (own !== null && branch.remote === own)) && (merged !== null || period === DEFAULT_STALE_PERIOD);
+    rows.filter(({ branch, skip, merged, gone }) => {
+      // `gone` only counts while its rule is on: with the rule off, the branch is listed for being stale
+      const unmergedOk = (rules.gone && gone) || rules.period === DEFAULT_STALE_PERIOD;
+      const byDefault = (branch.kind === "local" || (own !== null && branch.remote === own)) && (merged !== null || unmergedOk);
       return skip === null && (overrides?.get(branch.full) ?? byDefault);
     }).map(({ branch }) => branch.full),
   );

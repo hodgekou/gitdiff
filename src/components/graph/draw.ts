@@ -87,6 +87,7 @@ export function drawGraph(d: DrawInput) {
     ctx.fillStyle = alpha(color, i === d.selected ? 0.32 : 0.13);
     ctx.fillRect(x, y0 + 1, width - x, rowH - 2);
     if (d.hasRefs(i)) {
+      // Continues the ref cell's .cg-pill-line; keep both at y ∈ [rowH/2, rowH/2 + 1] (see graph.css).
       ctx.strokeStyle = alpha(color, 0.7);
       ctx.lineWidth = 1;
       ctx.beginPath();

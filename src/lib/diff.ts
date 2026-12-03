@@ -171,9 +171,8 @@ export function parseDiff(text: string): FileDiff[] {
       cur.header.push(line);
       i++;
       if (!line.startsWith("diff --git ")) {
-        // Combined diff: keep the path from "diff --cc <path>" and the header lines, then skip the body
-        // (multi-column "@@@" hunks) up to the next file. Body lines always start with " ", "+" or "-"
-        // (one column per parent), so they can never look like a "diff " header.
+        // Combined diff: keep path and header lines, skip the "@@@" body. Body lines always start with
+        // " ", "+" or "-" (one column per parent), so they can never look like a "diff " header.
         const f: FileDiff = cur;
         f.isCombined = true;
         const p = unquotePath(line.slice(line.indexOf(" ", 5) + 1));
@@ -258,7 +257,6 @@ export function parseDiff(text: string): FileDiff[] {
       f.hunks.push(hunk);
       continue;
     }
-    // header line
     if (f.hunks.length === 0) {
       f.header.push(line);
       if (line.startsWith("--- ")) {
@@ -299,7 +297,7 @@ export function parseDiff(text: string): FileDiff[] {
   return files;
 }
 
-// ---------------------------------------------------------------- patch building
+// Patch building
 
 export interface HunkSelection {
   /** index into file.hunks */
@@ -370,10 +368,8 @@ export function buildPatch(file: FileDiff, selection: HunkSelection[], reverse: 
     });
     if (!changed) continue;
     if (reverse) {
-      // Mirror of the forward fix below. A "-x\ No newline" says x is the last line of the old side (what
-      // --reverse produces). If old-side lines (" " or "-") follow it in this patch, e.g. an unselected "+"
-      // turned into context, x is not last any more and needs its newline: drop the marker, otherwise git
-      // joins x with the next line.
+      // Mirror of the forward fix below: a "-x\ No newline" followed by old-side lines (" " or "-") is no
+      // longer the last old line, so drop its marker, otherwise git joins x with the next line.
       for (let k = 0; k < out.length - 1; k++) {
         const o = out[k];
         if (o.p === "-" && o.nl && out.slice(k + 1).some((n) => n.p !== "+")) o.nl = false;
@@ -402,7 +398,6 @@ export function buildPatch(file: FileDiff, selection: HunkSelection[], reverse: 
   }
   if (built.length === 0) return null;
 
-  // ---- header
   const keepNew = file.isNew && totalOld === 0;
   const keepDeleted = file.isDeleted && totalNew === 0;
   const rewrite = file.isRename || file.isCopy || (file.isNew && !keepNew) || (file.isDeleted && !keepDeleted);
@@ -421,7 +416,6 @@ export function buildPatch(file: FileDiff, selection: HunkSelection[], reverse: 
     );
   }
 
-  // ---- hunks
   const body: string[] = [];
   let delta = 0;
   for (const b of built) {
@@ -449,7 +443,7 @@ export function buildPatch(file: FileDiff, selection: HunkSelection[], reverse: 
   return header.join("\n") + "\n" + body.join("\n") + "\n";
 }
 
-// ---------------------------------------------------------------- display helpers
+// Display helpers
 
 /**
  * For every line of a hunk, the index of its paired counterpart (del <-> add) or -1.
@@ -637,7 +631,7 @@ export function changeStarts(isChange: (i: number) => boolean, count: number): n
   return res;
 }
 
-// ---------------------------------------------------------------- merge conflicts
+// Merge conflicts
 
 /** Role of a working-tree line inside conflict markers (values stored in ConflictInfo.parts). */
 export const ConflictPart = {

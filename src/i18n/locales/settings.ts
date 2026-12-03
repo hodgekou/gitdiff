@@ -13,6 +13,7 @@ export const m = defineMessages({
     navAppearance: "外观",
     navTerminal: "终端",
     navEditors: "编辑器 / IDE",
+    navFileTypes: "文件类型",
     navSsh: "SSH 连接",
     navSecurity: "安全",
     navCli: "命令行工具",
@@ -139,6 +140,17 @@ export const m = defineMessages({
     add: "添加",
     save: "保存",
 
+    // file types
+    groupFileRules: "全局规则",
+    fileRulesDesc: "PR 审阅的文件筛选、未提交改动里的类型筛选和「暂存筛选文件」都按这些规则判断文件类型。按文件名匹配，逗号或空格分隔；含 / 的规则匹配整个路径。按 Mock → 测试 → 生成代码 → 配置 → 文档 的顺序取第一个匹配的，都不匹配的算源码",
+    resetFileRules: "恢复默认",
+    resetFileRulesConfirm: "把全局文件类型规则恢复为默认值？单独设置了规则的仓库不受影响",
+    groupProjectRules: "单独设置了规则的仓库",
+    projectRulesDesc: "这些仓库用自己的规则，不跟随全局规则；可在该仓库 PR 文件筛选或未提交改动的齿轮按钮里修改",
+    noProjectRules: "没有仓库单独设置规则",
+    useGlobalRules: "改用全局规则",
+    useGlobalRulesAria: "{path} 改用全局规则",
+
     // security
     groupTrusted: "受信任的仓库",
     trustedDesc: "这些仓库的配置会让 git 运行外部程序（hook、fsmonitor 等），你已允许打开",
@@ -186,6 +198,7 @@ export const m = defineMessages({
     navAppearance: "Appearance",
     navTerminal: "Terminal",
     navEditors: "Editors / IDEs",
+    navFileTypes: "File types",
     navSsh: "SSH connections",
     navSecurity: "Security",
     navCli: "Command Line",
@@ -308,6 +321,16 @@ export const m = defineMessages({
     save: "Save",
 
 
+    groupFileRules: "Global rules",
+    fileRulesDesc: "The PR file filter, the type filter on uncommitted changes and \"Stage filtered files\" use these rules to tell file types apart. They match file names, separated by commas or spaces; a rule with a / matches the whole path. The first match wins in the order Mock → Test → Generated → Config → Docs; anything else is source",
+    resetFileRules: "Reset to defaults",
+    resetFileRulesConfirm: "Reset the global file type rules to their defaults? Repositories with their own rules aren't affected",
+    groupProjectRules: "Repositories with their own rules",
+    projectRulesDesc: "They use their own rules instead of the global ones. Change them from the gear button of that repository's PR file filter or uncommitted changes",
+    noProjectRules: "No repository has its own rules",
+    useGlobalRules: "Use the global rules",
+    useGlobalRulesAria: "Use the global rules for {path}",
+
     groupTrusted: "Trusted repositories",
     trustedDesc: "Their own config makes git run external programs (hooks, fsmonitor, …), and you allowed opening them",
     noTrusted: "No trusted repositories",
@@ -326,7 +349,6 @@ export const m = defineMessages({
     shortcutsTitle: "Keyboard Shortcuts",
     shortcutsHint: "Press {keys} anytime to show this list",
 
-    // about
     aboutVersion: "Version {version}",
     aboutSupport: "Support GitDiff",
     aboutSupportDesc: "Enjoying GitDiff? A GitHub star helps others discover it.",

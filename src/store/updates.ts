@@ -79,7 +79,7 @@ export function checkForUpdates(opts: { manual?: boolean } = {}): Promise<void> 
   return controller.check({ manual: opts.manual ?? true });
 }
 
-/** Explicitly download and signature-verify the latest compatible update without installing. */
+/** Download and signature-verify the latest compatible update without installing. */
 export function downloadUpdate(): Promise<void> {
   return controller.download();
 }
@@ -89,12 +89,11 @@ export function installUpdate(): Promise<void> {
   return controller.installPrepared().then(() => {});
 }
 
-/** Dismiss the top "update ready" banner for the current target version (StatusBar & Settings remain accessible). */
+/** Dismiss the "update ready" banner for the current target version. */
 export function dismissUpdatePrompt(): void {
   controller.dismissPrompt();
 }
 
-/** Clear any locally cached update package. */
 export function clearUpdateCache(): Promise<void> {
   return controller.clearCache();
 }

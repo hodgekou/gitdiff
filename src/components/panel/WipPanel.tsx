@@ -1,6 +1,6 @@
 // Working-directory panel: unstaged / staged / conflicted files + commit box.
-import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, Trash2, Plus, Minus, Undo2, Check, AlertTriangle } from "lucide-react";
+import { useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { ChevronDown, ChevronRight, Trash2, Plus, Minus, Undo2, Check, AlertTriangle, Settings, X } from "lucide-react";
 import { git, type FileChange } from "../../api/git";
 import { useRepos, type DiffTarget } from "../../store/repo";
 import * as ops from "../../store/ops";
@@ -9,7 +9,13 @@ import { planConflictResolution, shouldConfirmResolution } from "../../lib/confl
 import { opAbortLabel, opCanContinue, opCanSkip, opLabel } from "../../lib/operation";
 import { shortSha } from "../../lib/format";
 import { withOldPaths } from "../../lib/paths";
-import { confirmDialog, showMenu, type MenuItem } from "../ui";
+import { confirmDialog, showMenu, Splitter, type MenuItem } from "../ui";
+import { useSettings } from "../../store/settings";
+import type { ChipState, FileRole } from "../../lib/prFilter";
+import { dragCommitDesc, dragSplit, filterWip, stageTargets, summarizeWip } from "../../lib/wipFilter";
+import { DEFAULTS } from "../../lib/settingsSchema";
+import RoleChips from "./RoleChips";
+import PrFilterSettingsDialog from "./PrFilterSettingsDialog";
 import { conflictSides, describeConflict } from "../diff/ConflictView";
 import { splitLines } from "../diff/FileView";
 import FileList, { PathTreeToggle, type FileRow } from "./FileList";
@@ -31,6 +37,7 @@ function SectionHead({
   onToggle,
   title,
   count,
+  shown,
   className,
   children,
 }: {
@@ -38,6 +45,8 @@ function SectionHead({
   onToggle: () => void;
   title: string;
   count: number;
+  /** files left after the type filter (shown as shown/count when it differs) */
+  shown?: number;
   className?: string;
   children?: ReactNode;
 }) {
@@ -45,7 +54,7 @@ function SectionHead({
     <div className="wip-section-head" onClick={onToggle}>
       {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
       <span className={`wip-section-title ${className ?? ""}`}>
-        {title} <span className="faint">({count})</span>
+        {title} <span className="faint">({shown !== undefined && shown !== count ? `${shown}/${count}` : count})</span>
       </span>
       <span onClick={(e) => e.stopPropagation()} style={{ display: "inline-flex", gap: 6 }}>
         {children}
@@ -64,18 +73,35 @@ export default function WipPanel({ root }: { root: string }) {
 
   const [sel, setSel] = useState<{ section: Section; paths: Set<string> } | null>(null);
   const [collapsed, setCollapsed] = useState<Record<Section, boolean>>({ unstaged: false, staged: false, conflicted: false });
+  // File type filter (same roles / rules as the PR file filter; project rules override the global ones).
+  const [roles, setRoles] = useState<Partial<Record<FileRole, ChipState>>>({});
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const rules = useSettings((s) => (s.prFilterProjects[root] ?? s.prFilterGlobal).rules);
+  const split = useSettings((s) => s.wipSplit);
+  const setSettings = useSettings((s) => s.set);
+  const unstagedRef = useRef<HTMLDivElement>(null);
+  const stagedRef = useRef<HTMLDivElement>(null);
+  const dragStart = useRef<{ px: number; total: number } | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const descDrag = useRef<{ px: number; body: number } | null>(null);
+  const commitCollapsed = useSettings((s) => s.commitBoxCollapsed);
 
-  const unstaged = status?.unstaged ?? [];
-  const staged = status?.staged ?? [];
+  const allUnstaged = status?.unstaged ?? [];
+  const allStaged = status?.staged ?? [];
+  const summary = useMemo(() => summarizeWip([allUnstaged, allStaged], rules), [allUnstaged, allStaged, rules]);
+  const filtered = Object.keys(roles).length > 0;
+  const unstaged = useMemo(() => filterWip(allUnstaged, roles, rules), [allUnstaged, roles, rules]);
+  const staged = useMemo(() => filterWip(allStaged, roles, rules), [allStaged, roles, rules]);
+  const stageSet = useMemo(() => stageTargets(allUnstaged, roles, rules), [allUnstaged, roles, rules]);
   const conflicts = useMemo<ConflictRow[]>(
     () => (status?.conflicted ?? []).map((c) => ({ path: c.path, status: "U", xy: c.xy, oldPath: null })),
     [status],
   );
   const total = useMemo(
-    () => new Set([...unstaged, ...staged, ...conflicts].map((f) => f.path)).size,
-    [unstaged, staged, conflicts],
+    () => new Set([...allUnstaged, ...allStaged, ...conflicts].map((f) => f.path)).size,
+    [allUnstaged, allStaged, conflicts],
   );
-  const stagedCount = useMemo(() => new Set(staged.map((f) => f.path)).size, [staged]);
+  const stagedCount = useMemo(() => new Set(allStaged.map((f) => f.path)).size, [allStaged]);
 
   const target = center?.kind === "diff" ? center.target : null;
   const activeIn = (source: DiffTarget["source"]) => (f: FileRow) =>
@@ -160,10 +186,10 @@ export default function WipPanel({ root }: { root: string }) {
     }
     void ops.stageFiles(root, fs.map((f) => f.path));
   };
-  // Empty path list = everything (the backend's fast path; long lists can exceed the Windows command line
-  // limit). Not while a merge / rebase / … is in progress: "stage everything" would also mark the
-  // conflicted files as resolved and a path-less reset would drop the operation state.
-  const safeAll = conflicts.length === 0 && !state?.operation;
+  // Empty path list = everything (fast path; long lists can exceed the Windows command line limit). Not
+  // during a merge / rebase / …: it would mark conflicts resolved and a path-less reset would drop the
+  // operation state. Not with a type filter either (only the files shown).
+  const safeAll = conflicts.length === 0 && !state?.operation && !filtered;
   const stageAll = () => {
     if (safeAll) void ops.stageFiles(root, []);
     else stage(unstaged);
@@ -171,6 +197,27 @@ export default function WipPanel({ root }: { root: string }) {
   const unstageAll = () => {
     if (safeAll) void ops.unstageFiles(root, []);
     else unstage(staged);
+  };
+
+  const onSplitDrag = (d: number) => {
+    if (!dragStart.current) {
+      const u = unstagedRef.current;
+      const s = stagedRef.current;
+      if (!u || !s) return;
+      dragStart.current = { px: u.offsetHeight, total: u.offsetHeight + s.offsetHeight };
+    }
+    setSettings({ wipSplit: dragSplit(dragStart.current.px, d, dragStart.current.total) });
+  };
+  const bothOpen = !collapsed.unstaged && !collapsed.staged;
+
+  // Divider above the commit box: dragging it up makes the Description field taller (into the file area).
+  const onDescDrag = (d: number) => {
+    if (!descDrag.current) {
+      const body = bodyRef.current;
+      if (!body) return;
+      descDrag.current = { px: useSettings.getState().commitDescHeight, body: body.offsetHeight };
+    }
+    setSettings({ commitDescHeight: dragCommitDesc(descDrag.current.px, d, descDrag.current.body) });
   };
 
   const many = (fs: FileRow[], label: string) => (fs.length > 1 ? t("manyFiles", { label, n: fs.length }) : label);
@@ -281,7 +328,41 @@ export default function WipPanel({ root }: { root: string }) {
         <PathTreeToggle />
       </div>
 
-      <div className="wip-body">
+      {(allUnstaged.length > 0 || allStaged.length > 0 || filtered) && (
+        <div className="wip-filter">
+          <RoleChips counts={summary.roleCounts} state={roles} onChange={setRoles} />
+          <div className="wip-filter-actions">
+            <button
+              className="btn btn-sm"
+              disabled={!!busy || stageSet.length === 0}
+              title={t(filtered ? "stageFilteredTip" : "stageFilteredDefaultTip")}
+              // stages the filtered unstaged files (no filter: tests + mocks); `stage` adds both sides of renames
+              onClick={() => stage(stageSet)}
+            >
+              <Plus size={14} />
+              {t("stageFiltered", { n: stageSet.length })}
+            </button>
+            {filtered && (
+              <button className="btn btn-sm" onClick={() => setRoles({})}>
+                <X size={14} />
+                {t("clearFilter")}
+              </button>
+            )}
+            <span className="spacer" />
+            <button
+              className="icon-btn"
+              style={{ width: 26, height: 26 }}
+              title={t("filterRulesTip")}
+              aria-label={t("filterRulesTip")}
+              onClick={() => setRulesOpen(true)}
+            >
+              <Settings size={17} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="wip-body" ref={bodyRef}>
         {status === null && <div className="rp-loading">{t("loading")}</div>}
 
         {conflicts.length > 0 && (
@@ -307,11 +388,15 @@ export default function WipPanel({ root }: { root: string }) {
           </div>
         )}
 
-        <div className={`wip-section grow${collapsed.unstaged ? " collapsed" : ""}`}>
-          <SectionHead open={!collapsed.unstaged} onToggle={() => toggle("unstaged")} title={t("unstagedFiles")} count={unstaged.length}>
+        <div
+          ref={unstagedRef}
+          className={`wip-section grow${collapsed.unstaged ? " collapsed" : ""}`}
+          style={bothOpen ? { flexGrow: split } : undefined}
+        >
+          <SectionHead open={!collapsed.unstaged} onToggle={() => toggle("unstaged")} title={t("unstagedFiles")} count={allUnstaged.length} shown={unstaged.length}>
             {unstaged.length > 0 && (
               <button className="btn btn-sm btn-ok" disabled={!!busy} onClick={stageAll}>
-                {t("stageAllChanges")}
+                {filtered ? t("stageShown", { n: unstaged.length }) : t("stageAllChanges")}
               </button>
             )}
           </SectionHead>
@@ -331,11 +416,25 @@ export default function WipPanel({ root }: { root: string }) {
           )}
         </div>
 
-        <div className={`wip-section grow${collapsed.staged ? " collapsed" : ""}`}>
-          <SectionHead open={!collapsed.staged} onToggle={() => toggle("staged")} title={t("stagedFiles")} count={staged.length}>
+        {bothOpen && (
+          <Splitter
+            dir="y"
+            title={t("resizeSections")}
+            onDrag={onSplitDrag}
+            onEnd={() => (dragStart.current = null)}
+            onReset={() => setSettings({ wipSplit: DEFAULTS.wipSplit })}
+          />
+        )}
+
+        <div
+          ref={stagedRef}
+          className={`wip-section grow${collapsed.staged ? " collapsed" : ""}`}
+          style={bothOpen ? { flexGrow: 1 - split } : undefined}
+        >
+          <SectionHead open={!collapsed.staged} onToggle={() => toggle("staged")} title={t("stagedFiles")} count={allStaged.length} shown={staged.length}>
             {staged.length > 0 && (
               <button className="btn btn-sm btn-danger-soft" disabled={!!busy} onClick={unstageAll}>
-                {t("unstageAll")}
+                {filtered ? t("unstageShown", { n: staged.length }) : t("unstageAll")}
               </button>
             )}
           </SectionHead>
@@ -356,7 +455,17 @@ export default function WipPanel({ root }: { root: string }) {
         </div>
       </div>
 
+      {!commitCollapsed && (
+        <Splitter
+          dir="y"
+          title={t("resizeCommitBox")}
+          onDrag={onDescDrag}
+          onEnd={() => (descDrag.current = null)}
+          onReset={() => setSettings({ commitDescHeight: DEFAULTS.commitDescHeight })}
+        />
+      )}
       <CommitBox root={root} stagedCount={stagedCount} />
+      {rulesOpen && <PrFilterSettingsDialog root={root} onClose={() => setRulesOpen(false)} />}
     </div>
   );
 }

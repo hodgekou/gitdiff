@@ -1,12 +1,9 @@
-// Center-pane file viewer: diff (unified or split layout, changed hunks only or the full file) with
-// hunk & line staging,
+// Center-pane file viewer: diff (unified / split, changed hunks or full file) with hunk & line staging,
 // plus File View, Blame and History of the file. Reads the active repo's center.target.
 //
 // Layout: a header (status, path, Staged / Unstaged badge, the one primary action, close) and ONE toolbar
 // row: [Diff | File | Blame | History] [Unified | Split] [Changes | Full]  ···  [↑] [↓] [editor] [⋯].
-// Layout and range are independent (e.g. split + changes only, like GitHub). The toolbar never scrolls:
-// as the pane narrows the two diff controls merge into one dropdown, the view labels become icons, and
-// finally prev / next and the diff options move into the "⋯" menu (tiers measured with a ResizeObserver).
+// The toolbar never scrolls: it collapses by pane width instead (see Tier).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
 import {
   ArrowDown,
@@ -77,7 +74,6 @@ const RANGES: { value: DiffRange; label: MsgKey; tip: MsgKey; icon: typeof Rows3
  */
 type Tier = "full" | "labels" | "icons" | "tiny";
 function tierFor(width: number): Tier {
-  // full: view labels + [Unified|Split] + [Changes|Full file] with labels
   if (width >= 780) return "full";
   if (width >= 560) return "labels";
   if (width >= 380) return "icons";

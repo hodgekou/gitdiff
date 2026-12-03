@@ -324,7 +324,6 @@ export default function TerminalPanel({ root, visible }: { root: string; visible
     return () => cancelAnimationFrame(raf);
   }, [visible, fit]);
 
-  // Follow the app theme.
   useEffect(() => {
     if (termRef.current) termRef.current.options.theme = dark ? DARK : LIGHT;
   }, [dark]);

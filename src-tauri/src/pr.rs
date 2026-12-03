@@ -197,9 +197,33 @@ fn resolve_github_com_host(host: &str, is_ssh: bool) -> Option<String> {
     None
 }
 
+/// The remote `gh repo set-default` chose (`remote.<name>.gh-resolved = base`), if any.
+fn parse_gh_resolved(config: &str) -> Option<String> {
+    config.lines().find_map(|l| {
+        let (key, val) = l.split_once(' ')?;
+        let name = key.strip_prefix("remote.")?.strip_suffix(".gh-resolved")?;
+        (val.trim() == "base" && !name.is_empty()).then(|| name.to_string())
+    })
+}
+
+/// Order in which remotes are tried as the PR repository, the same as `gh`: the
+/// `gh repo set-default` remote, then `upstream`, `github`, `origin`, then the rest (in the fork
+/// workflow the pull requests live on `upstream`).
+fn remote_order(remotes: &[String], resolved: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = remotes.to_vec();
+    out.sort_by_key(|r| match r.as_str() {
+        r if Some(r) == resolved => 0,
+        "upstream" => 1,
+        "github" => 2,
+        "origin" => 3,
+        _ => 4,
+    });
+    out
+}
+
 fn detect_remote(repo: &Path) -> Option<PrRemote> {
     let remotes_out = git::try_run(repo, &["remote"])?;
-    let mut remotes: Vec<String> = remotes_out
+    let remotes: Vec<String> = remotes_out
         .lines()
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -208,13 +232,12 @@ fn detect_remote(repo: &Path) -> Option<PrRemote> {
     if remotes.is_empty() {
         return None;
     }
-    // Prefer `origin`, then `upstream`, then first remote.
-    remotes.sort_by_key(|r| match r.as_str() {
-        "origin" => 0,
-        "upstream" => 1,
-        _ => 2,
-    });
-    for name in remotes {
+    let resolved = git::try_run(
+        repo,
+        &["config", "--get-regexp", r"^remote\..*\.gh-resolved$"],
+    )
+    .and_then(|c| parse_gh_resolved(&c));
+    for name in remote_order(&remotes, resolved.as_deref()) {
         if let Some(url) = git::try_run(repo, &["remote", "get-url", &name]) {
             if let Some(parsed) = parse_remote_url(&url) {
                 if let Some(host) = resolve_github_com_host(&parsed.host, parsed.is_ssh) {
@@ -783,6 +806,39 @@ pub async fn pr_commit_files(repo: String, sha: String) -> CmdResult<Vec<PrFileC
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pr_remote_order_follows_gh() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // fork workflow: PRs are on upstream
+        assert_eq!(
+            remote_order(&names(&["f.yang", "origin", "upstream"]), None),
+            names(&["upstream", "origin", "f.yang"])
+        );
+        assert_eq!(remote_order(&names(&["origin"]), None), names(&["origin"]));
+        assert_eq!(
+            remote_order(&names(&["origin", "github", "other"]), None),
+            names(&["github", "origin", "other"])
+        );
+        // `gh repo set-default` wins
+        assert_eq!(
+            remote_order(&names(&["origin", "upstream"]), Some("origin")),
+            names(&["origin", "upstream"])
+        );
+        assert_eq!(
+            parse_gh_resolved("remote.origin.gh-resolved base\n"),
+            Some("origin".into())
+        );
+        assert_eq!(
+            parse_gh_resolved("remote.my.fork.gh-resolved base\n"),
+            Some("my.fork".into())
+        );
+        assert_eq!(
+            parse_gh_resolved("remote.origin.gh-resolved other/repo\n"),
+            None
+        );
+        assert_eq!(parse_gh_resolved(""), None);
+    }
 
     #[test]
     fn parse_remote_urls_and_reject_non_github_https() {

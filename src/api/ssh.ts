@@ -1,16 +1,13 @@
-// SSH connections to GitHub: the Host entries of ~/.ssh/config that reach github.com, what GitHub says each one is,
-// adding a new one, and pointing a repository's remote at one. Typed wrappers around src-tauri/src/ssh.rs.
+// SSH connections to GitHub: Host entries of ~/.ssh/config that reach github.com, their GitHub identity, adding one,
+// and pointing a remote at one. Typed wrappers around src-tauri/src/ssh.rs.
 //
-// Contract (shared by the backend and the frontend — change only together):
-//  - GitDiff stores nothing about accounts and creates no files of its own. Every value here is read live from
-//    ~/.ssh/config (+ Include), `ssh -G <alias>` and `ssh -T -o BatchMode=yes git@<alias>`; the only files it writes are
-//    the ones the user confirmed: a new key pair, the Host block appended to a config file they picked, the mode of a
-//    key file, a Host block's HostName/Port, and a repository's remote URL. No gitdiff.* git config, no app-owned
-//    directory or Include, no backup or record files.
-//  - Private key contents are never read. Public keys (`<key>.pub`) are read to show / copy them.
-//  - Every process gets an argv array, never a shell. Key generation happens in-process (ssh-key crate), so a
-//    passphrase never appears on a command line.
-//  - The Host block that `add` appends (the frontend previews exactly this text, see hostBlock in lib/sshView.ts):
+// Contract (shared with the backend — change only together):
+//  - GitDiff stores nothing about accounts and creates no files of its own. Everything is read live from
+//    ~/.ssh/config (+ Include), `ssh -G` and `ssh -T -o BatchMode=yes`; it writes only what the user confirmed: a new
+//    key pair, an appended Host block, a key file's mode, a Host block's HostName/Port, a remote URL.
+//  - Private key contents are never read; only `<key>.pub`.
+//  - Processes get an argv array, never a shell. Keys are generated in-process, so a passphrase never hits a command line.
+//  - The Host block `add` appends (previewed by hostBlock in lib/sshView.ts):
 //
 //        Host <alias>
 //          HostName github.com
@@ -18,9 +15,8 @@
 //          IdentityFile <keyPath, exactly as given: "~/" is kept>
 //          IdentitiesOnly yes
 //
-//    preceded by one empty line when the file is not empty and does not already end with an empty line, and ending
-//    with a newline. The file is replaced atomically (temp file in the same directory + rename, mode kept; a new
-//    ~/.ssh/config is created 0600 and a new ~/.ssh 0700).
+//    preceded by an empty line unless the file is empty or already ends with one. The file is replaced atomically
+//    (temp + rename, mode kept; a new ~/.ssh/config is 0600, a new ~/.ssh 0700).
 import { invoke } from "@tauri-apps/api/core";
 
 /** Result of `ssh -T` against one Host. */
@@ -122,7 +118,7 @@ export const ssh = {
   verify: (alias: string) => invoke<SshHost>("ssh_verify", { alias }),
   /** Generate / reuse the key, append the Host block, probe the new host. Refuses to overwrite anything. */
   add: (req: AddRequest) => invoke<AddResult>("ssh_add", { req }),
-  /** Contents of the public key of a host's first identity file (`<key>.pub`). */
+  /** `<key>.pub` of the host's first identity file. */
   publicKey: (alias: string) => invoke<string>("ssh_public_key", { alias }),
   /** chmod 600 the key SSH refused for this host (Unix; only a key in that host's identityFiles), then probe. */
   fixKeyPermissions: (alias: string) => invoke<SshHost>("ssh_fix_key_permissions", { alias }),
@@ -132,29 +128,23 @@ export const ssh = {
   usePort443: (alias: string) => invoke<SshHost>("ssh_use_port_443", { alias }),
   /** Windows: start the ssh-agent service (asks for elevation). Error elsewhere. */
   startAgent: () => invoke<void>("ssh_start_agent"),
-  /** Open a fixed GitHub page in the default browser. */
   openGithub: (page: GithubPage) => invoke<void>("ssh_open_github", { page }),
-  /** The repository's remotes. */
   repoRemotes: (repo: string) => invoke<RepoRemote[]>("ssh_repo_remotes", { repo }),
-  /** Point a GitHub remote at another SSH host: `git remote set-url <remote> git@<alias>:<owner>/<repo>[.git]`
-   *  (the ".git" suffix is kept as it was; every pushurl that points at GitHub is rewritten the same way). All or
-   *  nothing: if a write fails, the ones already made are undone. `expected` is the RepoRemote.url the user
-   *  confirmed: nothing is written if the remote now pushes elsewhere, and everything is undone unless git then
-   *  pushes to the same owner/repo through `alias` (e.g. a pushInsteadOf rule pointing elsewhere). Returns the new URL. */
+  /** `git remote set-url <remote> git@<alias>:<owner>/<repo>[.git]` (".git" kept as it was; GitHub pushurls
+   *  rewritten too). All or nothing. `expected` is the RepoRemote.url the user confirmed: nothing is written if the
+   *  remote now pushes elsewhere, and everything is undone unless git then pushes to the same owner/repo through
+   *  `alias` (e.g. a pushInsteadOf rule). Returns the new URL. */
   setRemoteHost: (repo: string, remote: string, alias: string, expected: string) =>
     invoke<string>("ssh_set_remote_host", { repo, remote, alias, expected }),
 };
 
-/** Error prefixes `add` uses, so the dialog can put the message under the right field:
- *  ALIAS_TAKEN (alias in takenAliases / "github.com"), ALIAS_INVALID, KEY_EXISTS (keyPath or keyPath.pub exists),
- *  KEY_INVALID (path rules, not a spare key, missing .pub), CONFIG_INVALID (configFile not in configFiles).
- *  The error string is "<CODE>: <human text>"; anything else is a plain error. */
+/** Error codes of `add` ("<CODE>: <human text>"), so the dialog can put the message under the right field.
+ *  KEY_INVALID: path rules, not a spare key, or missing .pub. Anything else is a plain error. */
 export const ADD_ERRORS = ["ALIAS_TAKEN", "ALIAS_INVALID", "KEY_EXISTS", "KEY_INVALID", "CONFIG_INVALID"] as const;
 export type AddErrorCode = (typeof ADD_ERRORS)[number];
 
 /** Host alias: also used in file names. */
 export const ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-/** Key file name. */
 export const FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 /** File names under ~/.ssh that belong to SSH itself and can never be a key. */
 export const RESERVED_NAMES = ["config", "known_hosts", "known_hosts.old", "authorized_keys", "authorized_keys2", "environment", "rc"];

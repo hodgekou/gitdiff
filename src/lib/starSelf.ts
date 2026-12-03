@@ -1,5 +1,4 @@
-// Core interaction flow for "Star GitDiff on GitHub" (pure: no React / Tauri, unit-tested).
-// Shared by Settings → About primary button, macOS native menu, and Windows in-app menu.
+// "Star GitDiff on GitHub" flow (pure, unit-tested), shared by Settings → About and the app menus.
 
 export type StarActionOutcome = "opened-browser" | "busy" | "starred" | "fallback-browser";
 
@@ -13,13 +12,8 @@ export interface StarSelfDeps {
   notifyStarred: () => void;
 }
 
-/**
- * Execute the Star interaction flow:
- * - Already starred: open the repository page directly in the default browser.
- * - Already in flight: ignore duplicate triggers.
- * - Otherwise: try one-click `gh` star. On success, persist `starredSelf = true` and show a
- *   thank-you toast; on any failure or rejection, silently fall back to opening the browser.
- */
+/** Already starred: open the repo page. In flight: ignore. Otherwise try `gh` star; on success persist
+ *  `starredSelf` and thank the user, on any failure silently open the browser instead. */
 export async function runStarSelfAction(deps: StarSelfDeps): Promise<StarActionOutcome> {
   if (deps.isStarred()) {
     deps.openBrowser();

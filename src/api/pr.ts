@@ -134,7 +134,7 @@ async function fetchPublicGithubPrs(remote: PrRemote): Promise<PullRequest[]> {
 }
 
 export const prApi = {
-  /** List PRs via `gh` CLI first; if `gh` is unavailable or unauthenticated, fall back to public GitHub.com API. */
+  /** `gh` first; if it is unavailable or unauthenticated, the public github.com API. */
   async list(repo: string, state: "open" | "closed" | "all" = "all"): Promise<PrListResult> {
     const res = await invoke<PrListResult>("pr_list", { repo, state });
     if (res.source === "gh" || !res.remote || res.remote.host.toLowerCase() !== "github.com") return res;

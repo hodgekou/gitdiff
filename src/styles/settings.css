@@ -1,5 +1,5 @@
 /* Settings dialog (left nav + scrolling right pane) and the shortcut-help modal.
-   Only tokens from app.css; works in both themes. Generic .dialog / .gd-modal rules are overridden here. */
+   Generic .dialog / .gd-modal rules are overridden here. */
 
 /* ---------------------------------------------------------------- frame */
 .dialog-backdrop.set-backdrop { align-items: center; padding: 16px; }

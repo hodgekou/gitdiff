@@ -1,6 +1,6 @@
 // Path lists for stage / unstage requests.
 
-interface PathEntry {
+export interface PathEntry {
   path: string;
   oldPath?: string | null;
 }

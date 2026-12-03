@@ -458,7 +458,7 @@ test("visual width and change starts", () => {
   assert.deepEqual(changeStarts((i) => types[i] !== "c", types.length), [1, 4]);
 });
 
-// ---------------------------------------------------------------- combined diffs / conflicts
+// combined diffs / conflicts
 
 const CC = `diff --cc src/conflict.txt
 index 1111111,2222222..0000000

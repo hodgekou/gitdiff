@@ -23,7 +23,6 @@ export function opCanContinue(op: Operation): boolean {
 export function opCanSkip(op: Operation): boolean {
   return op === "rebase" || op === "am";
 }
-/** Label of the abort button. */
 export function opAbortLabel(op: Operation): string {
   return m.t(op === "bisect" ? "opEndBisect" : "opAbort");
 }

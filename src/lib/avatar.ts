@@ -1,14 +1,11 @@
 // Deterministic pixel avatars generated locally (no Gravatar: emails never leave the machine).
-//
-// The identicon is a 5x5 grid with a half-cell margin, i.e. 6 cells of 2 px: it is drawn at its native
-// 12x12 px (576 bytes of pixels instead of 16 KB for the old 64x64 canvas) and scaled up by the callers
-// with image smoothing off. Both caches are LRU-bounded (authors of every repo opened in a session used
-// to stay forever).
+// The identicon is a 5x5 grid with a half-cell margin, drawn at its native size and scaled up by the
+// callers with image smoothing off.
 import { Lru } from "./lru";
 
 /** Native size of the identicon canvas (6 cells × 2 px). */
 const NATIVE = 12;
-/** Size of the PNG data URL used by <img> (an exact multiple of NATIVE: crisp cells without CSS help). */
+/** PNG size for <img>: an exact multiple of NATIVE, so cells stay crisp without CSS help. */
 const URL_SIZE = 48;
 const MAX_AUTHORS = 500;
 
@@ -47,7 +44,7 @@ function paint(ctx: CanvasRenderingContext2D, k: string, size: number) {
   }
 }
 
-/** Small canvas with a 5x5 mirrored identicon for this identity (email preferred); draw it with smoothing off. */
+/** Identicon canvas for this identity (email preferred); draw it with smoothing off. */
 export function avatarCanvas(key: string): HTMLCanvasElement {
   const k = norm(key);
   const hit = canvases.get(k);
@@ -60,7 +57,6 @@ export function avatarCanvas(key: string): HTMLCanvasElement {
   return c;
 }
 
-/** PNG data URL of the identicon (for <img>). */
 export function avatarUrl(key: string): string {
   const k = norm(key);
   let u = urls.get(k);

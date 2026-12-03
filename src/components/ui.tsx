@@ -233,10 +233,9 @@ function SubMenu({ items, focusFirst, onBack }: { items: MenuItem[]; focusFirst:
 function ContextMenu() {
   const menu = useMenu((s) => s.menu);
   const set = useMenu((s) => s.set);
-  // Focus moves into the menu while it is open; give it back afterwards (graph / file list keyboard
-  // navigation continues) unless something else took it meanwhile. A dialog opened by the item mounts after
-  // this cleanup, so it records the restored element as the one to return focus to.
-  // The element comes from showMenu, which reads it before the menu takes focus.
+  // Give focus back after the menu closes (graph / file list keyboard navigation continues) unless something
+  // else took it meanwhile. A dialog opened by the item mounts after this cleanup, so it records the
+  // restored element as the one to return focus to.
   const restore = useRef<HTMLElement | null>(null);
   useEffect(() => {
     if (menu) restore.current = menu.from;
@@ -547,10 +546,25 @@ function Dialog() {
 
 // ---------------------------------------------------------------- splitter
 /** Drag handle. `onDrag` receives the pixel delta since drag start. */
-export function Splitter({ dir, onDrag, onEnd }: { dir: "x" | "y"; onDrag: (delta: number) => void; onEnd?: () => void }) {
+export function Splitter({
+  dir,
+  onDrag,
+  onEnd,
+  onReset,
+  title,
+}: {
+  dir: "x" | "y";
+  onDrag: (delta: number) => void;
+  onEnd?: () => void;
+  /** double-click: back to the default size */
+  onReset?: () => void;
+  title?: string;
+}) {
   return (
     <div
       className={`splitter splitter-${dir}`}
+      title={title}
+      onDoubleClick={onReset}
       onMouseDown={(e) => {
         e.preventDefault();
         const start = dir === "x" ? e.clientX : e.clientY;

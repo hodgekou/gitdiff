@@ -92,6 +92,8 @@
 .wip-section { display: flex; flex-direction: column; min-height: 0; border-bottom: 1px solid var(--border); }
 .wip-section.grow { flex: 1 1 0; min-height: 90px; }
 .wip-section.collapsed { flex: none; min-height: 0; }
+/* the commit box below draws the dividing line (border-top) */
+.wip-body > .wip-section:last-child { border-bottom: none; }
 .wip-section.conflicts { flex: 0 1 auto; max-height: 35%; }
 .wip-section-head {
   flex: none; display: flex; align-items: center; gap: 6px;
@@ -102,11 +104,22 @@
 .wip-section-title .faint { font-weight: 400; }
 .wip-section-list { flex: 1; min-height: 0; overflow: auto; }
 .wip-conflict-title { color: var(--danger); }
+/* File type filter (RoleChips, shared with the PR file filter) + stash of the filtered files */
+.wip-filter { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.wip-filter-actions { display: flex; align-items: center; gap: 6px; }
+.wip-filter-actions .btn { gap: 4px; }
 
 /* ---------------------------------------------------------------- commit box */
 .cb { flex: none; border-top: 1px solid var(--border); padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 8px; background: var(--bg); }
 .cb-head { display: flex; align-items: center; gap: 8px; }
-.cb-title { flex: 1; font-weight: 600; }
+.cb.collapsed { padding-bottom: 8px; }
+.cb-toggle {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; margin-left: -4px; padding: 0;
+  border: none; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.cb-toggle svg { flex: none; color: var(--fg-muted); }
+.cb-title { flex: none; font-weight: 600; }
+.cb-peek { flex: 1; min-width: 0; margin-left: 6px; color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cb-amend { display: inline-flex; align-items: center; gap: 5px; color: var(--fg-muted); cursor: pointer; }
 .cb-fields { border: 1px solid var(--border-strong); border-radius: 6px; background: var(--bg); overflow: hidden; }
 .cb-fields:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent); }
@@ -114,7 +127,7 @@
 .cb-summary { flex: 1; min-width: 0; border: none; outline: none; background: transparent; padding: 8px 10px; font-size: 15px; }
 .cb-counter { flex: none; padding: 0 10px; font-size: var(--fs-small); color: var(--fg-faint); font-family: var(--font-mono); }
 .cb-counter.over { color: var(--danger); font-weight: 600; }
-.cb-desc { display: block; width: 100%; border: none; outline: none; background: transparent; padding: 8px 10px; min-height: 64px; max-height: 220px; resize: vertical; line-height: 1.45; }
+.cb-desc { display: block; width: 100%; border: none; outline: none; background: transparent; padding: 8px 10px; min-height: 40px; max-height: 70vh; resize: vertical; line-height: 1.45; }
 .cb-submit { width: 100%; height: 34px; justify-content: center; font-weight: 600; }
 .cb-submit.idle { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
 .cb-hint { font-size: var(--fs-small); color: var(--fg-faint); text-align: center; }

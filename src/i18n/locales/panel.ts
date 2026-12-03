@@ -29,6 +29,9 @@ export const m = defineMessages({
 
     // CommitBox
     commitMessageTitle: "提交信息",
+    collapseCommitBox: "收起提交信息",
+    expandCommitBox: "展开提交信息",
+    resizeCommitBox: "拖动调整说明框的高度，双击恢复",
     amend: "修补",
     amendTitle: "修改上一次提交",
     amendNoCommit: "还没有提交可以修改",
@@ -78,6 +81,14 @@ export const m = defineMessages({
     stageThisFile: "暂存该文件",
     unstagedFiles: "未暂存的文件",
     stageAllChanges: "全部暂存",
+    stageShown: "暂存这 {n} 个",
+    unstageShown: "取消暂存这 {n} 个",
+    stageFiltered: "暂存筛选文件（{n}）",
+    stageFilteredDefaultTip: "没有选择文件类型时，默认筛选「测试」和「Mock」文件（规则可在 设置 → 文件类型 中自定义）。把这些文件的改动加入暂存区（git add），其他文件不动",
+    stageFilteredTip: "把筛选出的文件的改动加入暂存区（git add），其他文件不动",
+    clearFilter: "清除筛选",
+    filterRulesTip: "文件类型规则（与 PR 审阅共用）",
+    resizeSections: "拖动调整未暂存 / 已暂存区域的高度，双击恢复",
     stageFile: "暂存",
     noUnstaged: "没有未暂存的改动",
     stagedFiles: "已暂存的文件",
@@ -122,17 +133,14 @@ export const m = defineMessages({
     untrackedFiles: "未跟踪文件 ({n})",
   },
   en: {
-    // RightPanel
     selectCommitHint: "Select a commit to see its details",
 
-    // FileList
     listByPath: "List by full path",
     listByTree: "List as a folder tree",
     modePath: "Path",
     modeTree: "Tree",
     noFiles: "No files",
 
-    // fileMenu
     ignore: "Ignore",
     ignoreAdded: "Added to .gitignore: {pattern}",
     ignoreThisFile: "Ignore this file",
@@ -146,8 +154,10 @@ export const m = defineMessages({
     copiedPath: "path",
     copiedFullPath: "full path",
 
-    // CommitBox
     commitMessageTitle: "Commit Message",
+    collapseCommitBox: "Collapse commit message",
+    expandCommitBox: "Expand commit message",
+    resizeCommitBox: "Drag to resize the description; double-click to reset",
     amend: "Amend",
     amendTitle: "Amend the previous commit",
     amendNoCommit: "No commit to amend yet",
@@ -163,7 +173,6 @@ export const m = defineMessages({
     stageToCommit: "Stage files/changes to commit",
     committing: "Committing…",
 
-    // WipPanel
     manyFiles: "{label} ({n} files)",
     stage: "Stage",
     discardChanges: "Discard changes",
@@ -197,6 +206,14 @@ export const m = defineMessages({
     stageThisFile: "Stage this file",
     unstagedFiles: "Unstaged Files",
     stageAllChanges: "Stage all changes",
+    stageShown: "Stage these {n}",
+    unstageShown: "Unstage these {n}",
+    stageFiltered: "Stage filtered files ({n})",
+    stageFilteredDefaultTip: "With no file type selected, test and mock files are filtered (customize the rules in Settings → File types). Stages the changes to those files (git add) and leaves every other file as it is",
+    stageFilteredTip: "Stages the changes to the filtered files (git add) and leaves every other file as it is",
+    clearFilter: "Clear filter",
+    filterRulesTip: "File type rules (shared with PR review)",
+    resizeSections: "Drag to resize Unstaged / Staged; double-click to reset",
     stageFile: "Stage File",
     noUnstaged: "No unstaged changes",
     stagedFiles: "Staged Files",
@@ -204,7 +221,6 @@ export const m = defineMessages({
     unstageFile: "Unstage File",
     noStaged: "No staged changes",
 
-    // CommitDetail
     commitPrefix: "commit: ",
     clickToCopySha: "Click to copy the full SHA",
     wipBannerOne: "{n} changed file in the working tree",

@@ -1,6 +1,5 @@
 // Pure in-app update state machine & orchestration (no React / Tauri imports, unit-tested).
-// Separates background check/download from user-confirmed install, handles stale cache refresh,
-// offline cache retention, signature/corruption recovery, Git-op guards, concurrency, and settings.
+// Background check/download is separate from the user-confirmed install.
 import type {
   UpdateCheckResult,
   UpdateDownloadResult,
@@ -248,7 +247,6 @@ export function createUpdateController(deps: UpdateControllerDeps) {
     }
   }
 
-  /** Check for updates (manual or periodic background). */
   async function check(opts: { manual?: boolean } = {}): Promise<void> {
     const manual = opts.manual ?? true;
     if (!manual && !deps.isAutoUpdateEnabled()) return;
@@ -300,9 +298,8 @@ export function createUpdateController(deps: UpdateControllerDeps) {
       const confirmed = await deps.confirmInstall(target);
       if (!confirmed) return "cancelled";
 
-      // Synchronously re-check active Git ops and close frontend business-operation
-      // admission before invoking backend `install()`, so no new queue / global /
-      // background-fetch op can start while pre-install verification and install run.
+      // Re-check and close Git-op admission synchronously, so no new op can start while
+      // pre-install verification and install run.
       const busyAfter = deps.tryLockGitOpsForUpdate();
       if (busyAfter && busyAfter.length > 0) {
         deps.setState({ notice: { kind: "gitBusy", labels: busyAfter }, error: null });
@@ -350,8 +347,7 @@ export function createUpdateController(deps: UpdateControllerDeps) {
             deps.notifyUpToDate();
             return "upToDate";
           case "stale":
-            // Unlock before background download so normal Git work can continue while
-            // the newer version is being prepared.
+            // Unlock so normal Git work can continue while the newer version downloads.
             deps.unlockGitOpsForUpdate();
             deps.setState({
               phase: "available",

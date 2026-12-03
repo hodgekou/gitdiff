@@ -1,6 +1,6 @@
 // "清理分支" dialog (sidebar bottom button, Local / Remote section menus): fetch --prune, list the
-// branches merged into master / main (also by squash / rebase) or without commits for a chosen time,
-// delete the selected ones.
+// branches merged into master / main (also by squash / rebase), without commits for a chosen time, or
+// whose upstream was deleted on the remote, delete the selected ones.
 // Mounted once in App; opened with openBranchCleanup(root, tab).
 import { useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
@@ -63,7 +63,7 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
   const [error, setError] = useState<string | null>(null);
   const [fetchOk, setFetchOk] = useState(true);
   const [scan, setScan] = useState<CleanupScan | null>(null);
-  const [rules, setRules] = useState({ merged: true, stale: true, period: lastPeriod, worktrees: true });
+  const [rules, setRules] = useState({ merged: true, stale: true, gone: true, period: lastPeriod, worktrees: true });
   /** delete the remote copies of the deleted local branches */
   const [copies, setCopies] = useState(true);
   /** every remote's branches: fetched and listed the first time the Remote tab is shown */
@@ -163,7 +163,7 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
   // The remote the user pushes to; other remotes are usually shared and start unselected.
   const own = useMemo(() => (scan ? ownRemote(scan.remotes, scan.pushRemote) : null), [scan, ctx]);
 
-  const selected = useMemo(() => defaultSelection(deletable, own, overrides, rules.period), [deletable, own, overrides, rules.period]);
+  const selected = useMemo(() => defaultSelection(deletable, own, overrides, rules), [deletable, own, overrides, rules]);
 
   const chosen = deletable.filter((r) => selected.has(r.branch.full));
   /** remote copies of the chosen local branches (not chosen themselves) */
@@ -315,6 +315,7 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
     return `${all.filter((r) => selected.has(r.branch.full)).length}/${all.length}`;
   };
   const mergedCount = (kind: Tab) => (scan?.base ? scan.branches.filter((b) => b.kind === kind && b.merged).length : 0);
+  const goneCount = scan ? scan.branches.filter((b) => b.kind === "local" && b.gone).length : 0;
   const okCount = [...results.values()].filter((r) => r.ok).length;
 
   const row = (r: CleanupRow) => {
@@ -332,6 +333,11 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
             </span>
           )}
           {r.stale && <span className="bc-chip warn">{t(AGE_LABEL[age.unit], { n: age.n })}</span>}
+          {r.gone && (
+            <span className="bc-chip warn" title={t("chipGoneTip", { upstream: b.upstream?.replace(/^refs\/remotes\//, "") ?? "" })}>
+              {t("chipGone")}
+            </span>
+          )}
           {r.worktree && (
             <span className="bc-chip" title={t("chipWorktreeTip", { path: r.worktree })}>
               {t("chipWorktree")}
@@ -405,6 +411,13 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
               <span className="bc-rule-desc">{t("ruleStaleDesc", { date: formatDay(staleCutoff(now, rules.period)) })}</span>
             </div>
             <div className="bc-rule">
+              <label className="bc-rule-check" title={t("ruleGoneTip")}>
+                <input type="checkbox" checked={rules.gone} disabled={locked} onChange={(e) => setRules({ ...rules, gone: e.target.checked })} />
+                <span className="bc-rule-title">{t("ruleGone")}</span>
+              </label>
+              <span className="bc-rule-desc">{t("ruleGoneDesc", { local: goneCount })}</span>
+            </div>
+            <div className="bc-rule">
               <label
                 className="bc-rule-check"
                 title={t(scan.contentRemotes.length ? "ruleCopiesTip" : "ruleCopiesNone", { remotes: scan.contentRemotes.join(", ") })}
@@ -430,7 +443,7 @@ function CleanupDialog({ root, initialTab }: { root: string; initialTab: Tab }) 
             ))}
           </div>
           <div className="bc-list">
-            {!rules.merged && !rules.stale ? (
+            {!rules.merged && !rules.stale && !rules.gone ? (
               <div className="bc-empty">{t("noRule")}</div>
             ) : (
               <>

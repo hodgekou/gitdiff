@@ -1,5 +1,4 @@
-/* Global tokens + layout + shared primitives. Component styles live in their own files
-   (graph.css, diff.css, sidebar.css, panel.css, terminal.css, toolbar.css). */
+/* Global tokens + layout + shared primitives. Component styles live in their own files. */
 
 :root {
   /* System UI fonts (no web-font download: CSP and offline use). */
@@ -313,8 +312,7 @@ body.dragging-y, body.dragging-y * { cursor: row-resize !important; }
   .spin { animation-duration: 0.9s !important; }
 }
 
-/* ---------------------------------------------------------------- worktree signals (tabs, sidebar, graph)
-   Two separate signals: a count of files not committed yet, and a dot for changes since last looked at. */
+/* ---------------------------------------------------------------- worktree signals (tabs, sidebar, graph) */
 .wt-count {
   flex: none; min-width: 18px; height: 16px; padding: 0 5px; border-radius: 8px;
   display: inline-flex; align-items: center; justify-content: center;

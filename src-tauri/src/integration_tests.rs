@@ -3010,6 +3010,59 @@ fn cleanup_scan_and_remote_delete_with_lease() {
 }
 
 #[test]
+fn cleanup_scan_marks_branches_whose_upstream_was_deleted() {
+    use crate::cleanup::cleanup_scan;
+    let base = temp_repo("cleanup-gone");
+    let origin = base.join("origin.git");
+    let dir = base.join("work");
+    std::fs::create_dir_all(&dir).unwrap();
+    sh(
+        &base,
+        &["init", "-q", "--bare", "-b", "master", &s(&origin)],
+    );
+    sh(&dir, &["init", "-q", "-b", "master"]);
+    sh(&dir, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(dir.join("f"), "1\n").unwrap();
+    commit_all(&dir, "base");
+    sh(&dir, &["remote", "add", "origin", &s(&origin)]);
+    for b in ["pr-merged", "alive"] {
+        sh(&dir, &["checkout", "-q", "-b", b, "master"]);
+        std::fs::write(dir.join(b), "x\n").unwrap();
+        commit_all(&dir, b);
+    }
+    sh(&dir, &["checkout", "-q", "master"]);
+    sh(&dir, &["branch", "local-only"]);
+    sh(
+        &dir,
+        &["push", "-q", "-u", "origin", "master", "pr-merged", "alive"],
+    );
+    // The remote branch is deleted elsewhere (e.g. after its PR was merged).
+    sh(&origin, &["branch", "-D", "pr-merged"]);
+
+    let before = block(cleanup_scan(s(&dir), false, Some(false))).unwrap();
+    assert!(
+        before.branches.iter().all(|b| !b.gone),
+        "not gone until a fetch prunes it"
+    );
+    crate::cleanup::fetch_for_cleanup(&dir, false).unwrap();
+    let scan = block(cleanup_scan(s(&dir), true, Some(false))).unwrap();
+    let gone: Vec<&str> = scan
+        .branches
+        .iter()
+        .filter(|b| b.gone)
+        .map(|b| b.name.as_str())
+        .collect();
+    assert_eq!(gone, ["pr-merged"]);
+    let get = |name: &str| scan.branches.iter().find(|b| b.name == name).unwrap();
+    assert_eq!(
+        get("pr-merged").upstream.as_deref(),
+        Some("refs/remotes/origin/pr-merged")
+    );
+    assert!(get("pr-merged").merged.is_none());
+    assert!(!get("alive").gone && !get("local-only").gone && !get("origin/alive").gone);
+}
+
+#[test]
 fn cleanup_detects_squash_and_rebase_merges_without_false_positives() {
     use crate::cleanup::{
         cleanup_scan, delete_remote_branches, MergeKind, RemoteBase, RemoteDelete,

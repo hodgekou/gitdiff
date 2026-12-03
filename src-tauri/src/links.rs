@@ -17,8 +17,7 @@ use std::time::{Duration, Instant};
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
-/// Maximum time to wait for `gh api` before killing it and letting the frontend fall back
-/// to opening the repository in the default browser.
+/// Maximum time to wait for `gh api` before killing it.
 const STAR_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Id of the author profile link ("All projects by hodgekou").
@@ -43,7 +42,6 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    /// This app's own entry.
     pub fn own(&self) -> Option<&Product> {
         self.products.iter().find(|p| p.id == self.own)
     }
@@ -213,10 +211,9 @@ fn star_self_sync() -> bool {
     star_with_gh(&gh, slug, STAR_TIMEOUT)
 }
 
-/// Try to star this app's own repository via the local `gh` CLI. Takes no repository
-/// parameter (the target comes strictly from the embedded catalog) and never exposes
-/// output or credentials. Returns `false` on any unavailable/failure/timeout condition so
-/// the frontend can silently fall back to opening the repository in the default browser.
+/// Star this app's own repository (from the embedded catalog only) via the local `gh` CLI,
+/// never exposing output or credentials. `false` on any failure or timeout, so the frontend
+/// falls back to opening the repository in the browser.
 #[tauri::command]
 pub async fn star_self_repo() -> bool {
     tauri::async_runtime::spawn_blocking(star_self_sync)

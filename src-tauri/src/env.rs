@@ -26,9 +26,8 @@ fn shell_env() -> &'static ShellEnv {
     SHELL_ENV.get_or_init(resolve)
 }
 
-/// PATH to use for spawned processes (absolute entries only). The first call may take
-/// up to ~10s on Unix (hard timeout; a misbehaving shell only costs us its environment,
-/// it never blocks git forever).
+/// PATH for spawned processes (absolute entries only). The first call may take up to ~10s
+/// on Unix (hard timeout, so a misbehaving shell never blocks git forever).
 pub fn shell_path() -> &'static str {
     &shell_env().path
 }
@@ -244,9 +243,8 @@ fn resolve() -> ShellEnv {
         .spawn();
     let mut imported: Vec<(String, String)> = Vec::new();
     if let Ok(mut child) = child {
-        // Read on a separate thread: a hanging rc file (or a background process that
-        // inherited stdout) must never block us. The reader reports as soon as the end
-        // marker shows up, without waiting for EOF.
+        // Separate reader thread: a hanging rc file (or a background process that inherited
+        // stdout) must never block us. It reports at the end marker, not at EOF.
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
         if let Some(mut stdout) = child.stdout.take() {
             let (start, end) = (start.clone(), end.clone());
@@ -269,8 +267,7 @@ fn resolve() -> ShellEnv {
         }
         // nvm / conda / oh-my-zsh can make an interactive shell take several seconds.
         let out = rx.recv_timeout(Duration::from_secs(10)).unwrap_or_default();
-        // Done with the shell either way; don't leave it running (kill on an exited
-        // child is harmless, and wait reaps it).
+        // Never leave the shell running (kill on an exited child is harmless).
         let _ = child.kill();
         let _ = child.wait();
         if let Some(vars) = parse_env_dump(&out, &start, &end) {

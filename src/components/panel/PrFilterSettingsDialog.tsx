@@ -1,37 +1,14 @@
 // Settings modal for "Filter by file type": configure Global defaults vs Current Project override.
 import { useState } from "react";
 import { Folder, Globe, Settings, X } from "lucide-react";
-import {
-  clonePrFilterConfig,
-  CONFIGURABLE_ROLES,
-  type FileRole,
-  type PrFilterConfig,
-} from "../../lib/prFilter";
+import { clonePrFilterConfig, type PrFilterConfig } from "../../lib/prFilter";
+import PrFilterRulesEditor from "./PrFilterRulesEditor";
 import { baseName } from "../../lib/worktree";
 import { useSettings } from "../../store/settings";
 import { usePrStore } from "../../store/pr";
 import { toast } from "../ui";
 import { useT } from "../../i18n";
 import { m } from "../../i18n/locales/pr";
-
-const ROLE_COLORS: Record<Exclude<FileRole, "source">, string> = {
-  mock: "#db2777",
-  test: "#15803d",
-  generated: "#64748b",
-  config: "#b45309",
-  docs: "#0891b2",
-};
-
-const ROLE_LABELS: Record<
-  Exclude<FileRole, "source">,
-  "roleMock" | "roleTest" | "roleGenerated" | "roleConfig" | "roleDocs"
-> = {
-  mock: "roleMock",
-  test: "roleTest",
-  generated: "roleGenerated",
-  config: "roleConfig",
-  docs: "roleDocs",
-};
 
 export default function PrFilterSettingsDialog({
   root,
@@ -61,14 +38,6 @@ export default function PrFilterSettingsDialog({
     else setDraftGlobal(next);
   };
   const disabled = tab === "project" && !override;
-
-  const toggleRole = (role: FileRole) => {
-    const has = target.excludeRoles.includes(role);
-    const excludeRoles = has
-      ? target.excludeRoles.filter((r) => r !== role)
-      : [...target.excludeRoles, role];
-    setTarget({ ...target, excludeRoles });
-  };
 
   const save = () => {
     setPrFilterGlobal(draftGlobal);
@@ -151,52 +120,7 @@ export default function PrFilterSettingsDialog({
           {disabled && <div className="pr-note">{t("settingsInheritedNote")}</div>}
 
           <div style={disabled ? { opacity: 0.45, pointerEvents: "none" } : undefined}>
-            <div style={{ marginBottom: 12 }}>
-              <span className="pr-field-label">{t("settingsDefaultExclude")}</span>
-              <div className="pr-chk-list">
-                {CONFIGURABLE_ROLES.map((role) => {
-                  const on = target.excludeRoles.includes(role);
-                  return (
-                    <label key={role} className={`pr-chk-pill${on ? " active" : ""}`}>
-                      <input type="checkbox" checked={on} onChange={() => toggleRole(role)} />
-                      <span>⊘ {t(ROLE_LABELS[role])}</span>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div style={{ marginBottom: 12 }}>
-              <span className="pr-field-label">{t("settingsDefaultGlob")}</span>
-              <input
-                className="pr-glob"
-                style={{ marginTop: 0 }}
-                value={target.excludeGlob}
-                placeholder="!vendor/** !*.pb.go"
-                onChange={(e) => setTarget({ ...target, excludeGlob: e.target.value })}
-              />
-            </div>
-
-            <div>
-              <span className="pr-field-label">{t("settingsRulesLabel")}</span>
-              {CONFIGURABLE_ROLES.map((role) => (
-                <div key={role} className="pr-rule-row">
-                  <span style={{ fontSize: 12, fontWeight: 600, display: "flex", alignItems: "center", gap: 5 }}>
-                    <i className="pr-legend-dot" style={{ background: ROLE_COLORS[role] }} />
-                    {t(ROLE_LABELS[role])}
-                  </span>
-                  <input
-                    value={target.rules[role]}
-                    onChange={(e) =>
-                      setTarget({
-                        ...target,
-                        rules: { ...target.rules, [role]: e.target.value },
-                      })
-                    }
-                  />
-                </div>
-              ))}
-            </div>
+            <PrFilterRulesEditor value={target} onChange={setTarget} />
           </div>
         </div>
 

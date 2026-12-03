@@ -76,7 +76,6 @@ export default function TabBar() {
     paddingLeft: isMac ? MAC_INSET / zoom : 4,
   };
 
-  // Consecutive tabs of one repository are one group (a single tab is shown as before).
   const runs = tabRuns(tabs, (root) => families[tabs.indexOf(root)] ?? root);
   // One colour per repository that has worktree tabs (a group, or a linked worktree on its own);
   // a plain single repository tab stays neutral.

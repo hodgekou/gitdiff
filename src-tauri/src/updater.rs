@@ -1,20 +1,13 @@
 //! In-app updates (background auto-check & pre-download, Settings ▸ General, and app menus).
 //!
-//! The update manifest is the `latest.json` asset of the latest GitHub release (endpoint
-//! and public key: `plugins.updater` in tauri.conf.json). Because `latest.json` always
-//! points to the latest full target artifact for each platform (`.app.tar.gz` on macOS,
-//! `*-setup.exe` on Windows), older versions (e.g. v1) jump directly to the latest
-//! compatible full release (e.g. v4) without intermediate hops.
+//! The manifest is the `latest.json` asset of the latest GitHub release (endpoint and
+//! public key: `plugins.updater` in tauri.conf.json). It always points to the latest full
+//! artifact per platform, so old versions jump straight to the latest release.
 //!
-//! Download and install are strictly separated:
-//! 1. `update_check` / `update_download` fetch the manifest, download the full package via
-//!    `tauri-plugin-updater` (which verifies the minisign signature before returning bytes),
-//!    and atomically store the verified package in the app cache directory.
-//! 2. `update_install` runs only after explicit user confirmation: it refuses while any
-//!    mutating/network Git operation is running, re-checks the remote manifest before
-//!    installing, preserves the cache on offline/network errors, rejects and clears stale or
-//!    corrupted caches, re-verifies the minisign signature, installs via
-//!    `tauri-plugin-updater`, and restarts cleanly on macOS and Windows.
+//! Download and install are strictly separated: `update_check` / `update_download` store
+//! the signature-verified package in the app cache; `update_install` runs only after user
+//! confirmation, refuses while a mutating/network Git operation runs, and re-checks the
+//! manifest and re-verifies the cached package before installing.
 
 #[cfg(any(target_os = "macos", test))]
 use std::ffi::OsStr;
@@ -38,8 +31,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-// ---------------------------------------------------------------------------------
-// Public IPC DTOs
+// IPC DTOs
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -124,8 +116,7 @@ pub enum UpdateInstallResult {
     Busy,
 }
 
-// ---------------------------------------------------------------------------------
-// Concurrency state (single-flight guard across check / download / install)
+// Single-flight guard across check / download / install
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpKind {
@@ -175,8 +166,7 @@ impl UpdaterState {
     }
 }
 
-// ---------------------------------------------------------------------------------
-// Persistent disk cache (atomic writes, SHA-256 integrity, orphan & version cleanup)
+// Disk cache
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -239,8 +229,7 @@ impl UpdateCache {
         self.dir.join(META_FILE)
     }
 
-    /// Clean leftover temporary files, orphan package binaries, corrupted entries, and
-    /// cached packages whose version is no longer newer than `current_version`.
+    /// Remove everything but a valid cached package newer than `current_version`.
     fn cleanup(&self, current_version: &str) -> Option<CachedUpdateMeta> {
         if !self.dir.exists() {
             return None;
@@ -266,9 +255,8 @@ impl UpdateCache {
         valid
     }
 
-    /// Return metadata of the cached update if its JSON is well-formed, its version is
-    /// strictly newer than `current_version`, and its package file exists with matching
-    /// byte length (fast check; full SHA-256 + minisign verification happens on read/install).
+    /// Fast check (schema, safe name, newer version, file size); SHA-256 and minisign
+    /// verification happen on read / install.
     fn load_valid(&self, current_version: &str) -> Option<CachedUpdateMeta> {
         let raw = fs::read_to_string(self.meta_path()).ok()?;
         let meta: CachedUpdateMeta = serde_json::from_str(&raw).ok()?;
@@ -286,7 +274,6 @@ impl UpdateCache {
         Some(meta)
     }
 
-    /// Read the cached package bytes and verify both byte length and SHA-256 digest.
     fn read_verified_bytes(&self, meta: &CachedUpdateMeta) -> Result<Vec<u8>, String> {
         if !is_safe_file_name(&meta.file_name) {
             return Err("invalid cached package path".into());
@@ -304,8 +291,7 @@ impl UpdateCache {
         Ok(bytes)
     }
 
-    /// Atomically write verified package bytes + metadata, then remove any previous
-    /// cached versions or temp files.
+    /// Atomically write package + metadata, then remove anything else in the cache.
     fn store(
         &self,
         version: &str,
@@ -339,7 +325,6 @@ impl UpdateCache {
             return Err(e);
         }
 
-        // Remove older cached package binaries and any stale temp files.
         if let Ok(entries) = fs::read_dir(&self.dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name();
@@ -402,7 +387,6 @@ fn is_safe_file_name(name: &str) -> bool {
         && name.ends_with(".bin")
 }
 
-/// Write `data` to a sibling temp file, sync it, and replace `dst` atomically.
 fn write_atomic(dst: &Path, data: &[u8]) -> Result<(), String> {
     let parent = dst
         .parent()
@@ -432,8 +416,7 @@ fn write_atomic(dst: &Path, data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Replace `dst` with `src`, working cleanly on both Unix (atomic rename over existing
-/// target) and Windows (where `rename` fails when `dst` already exists).
+/// On Windows `rename` fails when `dst` exists, so move it aside first.
 fn replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -461,9 +444,6 @@ fn replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
     }
 }
 
-// ---------------------------------------------------------------------------------
-// Error classification
-
 fn is_network_error(err: &UpdaterError) -> bool {
     matches!(
         err,
@@ -481,9 +461,6 @@ fn is_signature_error(err: &UpdaterError) -> bool {
             | UpdaterError::MissingSignedVersion
     )
 }
-
-// ---------------------------------------------------------------------------------
-// Helpers around tauri-plugin-updater
 
 fn current_app_version(app: &AppHandle) -> String {
     app.package_info().version.to_string()
@@ -517,8 +494,7 @@ fn build_updater(
     builder.build().map_err(|e| e.to_string())
 }
 
-/// Called once at primary-instance startup (non-blocking) to clean leftover temp files,
-/// corrupted entries, and caches from already-installed versions.
+/// Called once at primary-instance startup.
 pub fn cleanup_startup_cache(app: &AppHandle) {
     let Some(state) = app.try_state::<UpdaterState>() else {
         return;
@@ -532,7 +508,6 @@ pub fn cleanup_startup_cache(app: &AppHandle) {
     }
 }
 
-// ---------------------------------------------------------------------------------
 // Tauri commands
 
 fn status_snapshot(
@@ -540,9 +515,8 @@ fn status_snapshot(
     state: &UpdaterState,
     current: &str,
 ) -> UpdateStatusSnapshot {
-    // Acquire the same single-flight lock before cleaning temp/stale files. When another
-    // updater op is active, stay strictly read-only so we never delete a `.part` file that
-    // `update_download` just started writing.
+    // Clean only under the single-flight lock: otherwise stay read-only so we never delete
+    // a `.part` file `update_download` is writing.
     let (cached, busy) = match state.try_enter(OpKind::Checking) {
         Some(_guard) => (cache.cleanup(current), false),
         None => (cache.load_valid(current), true),
@@ -565,12 +539,8 @@ pub async fn update_status(
     Ok(status_snapshot(&cache, &state, &current))
 }
 
-/// Check the release server for a newer compatible target without installing anything.
-///
-/// - If offline / network fails, any valid local cache is retained and returned.
-/// - If the remote target matches an intact, signature-verified local cache, returns `Ready`.
-/// - If the remote target is newer than an older cached package, clears the stale cache
-///   and returns `Available`.
+/// Offline: keeps and returns a valid cache. `Ready` if the remote target matches an
+/// intact, signature-verified cache; otherwise clears the cache and returns `Available`.
 #[tauri::command]
 pub async fn update_check(
     app: AppHandle,
@@ -609,7 +579,6 @@ pub async fn update_check(
                 }
             }
         }
-        // Cache is stale, corrupted, or fails signature verification against the latest release.
         cache.clear();
     }
 
@@ -618,9 +587,8 @@ pub async fn update_check(
     })
 }
 
-/// Download and signature-verify the latest compatible full target into the local cache
-/// without installing or restarting. Progress is reported per whole percent (or per MiB
-/// when Content-Length is absent).
+/// Download into the cache without installing. Progress is reported per whole percent
+/// (per MiB without Content-Length).
 #[tauri::command]
 pub async fn update_download(
     app: AppHandle,
@@ -650,7 +618,6 @@ pub async fn update_download(
         Err(e) => return Err(e.to_string()),
     };
 
-    // Cache hit: already downloaded, intact, and passes minisign verification.
     if let Some(meta) = &existing {
         if meta.matches_update(&remote) {
             if let Ok(bytes) = cache.read_verified_bytes(meta) {
@@ -661,7 +628,6 @@ pub async fn update_download(
                 }
             }
         }
-        // Existing cache is stale, corrupted, or fails signature verification against remote.
         cache.clear();
     }
 
@@ -686,7 +652,6 @@ pub async fn update_download(
     {
         Ok(bytes) => bytes,
         Err(e) if is_network_error(&e) => {
-            // Preserve any valid cache already on disk when offline/network fails.
             let retained = cache.load_valid(&current).map(|m| m.to_info(&current));
             return Ok(UpdateDownloadResult::Offline {
                 cached: retained,
@@ -701,8 +666,7 @@ pub async fn update_download(
         Err(e) => return Err(e.to_string()),
     };
 
-    // `remote.download` already verified the minisign signature; store atomically and
-    // clean up any previously cached older version.
+    // `remote.download` already verified the minisign signature.
     cache.store(
         &remote.version,
         &remote.target,
@@ -717,13 +681,9 @@ pub async fn update_download(
     })
 }
 
-/// Re-check the remote manifest, verify the cached package's integrity and minisign
-/// signature, ensure no Git operation is running, install the cached package, and restart.
-///
-/// - Never downloads inside install: if the cache is stale or invalid, clears it and
-///   returns `Stale` / `CacheInvalid` so the caller prepares the newer version in the
-///   background and re-prompts the user.
-/// - On offline / network errors or active Git operations, retains the cache intact.
+/// Never downloads: a stale or invalid cache is cleared and `Stale` / `CacheInvalid`
+/// returned so the caller prepares the newer version and re-prompts the user. Offline or
+/// with Git operations running, the cache is kept.
 #[tauri::command]
 pub async fn update_install(
     app: AppHandle,
@@ -745,7 +705,6 @@ pub async fn update_install(
         return Ok(UpdateInstallResult::NoCache);
     };
 
-    // Pre-install re-check against the remote manifest.
     let updater = build_updater(&app, Some(CHECK_TIMEOUT), true)?;
     let remote = match updater.check().await {
         Ok(Some(u)) => u,
@@ -754,7 +713,6 @@ pub async fn update_install(
             return Ok(UpdateInstallResult::UpToDate);
         }
         Err(e) if is_network_error(&e) => {
-            // Retain cache when offline and ask the user to retry later.
             return Ok(UpdateInstallResult::Offline {
                 cached: meta.to_info(&current),
                 error: e.to_string(),
@@ -763,7 +721,6 @@ pub async fn update_install(
         Err(e) => return Err(e.to_string()),
     };
 
-    // Cache expired: a newer version or refreshed artifact is now published.
     if !meta.matches_update(&remote) {
         cache.clear();
         return Ok(UpdateInstallResult::Stale {
@@ -771,7 +728,6 @@ pub async fn update_install(
         });
     }
 
-    // Verify local integrity (size + SHA-256) and cryptographic minisign signature.
     let bytes = match cache.read_verified_bytes(&meta) {
         Ok(b) => b,
         Err(err) => {
@@ -790,10 +746,8 @@ pub async fn update_install(
         });
     }
 
-    // Atomically enter the shared Git/update admission gate: refuses if any mutating/network
-    // Git op started during the network re-check, and rejects all new mutating/network Git
-    // ops until either `install` fails (guard drops uncommitted) or the process exits after
-    // `commit()`.
+    // Refuses if a mutating/network Git op started during the re-check, and blocks new ones
+    // until `install` fails (guard drops uncommitted) or the process exits after `commit()`.
     let mut install_gate = match crate::git::try_enter_update_install() {
         Ok(gate) => gate,
         Err(active_ops) => return Ok(UpdateInstallResult::GitBusy { active_ops }),
@@ -808,8 +762,7 @@ pub async fn update_install(
     // Windows NSIS/MSI installer (which calls `on_before_exit` and exits the process).
     remote.install(&bytes).map_err(|e| e.to_string())?;
 
-    // macOS reaches here after the bundle swap succeeds (Windows exits inside `install`).
-    // Commit the gate so new mutating/network Git ops remain blocked through process exit.
+    // Only macOS gets here. Keep Git ops blocked through process exit.
     install_gate.commit();
     cache.clear();
     if let Some(pty) = app.try_state::<crate::pty::PtyState>() {
@@ -826,7 +779,7 @@ pub async fn update_install(
     app.restart()
 }
 
-/// Remove any cached update package from disk (no-op while an update operation is active).
+/// No-op (false) while an update operation is active.
 #[tauri::command]
 pub async fn update_clear_cache(
     app: AppHandle,
@@ -840,8 +793,7 @@ pub async fn update_clear_cache(
     Ok(true)
 }
 
-// ---------------------------------------------------------------------------------
-// SemVer comparison (`semver` crate, aligned with `tauri-plugin-updater`)
+// SemVer precedence, as in `tauri-plugin-updater`
 
 fn parse_semver(raw: &str) -> Option<semver::Version> {
     let trimmed = raw.trim();
@@ -863,9 +815,6 @@ fn versions_equal(a: &str, b: &str) -> bool {
     }
 }
 
-// ---------------------------------------------------------------------------------
-// SHA-256 digest (`sha2` crate) for cached artifact integrity verification
-
 fn sha256_hex(data: &[u8]) -> String {
     let digest = Sha256::digest(data);
     let mut out = String::with_capacity(digest.len() * 2);
@@ -876,11 +825,9 @@ fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
-// ---------------------------------------------------------------------------------
-// macOS relaunch helper
+// macOS relaunch
 
-/// Extract the enclosing `.app` bundle directory from a macOS executable path
-/// (`…/GitDiff.app/Contents/MacOS/gitdiff` -> `…/GitDiff.app`).
+/// `…/GitDiff.app/Contents/MacOS/gitdiff` -> `…/GitDiff.app`.
 #[cfg(any(target_os = "macos", test))]
 fn bundle_root_from_binary(binary: &Path) -> Option<PathBuf> {
     let macos_dir = binary.parent()?;
@@ -900,12 +847,9 @@ fn bundle_root_from_binary(binary: &Path) -> Option<PathBuf> {
 
 /// Relaunch a macOS `.app` bundle *after* the current process has exited.
 ///
-/// Tauri's built-in `app.restart()` runs `/usr/bin/open -n -g <bundle>` synchronously
-/// before calling `exit(0)`. Launching a second concurrent instance with `-n` while the
-/// old process still owns the pinned Dock tile causes macOS to create a duplicate Dock
-/// icon (and launches the updated app in the background). Waiting for the old PID to
-/// exit first and then calling `/usr/bin/open <bundle>` without `-n` lets LaunchServices
-/// reuse the existing Dock icon cleanly in the foreground.
+/// `app.restart()` runs `open -n -g <bundle>` while the old process still owns the pinned
+/// Dock tile, which gives a duplicate Dock icon and a background launch. Waiting for the
+/// old PID and opening without `-n` reuses the Dock icon in the foreground.
 #[cfg(target_os = "macos")]
 fn relaunch_macos_bundle(app: &AppHandle, bundle_root: &Path) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
@@ -1116,8 +1060,6 @@ mod tests {
         let part = dir.join("package-0.4.0.bin.part.1.1");
         fs::write(&part, b"in-progress-download").unwrap();
 
-        // While a download holds the op lock, status_snapshot stays read-only and never
-        // deletes the active `.part` file.
         {
             let _dl = state.try_enter(OpKind::Downloading).unwrap();
             let snap = status_snapshot(&cache, &state, "0.3.1");
@@ -1126,7 +1068,6 @@ mod tests {
             assert!(part.exists(), "must not delete .part while downloading");
         }
 
-        // Once idle, status_snapshot acquires the op lock and cleans leftover `.part` files.
         let snap = status_snapshot(&cache, &state, "0.3.1");
         assert!(!snap.busy);
         assert!(!part.exists(), "stale .part cleaned once idle under lock");
