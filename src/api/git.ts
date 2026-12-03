@@ -252,7 +252,8 @@ export interface RemoteDeleteResult { name: string; ok: boolean; message: string
 export const git = {
   resolveRepo: (path: string) => invoke<RepoInfo>("resolve_repo", { path }),
   initRepo: (path: string) => invoke<void>("init_repo", { path }),
-  cloneRepo: (url: string, parent: string, name: string) => invoke<string>("clone_repo", { url, parent, name }),
+  cloneRepo: (url: string, parent: string, name: string, sshAlias?: string | null) =>
+    invoke<string>("clone_repo", { url, parent, name, sshAlias: sshAlias ?? null }),
   repoState: (repo: string) => invoke<RepoState>("repo_state", { repo }),
   remoteUrls: (repo: string, name: string) => invoke<RemoteUrls>("remote_urls", { repo, name }),
   /** includeRemotes false: local branches only. allRemotes false: of the remotes, only the user's own. */

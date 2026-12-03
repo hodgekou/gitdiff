@@ -14,7 +14,7 @@ import {
   patchHost,
   useSsh,
   useSshDialog,
-  type PushRefusedReq,
+  type SwitchHostRequest,
 } from "../store/ssh";
 import {
   addBackendError,
@@ -22,10 +22,12 @@ import {
   addKeyPath,
   appendPreview,
   defaultKeyName,
+  hostAction,
   newRemoteUrl,
   otherAccountLogin,
   statusText,
   suggestHost,
+  suggestedAliases,
   switchCandidates,
   tildify,
   validateAdd,
@@ -49,13 +51,13 @@ export default function SshDialogHost() {
   if (!dialog) return null;
   if (dialog.kind === "add") return <AddDialog />;
   if (dialog.kind === "addKey") return <AddKeyDialog key={dialog.alias} alias={dialog.alias} publicKey={dialog.publicKey} />;
-  return <PushRefusedDialog req={dialog} />;
+  return <SwitchHostDialog req={dialog} />;
 }
 
 // ---------------------------------------------------------------- 添加 SSH 连接
 function AddDialog() {
   const t = useT(m);
-  const report = useSsh((s) => s.report);
+  const { report, loading } = useSsh(useShallow((s) => ({ report: s.report, loading: s.loading })));
   useEffect(() => {
     ensureSsh();
   }, []);
@@ -124,7 +126,7 @@ function AddDialog() {
       const res = await ssh.add(req);
       patchHost(res.host);
       openAddKeyDialog(res.host.alias, res.publicKey);
-      void loadSsh(true);
+      void loadSsh(false);
     } catch (err) {
       setSaving(false);
       const msg = errMsg(err);
@@ -138,6 +140,8 @@ function AddDialog() {
     const text = errorOf(field);
     return text ? <span className="ssh-err" role="alert">{text}</span> : null;
   };
+
+  const presets = suggestedAliases(report);
 
   return (
     <Modal title={t("addTitle")} onClose={close} width={560}>
@@ -165,6 +169,24 @@ function AddDialog() {
                 edited("alias");
               }}
             />
+            {presets.length > 0 && (
+              <div className="ssh-presets">
+                <span className="ssh-hint">{t("hostHint")}</span>
+                {presets.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    className="ssh-preset-chip"
+                    onClick={() => {
+                      setAlias(p);
+                      edited("alias");
+                    }}
+                  >
+                    {p}
+                  </button>
+                ))}
+              </div>
+            )}
             {err("alias")}
           </div>
 
@@ -267,8 +289,8 @@ function AddDialog() {
         <div className="dialog-buttons">
           <button type="button" className="btn" onClick={close} disabled={saving}>{t("cancel")}</button>
           <button type="submit" className="btn btn-primary" disabled={saving || invalid}>
-            {saving && <LoaderCircle size={14} className="spin" aria-hidden />}
-            {t(form.mode === "new" ? "submitNew" : "submitExisting")}
+            {(saving || (!report && loading)) && <LoaderCircle size={14} className="spin" aria-hidden />}
+            {!report && loading ? t("probing") : t(form.mode === "new" ? "submitNew" : "submitExisting")}
           </button>
         </div>
       </form>
@@ -276,16 +298,19 @@ function AddDialog() {
   );
 }
 
-// ---------------------------------------------------------------- 添加公钥到 GitHub
+// ---------------------------------------------------------------- 登录 GitHub 并完成 SSH 认证
 function AddKeyDialog({ alias, publicKey }: { alias: string; publicKey?: string }) {
   const t = useT(m);
   const report = useSsh((s) => s.report);
+  const hostEntry = report?.hosts.find((h) => h.alias === alias) ?? null;
   const [key, setKey] = useState<string | null>(publicKey ?? null);
   const [keyErr, setKeyErr] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [result, setResult] = useState<SshHost | null>(null);
+  const [openedGithub, setOpenedGithub] = useState(false);
   const copyTimer = useRef<number | undefined>(undefined);
+  const busyRef = useRef(false);
 
   useEffect(() => {
     if (publicKey) return;
@@ -300,37 +325,79 @@ function AddKeyDialog({ alias, publicKey }: { alias: string; publicKey?: string 
   }, [alias, publicKey]);
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
-  const copy = () => {
-    if (!key) return;
-    navigator.clipboard
-      ?.writeText(key)
-      .then(() => {
-        setCopied(true);
-        window.clearTimeout(copyTimer.current);
-        copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
-      })
-      .catch((e) => toast.error(errMsg(e)));
+  const copyKey = async () => {
+    if (!key) return false;
+    try {
+      await navigator.clipboard?.writeText(key);
+      setCopied(true);
+      window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1800);
+      return true;
+    } catch (e) {
+      toast.error(errMsg(e));
+      return false;
+    }
   };
 
-  const verify = async () => {
+  const runProbe = async (call: (a: string) => Promise<SshHost>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setVerifying(true);
     try {
-      const h = await ssh.verify(alias);
+      const h = await call(alias);
       patchHost(h);
       setResult(h);
+      if (h.status === "ok") void loadSsh(true);
     } catch (e) {
       toast.error(errMsg(e));
     } finally {
+      busyRef.current = false;
       setVerifying(false);
     }
   };
 
+  const verify = () => runProbe(ssh.verify);
+
   const other = result?.status === "ok" ? otherAccountLogin(report, alias, result.login) : null;
   const good = result?.status === "ok" && !other;
 
+  // Auto-verify when switching back from the browser after opening GitHub.
+  useEffect(() => {
+    if (!openedGithub || good) return;
+    const onFocus = () => {
+      if (!busyRef.current) void runProbe(ssh.verify);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [openedGithub, good, alias]);
+
+  const copyAndAdd = async () => {
+    await copyKey();
+    setOpenedGithub(true);
+    openGithub("sshNew");
+  };
+
+  const signInBrowser = () => {
+    setOpenedGithub(true);
+    openGithub("login");
+  };
+
+  const effectiveResult = result ?? (hostEntry && hostEntry.status !== "denied" && hostEntry.status !== "ok" ? hostEntry : null);
+  const fixAction = effectiveResult ? hostAction({ status: effectiveResult.status, source: effectiveResult.source ?? hostEntry?.source ?? null, port: effectiveResult.port }) : null;
+
   return (
-    <Modal title={t("addKeyTitle")} onClose={closeSshDialog} width={540}>
+    <Modal title={t("addKeyTitle")} onClose={closeSshDialog} width={560}>
       <div className="ssh-dialog">
+        <div className="ssh-steps">
+          <div className="ssh-step-row">
+            <span>{t("stepSignIn")}</span>
+            <button type="button" className="btn btn-sm" onClick={signInBrowser}>{t("openGithubLogin")}</button>
+          </div>
+          <div className="ssh-step-row">
+            <span>{t("stepAddKey")}</span>
+          </div>
+        </div>
+
         <div className="ssh-key">
           {keyErr ? (
             <div className="ssh-msg error" role="alert">{t("keyLoadFailed", { error: keyErr })}</div>
@@ -341,38 +408,59 @@ function AddKeyDialog({ alias, publicKey }: { alias: string; publicKey?: string 
               <LoaderCircle size={14} className="spin" aria-hidden />
             </div>
           )}
-          <button className="btn btn-sm" disabled={!key} onClick={copy}>
+          <button className="btn btn-sm" disabled={!key} onClick={() => void copyKey()}>
             {copied && <Check size={14} aria-hidden />}
             {t(copied ? "copied" : "copy")}
           </button>
         </div>
 
         <div className="ssh-actions">
-          <button className="btn btn-sm btn-primary" onClick={() => openGithub("sshNew")}>{t("openGithubNew")}</button>
+          <button className="btn btn-sm btn-primary" disabled={!key} onClick={() => void copyAndAdd()}>{t("copyAndOpenGithub")}</button>
           <button className="btn btn-sm" disabled={verifying} aria-busy={verifying} onClick={() => void verify()}>
             {verifying && <LoaderCircle size={14} className="spin" aria-hidden />}
             {t("verify")}
           </button>
-          <span className="ssh-hint">{t("browserAccountHint")}</span>
+          <span className="ssh-hint">{t("stepVerify")}</span>
         </div>
 
-        {result && (
-          result.status === "ok" ? (
+        {effectiveResult && (
+          effectiveResult.status === "ok" ? (
             other ? (
               <div className="ssh-result bad" role="alert">
                 <X size={15} aria-hidden />
-                <span>{t("verifiedOther", { alias, login: result.login ?? "" })}</span>
+                <span>{t("verifiedOther", { alias, login: effectiveResult.login ?? "" })}</span>
                 <button className="btn btn-sm" onClick={() => openGithub("sshKeys")}>{t("goDelete")}</button>
               </div>
             ) : (
               <div className="ssh-result ok" role="status">
                 <Check size={15} aria-hidden />
-                <span>{t("verifiedOk", { alias, login: result.login ?? "" })}</span>
+                <span>{t("verifiedOk", { alias, login: effectiveResult.login ?? "" })}</span>
               </div>
             )
           ) : (
-            <div className={`ssh-result ${result.status === "denied" ? "muted" : "bad"}`} role="status">
-              <span>{statusText(result)}</span>
+            <div className={`ssh-result ${effectiveResult.status === "denied" ? "muted" : "bad"}`} role="status">
+              <span>{statusText(effectiveResult)}</span>
+              {fixAction === "trustHost" && (
+                <button className="btn btn-sm btn-primary" disabled={verifying} onClick={() => void runProbe(ssh.trustGithubHost)}>
+                  {verifying && <LoaderCircle size={14} className="spin" aria-hidden />}
+                  {t("actionTrustHost")}
+                </button>
+              )}
+              {fixAction === "fixPerms" && (
+                <button className="btn btn-sm" disabled={verifying} onClick={() => void runProbe(ssh.fixKeyPermissions)}>
+                  {t("actionFixPerms")}
+                </button>
+              )}
+              {fixAction === "port443" && (
+                <button className="btn btn-sm" disabled={verifying} onClick={() => void runProbe(ssh.usePort443)}>
+                  {t("actionPort443")}
+                </button>
+              )}
+              {fixAction === "fingerprints" && (
+                <button className="btn btn-sm" onClick={() => openGithub("fingerprints")}>
+                  {t("actionFingerprints")}
+                </button>
+              )}
             </div>
           )
         )}
@@ -386,7 +474,7 @@ function AddKeyDialog({ alias, publicKey }: { alias: string; publicKey?: string 
 }
 
 // ---------------------------------------------------------------- <owner/repo> · 推送被拒绝
-function PushRefusedDialog({ req }: { req: PushRefusedReq }) {
+function SwitchHostDialog({ req }: { req: SwitchHostRequest }) {
   const t = useT(m);
   const { remote, refusal, resolve } = req;
   const { report, loading } = useSsh(useShallow((s) => ({ report: s.report, loading: s.loading })));
@@ -395,23 +483,45 @@ function PushRefusedDialog({ req }: { req: PushRefusedReq }) {
   }, []);
 
   const hosts = report?.hosts ?? [];
-  const candidates = switchCandidates(hosts, remote.host);
+  const current = hosts.find((h) => h.alias === remote.host && h.status === "ok");
+  const candidates = switchCandidates(hosts, refusal ? remote.host ?? "" : "");
   const [picked, setPicked] = useState<string | null>(null);
-  const chosen = picked && candidates.some((h) => h.alias === picked) ? picked : suggestHost(hosts, remote.owner, remote.host);
-  const login = refusal.login ?? hosts.find((h) => h.alias === remote.host && h.status === "ok")?.login ?? null;
-  const refused = login
-    ? t("noWriteAccess", { host: remote.host, login })
-    : t("hostRefused", { host: remote.host, reason: refusal.kind === "notFound" ? t("reasonNotFound") : t("statusDenied") });
+  const [checking, setChecking] = useState(false);
+  const chosen = picked ?? (refusal ? suggestHost(hosts, remote.owner, remote.host ?? "") : current?.alias ?? suggestHost(hosts, remote.owner, "") ?? (candidates.length === 1 ? candidates[0].alias : undefined));
+  const change = candidates.find((h) => h.alias === chosen && h.alias !== remote.host);
+  const login = refusal?.login ?? current?.login;
+  const host = remote.host ?? "HTTPS";
+  const detail = refusal
+    ? login ? t("noWriteAccess", { host, login }) : t("hostRefused", { host, reason: refusal.kind === "notFound" ? t("reasonNotFound") : t("statusDenied") })
+    : t("currentConnection", { account: current?.login ? `@${current.login} (${host})` : host });
+  const save = async () => {
+    if (!change || checking) return;
+    setChecking(true);
+    try {
+      const verified = await ssh.verify(change.alias);
+      patchHost(verified);
+      if (verified.status !== "ok" || verified.login !== change.login) {
+        toast.error(t("identityChanged"));
+        setPicked(null);
+        return;
+      }
+      resolve(change.alias);
+    } catch (e) {
+      toast.error(errMsg(e));
+    } finally {
+      setChecking(false);
+    }
+  };
 
   return (
-    <Modal title={t("pushRefusedTitle", { repo: `${remote.owner}/${remote.repo}` })} onClose={() => resolve(null)} width={540}>
+    <Modal title={refusal ? t("pushRefusedTitle", { repo: `${remote.owner}/${remote.repo}` }) : t("pushAccount")} onClose={() => { if (!checking) resolve(null); }} width={540}>
       <div className="ssh-dialog">
         <div>
           <div className="ssh-remote">
             <b>{remote.name}</b>
             <code>{remote.url}</code>
           </div>
-          <div className="ssh-refused">{refused}</div>
+          <div className={refusal ? "ssh-refused" : "ssh-hint"}>{detail}</div>
         </div>
 
         {!report && loading ? (
@@ -427,7 +537,7 @@ function PushRefusedDialog({ req }: { req: PushRefusedReq }) {
           <div className="dialog-choices" role="radiogroup">
             {candidates.map((h) => (
               <label key={h.alias} className={`dialog-choice${chosen === h.alias ? " active" : ""}`}>
-                <input type="radio" name="ssh-switch-host" checked={chosen === h.alias} onChange={() => setPicked(h.alias)} />
+                <input type="radio" name="ssh-switch-host" disabled={checking} checked={chosen === h.alias} onChange={() => setPicked(h.alias)} />
                 <div className="ssh-choice-main">
                   <code>{h.alias}</code>
                   <span>@{h.login}</span>
@@ -437,18 +547,20 @@ function PushRefusedDialog({ req }: { req: PushRefusedReq }) {
           </div>
         )}
 
-        {chosen && (
+        {change && (
           <div className="ssh-urls">
             <span>{t("urlOld")}</span>
             <code className="ssh-url-old">{remote.url}</code>
             <span>{t("urlNew")}</span>
-            <code className="ssh-url-new">{newRemoteUrl(remote.url, chosen, remote.owner, remote.repo)}</code>
+            <code className="ssh-url-new">{newRemoteUrl(remote.url, change.alias, remote.owner, remote.repo)}</code>
           </div>
         )}
 
         <div className="dialog-buttons">
-          <button className="btn" onClick={() => resolve(null)}>{t("cancel")}</button>
-          <button className="btn btn-primary" disabled={!chosen} onClick={() => chosen && resolve(chosen)}>{t("switchAndPush")}</button>
+          <button className="btn" disabled={checking} onClick={() => resolve(null)}>{t("cancel")}</button>
+          {change && (
+            <button className="btn btn-primary" disabled={checking} onClick={() => void save()}>{t(refusal ? "switchAndPush" : "saveAccount")}</button>
+          )}
         </div>
       </div>
     </Modal>
