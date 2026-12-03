@@ -159,6 +159,8 @@ export function statusText(h: Pick<SshHost, "status" | "message" | "port">): str
       return m.t("statusDenied");
     case "badPerms":
       return m.t("statusBadPerms");
+    case "unknownHostKey":
+      return m.t("statusUnknownHostKey");
     case "hostkey":
       return m.t("statusHostkey");
     case "timeout":
@@ -170,7 +172,7 @@ export function statusText(h: Pick<SshHost, "status" | "message" | "port">): str
   }
 }
 
-export type HostAction = "addKey" | "fixPerms" | "port443" | "fingerprints";
+export type HostAction = "addKey" | "fixPerms" | "port443" | "trustHost" | "fingerprints";
 
 /** The one fix offered on a host row, by status (none for ok hosts). */
 export function hostAction(h: Pick<SshHost, "status" | "source" | "port">): HostAction | null {
@@ -181,11 +183,33 @@ export function hostAction(h: Pick<SshHost, "status" | "source" | "port">): Host
       return "fixPerms";
     case "timeout":
       return h.source && h.port !== 443 ? "port443" : null;
+    case "unknownHostKey":
+      return "trustHost";
     case "hostkey":
       return "fingerprints";
     default:
       return null;
   }
+}
+
+/**
+ * SSH entries to display as existing connections/accounts: every explicit `Host` in `~/.ssh/config`,
+ * plus the implicit `github.com` entry only when it actually authenticates (`status === "ok"`).
+ * When no SSH is configured or authenticated at all, returns `[]`.
+ */
+export function visibleSshHosts(hosts: readonly SshHost[]): SshHost[] {
+  return hosts.filter((h) => h.source !== null || h.status === "ok");
+}
+
+const PRESET_ALIASES = ["github-personal", "github-work", "github-2"] as const;
+
+/** Quick-fill Host aliases not yet taken in `~/.ssh/config`. */
+export function suggestedAliases(report: SshReport | null): string[] {
+  const taken = new Set((report?.takenAliases ?? []).map(lower));
+  for (const h of report?.hosts ?? []) {
+    if (h.source) taken.add(lower(h.alias));
+  }
+  return PRESET_ALIASES.filter((a) => !taken.has(a)).slice(0, 2);
 }
 
 /** GitHub logins are case-insensitive. */
@@ -240,4 +264,101 @@ export function suggestHost(hosts: readonly SshHost[], owner: string | null | un
 export function newRemoteUrl(url: string, alias: string, owner: string, repo: string): string {
   const git = /\.git\/?$/.test(url.trim()) ? ".git" : "";
   return `git@${alias}:${owner}/${repo.replace(/\.git$/, "")}${git}`;
+}
+
+// Clone with SSH account (GitHub Desktop multi-account workflow)
+const GH_LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
+const GH_REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
+
+function parseOwnerRepo(path: string): { owner: string; repo: string } | null {
+  const clean = path.replace(/^\/+|\/+$/g, "");
+  const parts = clean.split("/");
+  if (parts.length !== 2) return null;
+  const owner = parts[0];
+  const repo = parts[1].replace(/\.git$/i, "");
+  if (!GH_LOGIN_RE.test(owner) || !GH_REPO_RE.test(repo) || repo === "." || repo === "..") return null;
+  return { owner, repo };
+}
+
+export type GithubCloneInput =
+  | { kind: "empty" }
+  | { kind: "github"; owner: string; repo: string; explicitAlias: string | null; shorthand: boolean }
+  | { kind: "other" };
+
+const isDefaultGithubHost = (h: string) => lower(h) === "github.com" || lower(h) === "ssh.github.com";
+
+/** Classify a clone input as empty, a GitHub repository (HTTPS / SSH / `owner/repo`), or a non-GitHub URL. */
+export function parseGithubCloneInput(raw: string, githubAliases: readonly string[] = []): GithubCloneInput {
+  const s = raw.trim();
+  if (!s) return { kind: "empty" };
+
+  if (!s.includes("://") && !s.includes(":") && !s.startsWith("/")) {
+    const pair = parseOwnerRepo(s);
+    return pair ? { kind: "github", ...pair, explicitAlias: null, shorthand: true } : { kind: "other" };
+  }
+
+  const findAlias = (host: string): string | null | false => {
+    if (isDefaultGithubHost(host)) return null;
+    const found = githubAliases.find((a) => lower(a) === lower(host));
+    return found ?? false;
+  };
+
+  const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/]+)\/(.+)$/.exec(s);
+  if (schemeMatch) {
+    const scheme = lower(schemeMatch[1]);
+    const authority = schemeMatch[2];
+    const restPath = schemeMatch[3];
+    const hostPort = authority.includes("@") ? authority.slice(authority.lastIndexOf("@") + 1) : authority;
+    const host = hostPort.startsWith("[") ? hostPort.slice(1, hostPort.indexOf("]")) : hostPort.split(":")[0];
+    const pair = parseOwnerRepo(restPath);
+    if (!pair) return { kind: "other" };
+    if (scheme === "https" && lower(host) === "github.com") {
+      return { kind: "github", ...pair, explicitAlias: null, shorthand: false };
+    }
+    if (scheme === "ssh" || scheme === "git+ssh" || scheme === "ssh+git") {
+      const alias = findAlias(host);
+      if (alias !== false) return { kind: "github", ...pair, explicitAlias: alias, shorthand: false };
+    }
+    return { kind: "other" };
+  }
+
+  const colon = s.indexOf(":");
+  if (colon > 1 && !s.slice(0, colon).includes("/")) {
+    const userHost = s.slice(0, colon);
+    const rawHost = userHost.includes("@") ? userHost.slice(userHost.lastIndexOf("@") + 1) : userHost;
+    const host = rawHost.replace(/^\[|\]$/g, "");
+    const pair = parseOwnerRepo(s.slice(colon + 1));
+    if (pair) {
+      const alias = findAlias(host);
+      if (alias !== false) return { kind: "github", ...pair, explicitAlias: alias, shorthand: false };
+    }
+  }
+
+  return { kind: "other" };
+}
+
+/** Smart default SSH host for cloning: explicit alias in URL -> account matching repo owner -> first ok host. */
+export function defaultCloneHost(okHosts: readonly SshHost[], parsed: GithubCloneInput): string {
+  if (okHosts.length === 0 || parsed.kind === "other") return "";
+  if (parsed.kind === "github") {
+    if (parsed.explicitAlias) {
+      const exact = okHosts.find((h) => lower(h.alias) === lower(parsed.explicitAlias!));
+      if (exact) return exact.alias;
+    }
+    const byOwner = okHosts.find((h) => sameLogin(h.login, parsed.owner));
+    if (byOwner) return byOwner.alias;
+  }
+  return okHosts[0].alias;
+}
+
+/** Effective URL passed to `git clone`: rewrites GitHub inputs to `git@<alias>:<owner>/<repo>.git` when `selectedAlias` is set. */
+export function effectiveCloneUrl(raw: string, selectedAlias: string, githubAliases: readonly string[] = []): string {
+  const s = raw.trim();
+  const parsed = parseGithubCloneInput(s, githubAliases);
+  if (parsed.kind === "github") {
+    const alias = selectedAlias.trim();
+    if (alias) return `git@${alias}:${parsed.owner}/${parsed.repo}.git`;
+    if (parsed.shorthand) return `https://github.com/${parsed.owner}/${parsed.repo}.git`;
+  }
+  return s;
 }

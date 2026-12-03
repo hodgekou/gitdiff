@@ -14,6 +14,8 @@ export const m = defineMessages({
     revealExplorer: "在资源管理器中显示",
     // branch picker
     branchLabel: "分支",
+    pushAccountLabel: "推送账号",
+    chooseRemote: "选择远端",
     detached: "游离",
     detachedHead: "游离 HEAD",
     findLocalBranch: "查找本地分支…",
@@ -84,6 +86,8 @@ export const m = defineMessages({
     revealFinder: "Reveal in Finder",
     revealExplorer: "Show in Explorer",
     branchLabel: "branch",
+    pushAccountLabel: "Push account",
+    chooseRemote: "Choose remote",
     detached: "detached",
     detachedHead: "Detached HEAD",
     findLocalBranch: "Find a local branch…",

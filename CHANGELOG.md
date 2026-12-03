@@ -4,6 +4,20 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-04
+
+### Added
+
+- The Welcome page lists your GitHub SSH accounts, with **Add SSH** and **Manage SSH** buttons and one-click refresh; when no SSH connection is configured or authenticated, the list stays empty.
+- **Clone Repository** lets you choose which authenticated GitHub SSH account to clone through (matching the repository owner automatically when possible), rewriting `https://github.com/owner/repo`, `git@github.com:owner/repo.git` or `owner/repo` to `git@<alias>:owner/repo.git` so separate projects on one machine use separate GitHub accounts.
+- Toolbar **Push account** picker, tab menu and remote context menu let you view and switch a repository's GitHub SSH connection at any time, not only after a refused push.
+- Guided GitHub sign-in and SSH key verification dialog: quick-fill host alias presets (`github-personal`, `github-work`), browser account sign-in/switch link, automatic verification when returning to the app window, one-click trusting of GitHub's official SSH host keys on first connection, and removing `Host` blocks from **Settings → SSH connections**.
+
+### Fixed
+
+- Without `~/.ssh/config` or `known_hosts`, **Settings → SSH connections** and the Welcome page no longer show a spurious host-key mismatch error for the unconfigured `github.com` entry.
+- Background SSH list refreshes no longer overwrite a newer single-host verification result.
+
 ## [0.6.0] - 2026-12-03
 
 ### Added
@@ -184,7 +198,8 @@ The first release, for macOS (universal, Apple silicon and Intel) and Windows (x
 - A trust prompt before running git in a repository whose own configuration would start programs.
 - One-line install scripts for macOS (`scripts/install.sh`) and Windows (`scripts/install.ps1`) that check each download against the release's `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/hodgekou/gitdiff/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/hodgekou/gitdiff/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/hodgekou/gitdiff/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/hodgekou/gitdiff/compare/v0.3.4...v0.4.0

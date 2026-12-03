@@ -33,6 +33,7 @@ pub enum HostStatus {
     Denied,
     BadPerms,
     Hostkey,
+    UnknownHostKey,
     Timeout,
     Unreachable,
     Error,
@@ -155,12 +156,26 @@ const RESERVED_NAMES: [&str; 7] = [
     "rc",
 ];
 /// `ssh_open_github` pages: the frontend passes a name, never a URL.
-const GITHUB_PAGES: [(&str, &str); 3] = [
+const GITHUB_PAGES: [(&str, &str); 4] = [
+    ("login", "https://github.com/login"),
     ("sshNew", "https://github.com/settings/ssh/new"),
     ("sshKeys", "https://github.com/settings/keys"),
     (
         "fingerprints",
         "https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints",
+    ),
+];
+/// Official GitHub SSH host public keys (published at docs.github.com and api.github.com/meta):
+/// ED25519 SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU
+/// ECDSA   SHA256:p2QAMXNIC1TJYWeIOttrVc98/R1BUFWu3/LiyKgUfQM
+const GITHUB_HOST_KEYS: [(&str, &str); 2] = [
+    (
+        "ssh-ed25519",
+        "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+    ),
+    (
+        "ecdsa-sha2-nistp256",
+        "AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=",
     ),
 ];
 
@@ -858,10 +873,13 @@ fn classify_probe(stderr: &str, timed_out: bool) -> Probe {
             ..with(HostStatus::BadPerms)
         };
     }
-    if has("Host key verification failed")
-        || has("REMOTE HOST IDENTIFICATION HAS CHANGED")
-        || has("host key is known")
-    {
+    if has("REMOTE HOST IDENTIFICATION HAS CHANGED") {
+        return with(HostStatus::Hostkey);
+    }
+    if has("host key is known for") {
+        return with(HostStatus::UnknownHostKey);
+    }
+    if has("Host key verification failed") {
         return with(HostStatus::Hostkey);
     }
     if has("Permission denied") {
@@ -1507,6 +1525,46 @@ fn set_port_443(text: &str, host_line: usize, alias: &str) -> Result<String, Str
     Ok(lines.concat())
 }
 
+/// Remove the `Host <alias>` block starting at 1-based `host_line` (up to the next `Host`
+/// or `Match`). Refuses if the line changed or also matches other aliases/patterns.
+fn remove_host_block(text: &str, host_line: usize, alias: &str) -> Result<String, String> {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let idx = host_line.wrapping_sub(1);
+    let changed = || format!("SSH 配置已变化：第 {host_line} 行不再是 Host {alias}");
+    let host = lines.get(idx).copied().ok_or_else(changed)?;
+    match split_config_line(host) {
+        Some((k, args)) if k.eq_ignore_ascii_case("host") && args.iter().any(|a| a == alias) => {
+            if args.len() != 1 {
+                return Err(format!(
+                    "第 {host_line} 行的 Host 同时匹配 {}，删除会影响其他连接。请先手动拆分配置。未做任何改动。",
+                    args.join(" ")
+                ));
+            }
+        }
+        _ => return Err(changed()),
+    }
+    let end = (idx + 1..lines.len())
+        .find(|&i| matches!(keyword_of(lines[i]).as_deref(), Some("host" | "match")))
+        .unwrap_or(lines.len());
+    // Also drop one preceding blank line when removing a block that had a separator gap.
+    let start = if idx > 0 && lines[idx - 1].trim().is_empty() {
+        idx - 1
+    } else {
+        idx
+    };
+    let mut kept: Vec<&str> = Vec::with_capacity(lines.len());
+    kept.extend_from_slice(&lines[..start]);
+    // Avoid leaving leading blank lines when the very first block was removed.
+    let mut tail_start = end;
+    if kept.is_empty() {
+        while tail_start < lines.len() && lines[tail_start].trim().is_empty() {
+            tail_start += 1;
+        }
+    }
+    kept.extend_from_slice(&lines[tail_start..]);
+    Ok(kept.concat())
+}
+
 /// `<type> <base64>` key entries in `ssh-keygen -F` output (comment and marker lines
 /// skipped; the host field may be hashed).
 fn known_host_keys(out: &str) -> Vec<(String, String)> {
@@ -1589,6 +1647,63 @@ fn ensure_port_443_known(keygen: &Path, known_hosts: &Path) -> Result<(), String
     f.write_all(add.as_bytes())
         .and_then(|_| f.sync_all())
         .map_err(|e| format!("{}：{e}", known_hosts.display()))
+}
+
+/// Record GitHub's official SSH host public keys for both `github.com` and
+/// `[ssh.github.com]:443` in `known_hosts` (creating `~/.ssh` 0700 and `known_hosts` 0600
+/// when missing), skipping keys already present or marked `@revoked`.
+fn ensure_github_host_keys(keygen: Option<&Path>, known_hosts: &Path) -> Result<(), String> {
+    let target = real_target(known_hosts);
+    let existing = if target.is_file() {
+        read_text(&target, MAX_KNOWN_HOSTS_BYTES)?
+    } else {
+        String::new()
+    };
+    let revoked = revoked_keys(&existing);
+    let host443 = format!("[{GITHUB_SSH_443}]:443");
+    let endpoints = [GITHUB, host443.as_str()];
+    let mut add = String::new();
+    for endpoint in endpoints {
+        let have: Vec<(String, String)> = if target.is_file() {
+            if let Some(kg) = keygen {
+                keygen_find(kg, &target, endpoint)
+                    .map(|o| known_host_keys(&o))
+                    .unwrap_or_default()
+            } else {
+                existing
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('@'))
+                    .filter_map(|l| {
+                        let mut f = l.split_whitespace();
+                        let (hosts, kind, key) = (f.next()?, f.next()?, f.next()?);
+                        hosts
+                            .split(',')
+                            .any(|h| h.eq_ignore_ascii_case(endpoint))
+                            .then(|| (kind.to_string(), key.to_string()))
+                    })
+                    .collect()
+            }
+        } else {
+            Vec::new()
+        };
+        for (kind, key) in GITHUB_HOST_KEYS {
+            let pair = (kind.to_string(), key.to_string());
+            if revoked.contains(&pair) || have.contains(&pair) {
+                continue;
+            }
+            add.push_str(&format!("{endpoint} {kind} {key}\n"));
+        }
+    }
+    if add.is_empty() {
+        return Ok(());
+    }
+    let mut next = existing;
+    if !next.is_empty() && !next.ends_with('\n') {
+        next.push('\n');
+    }
+    next.push_str(&add);
+    write_atomic(&target, &next, 0o600)
 }
 
 // ---- Keys ----
@@ -1947,6 +2062,34 @@ fn rewrite_url(url: &str, alias: &str, gh: &mut GithubHosts) -> Option<String> {
     ))
 }
 
+/// Rewrite a GitHub clone input (`https://github.com/owner/repo[.git]`,
+/// `git@<gh-host>:owner/repo[.git]`, `ssh://git@<gh-host>/owner/repo[.git]`, or
+/// `owner/repo[.git]`) to `git@<alias>:<owner>/<repo>.git` after verifying `alias` is a
+/// GitHub SSH Host.
+fn rewrite_clone_url_in(ctx: &Ctx, url: &str, alias: &str) -> Result<String, String> {
+    find_host(ctx, alias)?;
+    let trimmed = url.trim();
+    if !trimmed.contains("://") && !trimmed.contains(':') && !trimmed.starts_with('/') {
+        if let Some((owner, repo, _)) = owner_repo(trimmed) {
+            return Ok(format!("git@{alias}:{owner}/{repo}.git"));
+        }
+    }
+    let mut gh = GithubHosts::new(ctx);
+    let p = parse_url(trimmed);
+    if !gh.points_at_github(&p) {
+        return Err("只有 GitHub 仓库地址才能指定 GitHub SSH 账号克隆".into());
+    }
+    let (owner, repo, _) = p
+        .path
+        .ok_or_else(|| "无法从仓库地址解析 GitHub owner/repo".to_string())?;
+    Ok(format!("git@{alias}:{owner}/{repo}.git"))
+}
+
+pub(crate) fn rewrite_clone_url(url: &str, alias: &str) -> Result<String, String> {
+    let ctx = Ctx::system()?;
+    rewrite_clone_url_in(&ctx, url, alias)
+}
+
 /// The URL as shown: credentials in an https (or password-carrying) URL are hidden.
 fn display_url(url: &str) -> String {
     let Some(i) = url.find("://") else {
@@ -2257,7 +2400,14 @@ pub async fn ssh_add(req: AddRequest) -> CmdResult<AddResult> {
             let parsed = parse_config(&ctx);
             let plan = plan_add(&ctx, &parsed, &req, || fresh_spare_keys(&ctx, &parsed))?;
             let comment = key_comment(&plan.alias);
-            execute_add(&plan, &req.passphrase, &comment)?
+            let pub_key = execute_add(&plan, &req.passphrase, &comment)?;
+            let known = find_host(&ctx, &plan.alias)
+                .ok()
+                .and_then(|(_, r)| r.known_hosts.into_iter().next().map(PathBuf::from))
+                .unwrap_or_else(|| ctx.ssh_dir.join("known_hosts"));
+            let keygen = openssh_tool("ssh-keygen");
+            let _ = ensure_github_host_keys(keygen.as_deref(), &known);
+            pub_key
         };
         let host = check_host(&ctx, &req.alias)
             .map_err(|e| format!("已写入密钥和 Host 块，但 ssh 没有按预期使用它：{e}"))?;
@@ -2339,6 +2489,48 @@ pub async fn ssh_use_port_443(alias: String) -> CmdResult<SshHost> {
         let host = check_host(&ctx, &alias)?;
         cache_host(&ctx, &host, false);
         Ok(host)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ssh_trust_github_host(alias: String) -> CmdResult<SshHost> {
+    blocking(move || {
+        let ctx = Ctx::system()?;
+        {
+            let _w = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+            let (_, r) = find_host(&ctx, &alias)?;
+            let known = r
+                .known_hosts
+                .first()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| ctx.ssh_dir.join("known_hosts"));
+            let keygen = openssh_tool("ssh-keygen");
+            ensure_github_host_keys(keygen.as_deref(), &known)?;
+        }
+        let host = check_host(&ctx, &alias)?;
+        cache_host(&ctx, &host, false);
+        Ok(host)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ssh_remove(alias: String) -> CmdResult<SshReport> {
+    blocking(move || {
+        let ctx = Ctx::system()?;
+        {
+            let _w = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+            let (source, _) = find_host(&ctx, &alias)?;
+            let source = source.ok_or("默认 github.com 没有独立 Host 配置块，无需移除")?;
+            let file = PathBuf::from(&source.file);
+            let text = read_text(&real_target(&file), MAX_CONFIG_BYTES)?;
+            let next = remove_host_block(&text, source.line, &alias)?;
+            if next != text {
+                write_atomic(&file, &next, 0o600)?;
+            }
+        }
+        report(true)
     })
     .await
 }
@@ -2807,12 +2999,14 @@ mod tests {
             HostStatus::Ok
         );
 
-        for hk in [
-            "No ED25519 host key is known for github.com and you have requested strict checking.\nHost key verification failed.\n",
-            "@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\n",
-        ] {
-            assert_eq!(classify_probe(hk, false).status, HostStatus::Hostkey, "{hk}");
-        }
+        assert_eq!(
+            classify_probe("No ED25519 host key is known for github.com and you have requested strict checking.\nHost key verification failed.", false).status,
+            HostStatus::UnknownHostKey
+        );
+        assert_eq!(
+            classify_probe("WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!", false).status,
+            HostStatus::Hostkey
+        );
         for t in [
             "ssh: connect to host github.com port 22: Connection timed out\n",
             "ssh: connect to host github.com port 22: Operation timed out\n",
@@ -3386,6 +3580,10 @@ mod tests {
     #[test]
     fn maps_github_pages_and_agent_state() {
         assert_eq!(
+            github_page_url("login").unwrap(),
+            "https://github.com/login"
+        );
+        assert_eq!(
             github_page_url("sshNew").unwrap(),
             "https://github.com/settings/ssh/new"
         );
@@ -3414,6 +3612,102 @@ mod tests {
             assert_eq!(agent_state(), "n/a");
             assert!(start_agent().is_err());
         }
+    }
+
+    #[test]
+    fn removes_host_block_safely() {
+        let cfg = "Host gh-a\n  HostName github.com\n  IdentityFile ~/.ssh/id_a\n\nHost gh-b\n  HostName github.com\n  IdentityFile ~/.ssh/id_b\n";
+        assert_eq!(
+            remove_host_block(cfg, 5, "gh-b").unwrap(),
+            "Host gh-a\n  HostName github.com\n  IdentityFile ~/.ssh/id_a\n"
+        );
+        assert_eq!(
+            remove_host_block(cfg, 1, "gh-a").unwrap(),
+            "Host gh-b\n  HostName github.com\n  IdentityFile ~/.ssh/id_b\n"
+        );
+        // Removing the sole block leaves an empty config.
+        let single = "Host gh-only\n  HostName github.com\n";
+        assert_eq!(remove_host_block(single, 1, "gh-only").unwrap(), "");
+        // Multi-pattern Host lines are refused.
+        let shared = "Host gh-a gh-b\n  HostName github.com\n";
+        assert!(remove_host_block(shared, 1, "gh-a").is_err());
+        assert!(remove_host_block(single, 1, "other").is_err());
+    }
+
+    #[test]
+    fn trusts_pinned_github_host_keys_without_duplicating_or_adding_revoked() {
+        let home = temp_dir("trust-gh");
+        let known = home.join(".ssh").join("known_hosts");
+        let keygen = openssh_tool("ssh-keygen");
+        ensure_github_host_keys(keygen.as_deref(), &known).unwrap();
+        let first = std::fs::read_to_string(&known).unwrap();
+        assert!(first.contains("github.com ssh-ed25519 "));
+        assert!(first.contains("[ssh.github.com]:443 ssh-ed25519 "));
+        // Idempotent on second call.
+        ensure_github_host_keys(keygen.as_deref(), &known).unwrap();
+        assert_eq!(std::fs::read_to_string(&known).unwrap(), first);
+
+        // Respects @revoked lines.
+        let revoked_home = temp_dir("trust-gh-revoked");
+        let revoked_known = revoked_home.join(".ssh").join("known_hosts");
+        std::fs::create_dir_all(revoked_known.parent().unwrap()).unwrap();
+        std::fs::write(
+            &revoked_known,
+            format!(
+                "@revoked * {} {}\n",
+                GITHUB_HOST_KEYS[0].0, GITHUB_HOST_KEYS[0].1
+            ),
+        )
+        .unwrap();
+        ensure_github_host_keys(keygen.as_deref(), &revoked_known).unwrap();
+        let text = std::fs::read_to_string(&revoked_known).unwrap();
+        assert!(!text.contains("github.com ssh-ed25519 "));
+        assert!(text.contains("github.com ecdsa-sha2-nistp256 "));
+
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&revoked_home);
+    }
+
+    #[test]
+    fn rewrites_clone_url_for_chosen_github_ssh_alias() {
+        let home = temp_dir("clone-rewrite");
+        let ctx = test_ctx(&home);
+        if ctx.ssh.is_none() {
+            let _ = std::fs::remove_dir_all(&home);
+            return;
+        }
+        std::fs::create_dir_all(&ctx.ssh_dir).unwrap();
+        std::fs::write(
+            &ctx.config,
+            "Host gh-work\n  HostName github.com\n  User git\n\nHost gh-personal\n  HostName ssh.github.com\n  Port 443\n  User git\n\nHost gitlab-corp\n  HostName gitlab.example.com\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            rewrite_clone_url_in(&ctx, "https://github.com/acme/service", "gh-work").unwrap(),
+            "git@gh-work:acme/service.git"
+        );
+        assert_eq!(
+            rewrite_clone_url_in(&ctx, "git@github.com:acme/service.git", "gh-personal").unwrap(),
+            "git@gh-personal:acme/service.git"
+        );
+        assert_eq!(
+            rewrite_clone_url_in(&ctx, "git@gh-work:acme/service.git", "gh-personal").unwrap(),
+            "git@gh-personal:acme/service.git"
+        );
+        assert_eq!(
+            rewrite_clone_url_in(&ctx, "acme/service", "gh-work").unwrap(),
+            "git@gh-work:acme/service.git"
+        );
+        // Non-GitHub repository URL or non-GitHub SSH alias must be rejected.
+        assert!(
+            rewrite_clone_url_in(&ctx, "https://gitlab.com/acme/service.git", "gh-work").is_err()
+        );
+        assert!(
+            rewrite_clone_url_in(&ctx, "https://github.com/acme/service.git", "gitlab-corp")
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// Detection against this machine's real ~/.ssh/config (network). Prints aliases,

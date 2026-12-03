@@ -31,6 +31,7 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
             arg(a, "url")?,
             arg(a, "parent")?,
             arg(a, "name")?,
+            arg::<Option<String>>(a, "sshAlias").ok().flatten(),
         ))),
         "repo_state" => val(block_on(c::repo_state(arg(a, "repo")?))),
         "remote_urls" => val(block_on(c::remote_urls(arg(a, "repo")?, arg(a, "name")?))),

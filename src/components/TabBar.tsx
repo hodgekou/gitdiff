@@ -1,3 +1,4 @@
+import { m as sshMessages } from "../i18n/locales/ssh";
 // Top tab strip: one tab per open repository. Every worktree of a repository is its own tab;
 // consecutive tabs of one repository form a group that can be collapsed.
 import { memo, useEffect, useState, type ReactNode } from "react";
@@ -6,7 +7,7 @@ import { ChevronDown, ChevronRight, CircleHelp, Copy, FolderGit2, FolderOpen, Gi
 import { git, errMsg } from "../api/git";
 import { useRepos } from "../store/repo";
 import { useSettings } from "../store/settings";
-import { closeTab, copy } from "../store/ops";
+import { choosePushAccount, closeTab, copy } from "../store/ops";
 import { basename } from "../lib/format";
 import { showMenu, toast } from "./ui";
 import { isMac, openSettings, formatKeys } from "./shortcuts";
@@ -64,6 +65,7 @@ export default function TabBar() {
         },
       },
       "sep",
+      { label: sshMessages.t("pushAccount"), onClick: () => void choosePushAccount(root) },
       ...openInEditorItems(root, {}, { generic: true }),
       { label: m.t(isMac ? "tabRevealFinder" : "tabRevealExplorer"), icon: <FolderOpen size={16} />, onClick: () => reveal(root) },
       { label: m.t("tabCopyPath"), icon: <Copy size={16} />, onClick: () => copy(root, m.t("tabPathWhat")) },

@@ -16,6 +16,20 @@ export const useSsh = create<SshStore>(() => ({ report: null, loading: false, er
 
 let inflight: Promise<SshReport | null> | null = null;
 let seq = 0;
+/** Per-host updates (verify / add / fix) newer than an in-flight `loadSsh`, so an older `list` never clobbers them. */
+const recentPatches = new Map<string, { seq: number; host: SshHost }>();
+
+function applyNewerPatches(report: SshReport, requestSeq: number): SshReport {
+  let out = report;
+  for (const [alias, entry] of recentPatches) {
+    if (entry.seq > requestSeq) {
+      out = upsertHost(out, entry.host);
+    } else {
+      recentPatches.delete(alias);
+    }
+  }
+  return out;
+}
 
 /**
  * Read the hosts. `refresh` re-probes every host; concurrent non-refresh calls share one request, and a
@@ -27,7 +41,8 @@ export function loadSsh(refresh = false): Promise<SshReport | null> {
   useSsh.setState({ loading: true, error: null });
   const p = ssh
     .list(refresh)
-    .then((report) => {
+    .then((raw) => {
+      const report = applyNewerPatches(raw, my);
       if (my === seq) useSsh.setState({ report, loading: false, error: null });
       return report;
     })
@@ -42,6 +57,14 @@ export function loadSsh(refresh = false): Promise<SshReport | null> {
   return p;
 }
 
+/** Replace the store's report from an authoritative mutation (e.g. `ssh.remove`). */
+export function setSshReport(report: SshReport) {
+  ++seq;
+  recentPatches.clear();
+  inflight = null;
+  useSsh.setState({ report, loading: false, error: null });
+}
+
 /** The report if loaded, else start loading it in the background. */
 export function ensureSsh(): SshReport | null {
   const { report, loading } = useSsh.getState();
@@ -49,16 +72,18 @@ export function ensureSsh(): SshReport | null {
   return report;
 }
 
-/** Put a host the backend just probed (verify / fix / add) into the report. */
+/** Put a host the backend just probed (verify / fix / add) into the report without losing to an older list call. */
 export function patchHost(host: SshHost) {
+  recentPatches.set(host.alias, { seq: seq + 1, host });
   const { report } = useSsh.getState();
   if (report) useSsh.setState({ report: upsertHost(report, host) });
+  else void loadSsh();
 }
 
 // --- dialogs
-export interface PushRefusedReq {
-  remote: RepoRemote & { host: string; owner: string; repo: string };
-  refusal: PushRefusal;
+export interface SwitchHostRequest {
+  remote: RepoRemote & { owner: string; repo: string };
+  refusal?: PushRefusal;
   /** resolves with the chosen alias, or null when cancelled */
   resolve: (alias: string | null) => void;
 }
@@ -67,7 +92,7 @@ export type SshDialog =
   | { kind: "add" }
   /** publicKey: known right after adding; otherwise read with ssh.publicKey(alias) */
   | { kind: "addKey"; alias: string; publicKey?: string }
-  | ({ kind: "push" } & PushRefusedReq);
+  | ({ kind: "push" } & SwitchHostRequest);
 
 export const useSshDialog = create<{ dialog: SshDialog | null }>(() => ({ dialog: null }));
 
@@ -89,7 +114,7 @@ export function openAddKeyDialog(alias: string, publicKey?: string) {
 }
 
 /** Ask which host a refused push should go through instead; null = cancelled. */
-export function askSwitchHost(remote: PushRefusedReq["remote"], refusal: PushRefusal): Promise<string | null> {
+export function askSwitchHost(remote: SwitchHostRequest["remote"], refusal?: PushRefusal): Promise<string | null> {
   closeSshDialog();
   return new Promise((resolve) => {
     useSshDialog.setState({

@@ -24,6 +24,7 @@ export type HostStatus =
   | "ok" // GitHub greeted it ("Hi <login>!")
   | "denied" // Permission denied (publickey): the key is not on any GitHub account (or no key was offered)
   | "badPerms" // SSH refused a private key: "UNPROTECTED PRIVATE KEY FILE" (see badKey)
+  | "unknownHostKey" // first connection, no trusted host key on file
   | "hostkey" // host key mismatch / not verified (REMOTE HOST IDENTIFICATION HAS CHANGED, verification failed)
   | "timeout" // TCP connect timed out or was refused: typically port 22 blocked (fix: port 443, see usePort443)
   | "unreachable" // DNS failure, no route, …
@@ -107,6 +108,7 @@ export interface RepoRemote {
 
 /** Pages `openGithub` may open (the backend maps them to fixed URLs; the frontend never passes a URL). */
 export type GithubPage =
+  | "login" // https://github.com/login
   | "sshNew" // https://github.com/settings/ssh/new
   | "sshKeys" // https://github.com/settings/keys
   | "fingerprints"; // https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
@@ -118,6 +120,8 @@ export const ssh = {
   verify: (alias: string) => invoke<SshHost>("ssh_verify", { alias }),
   /** Generate / reuse the key, append the Host block, probe the new host. Refuses to overwrite anything. */
   add: (req: AddRequest) => invoke<AddResult>("ssh_add", { req }),
+  /** Remove a single-alias `Host <alias>` block from ~/.ssh/config (leaves private keys untouched), then refresh. */
+  remove: (alias: string) => invoke<SshReport>("ssh_remove", { alias }),
   /** `<key>.pub` of the host's first identity file. */
   publicKey: (alias: string) => invoke<string>("ssh_public_key", { alias }),
   /** chmod 600 the key SSH refused for this host (Unix; only a key in that host's identityFiles), then probe. */
@@ -126,6 +130,8 @@ export const ssh = {
    *  Not for the implicit github.com entry (source null), nor for a Host line that also names other aliases or
    *  patterns (refused: the change would redirect them too). */
   usePort443: (alias: string) => invoke<SshHost>("ssh_use_port_443", { alias }),
+  /** Record GitHub's official pinned SSH host keys in known_hosts, then probe `alias`. */
+  trustGithubHost: (alias: string) => invoke<SshHost>("ssh_trust_github_host", { alias }),
   /** Windows: start the ssh-agent service (asks for elevation). Error elsewhere. */
   startAgent: () => invoke<void>("ssh_start_agent"),
   openGithub: (page: GithubPage) => invoke<void>("ssh_open_github", { page }),

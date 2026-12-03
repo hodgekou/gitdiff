@@ -654,9 +654,22 @@ pub async fn init_repo(path: String) -> CmdResult<()> {
 }
 
 #[tauri::command]
-pub async fn clone_repo(url: String, parent: String, name: String) -> CmdResult<String> {
+pub async fn clone_repo(
+    url: String,
+    parent: String,
+    name: String,
+    ssh_alias: Option<String>,
+) -> CmdResult<String> {
     blocking(move || {
         let _tx = git::try_enter_git_op()?;
+        let url = match ssh_alias
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+        {
+            Some(alias) => crate::ssh::rewrite_clone_url(&url, alias)?,
+            None => url,
+        };
         let url = v::clone_url(&url)?;
         let parent = v::dir(&parent)?;
         let name = name.trim().to_string();
