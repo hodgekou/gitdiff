@@ -4,6 +4,8 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-03
+
 ### Added
 
 - Uncommitted changes can be filtered by file type (Source, Test, Mock, Generated, Config, Docs), with the same chips as the PR file filter. **Stage filtered files** stages (`git add`) the files the filter shows and leaves every other file as it is; with no type selected it picks test and mock files.
@@ -182,7 +184,8 @@ The first release, for macOS (universal, Apple silicon and Intel) and Windows (x
 - A trust prompt before running git in a repository whose own configuration would start programs.
 - One-line install scripts for macOS (`scripts/install.sh`) and Windows (`scripts/install.ps1`) that check each download against the release's `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/hodgekou/gitdiff/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/hodgekou/gitdiff/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/hodgekou/gitdiff/compare/v0.3.4...v0.4.0
 [0.3.4]: https://github.com/hodgekou/gitdiff/compare/v0.3.3...v0.3.4
