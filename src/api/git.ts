@@ -195,7 +195,8 @@ export type Action =
   | { type: "editRemote"; name: string; newName: string; url?: string | null; pushUrl?: string | null }
   | { type: "removeRemote"; name: string }
   /** `background`: automatic fetch; the backend skips repos whose own config runs programs. */
-  | { type: "fetchForCleanup" }
+  /** all: every cleanable remote; else only the user's own */
+  | { type: "fetchForCleanup"; all?: boolean }
   | { type: "fetch"; remote: string | null; prune: boolean; background?: boolean }
   | { type: "pull"; mode: "default" | "ff-only" | "merge" | "rebase" }
   /** `lease` (with force): the remote branch sha the user reviewed; null = branch must not exist. */
@@ -211,18 +212,23 @@ export type Action =
   | { type: "worktreeUnlock"; path: string }
   | { type: "worktreePrune" };
 
+/** How the base branch contains a branch: its history ("ancestor"), or only its changes after a
+ *  squash / rebase merge ("content"; a remote branch's in that remote's base). */
+export type MergeKind = "ancestor" | "content";
 /** One branch of `cleanup_scan`. */
 export interface CleanupBranch {
   kind: "local" | "remote";
   /** "feat/x" | "origin/feat/x" */
   name: string;
   full: string;
+  /** a local branch's upstream (full ref) */
+  upstream: string | null;
   remote: string | null;
   sha: string;
   /** committer date of the tip, unix seconds */
   time: number;
-  /** the base branch (local or a remote's copy) already contains the tip */
-  merged: boolean;
+  /** null: not merged */
+  merged: MergeKind | null;
 }
 export interface CleanupScan {
   /** "master" / "main"; null when the repository has neither */
@@ -234,6 +240,12 @@ export interface CleanupScan {
   remotes: string[];
   /** where `git push` goes from the current branch (pushRemote / pushDefault / its remote), else remote.pushDefault */
   pushRemote: string | null;
+  /** the branches of every cleanable remote are listed; else only `contentRemotes`' */
+  allRemotes: boolean;
+  /** the user's own remotes: the push remote and those whose SSH login owns the repository */
+  contentRemotes: string[];
+  /** the content check didn't finish for every branch: some may show as unmerged */
+  contentIncomplete: boolean;
 }
 /** `delete_remote_branches`: one per requested branch, in order. */
 export interface RemoteDeleteResult { name: string; ok: boolean; message: string | null }
@@ -244,10 +256,12 @@ export const git = {
   cloneRepo: (url: string, parent: string, name: string) => invoke<string>("clone_repo", { url, parent, name }),
   repoState: (repo: string) => invoke<RepoState>("repo_state", { repo }),
   remoteUrls: (repo: string, name: string) => invoke<RemoteUrls>("remote_urls", { repo, name }),
-  cleanupScan: (repo: string, includeRemotes: boolean) => invoke<CleanupScan>("cleanup_scan", { repo, includeRemotes }),
+  /** includeRemotes false: local branches only. allRemotes false: of the remotes, only the user's own. */
+  cleanupScan: (repo: string, includeRemotes: boolean, allRemotes: boolean) => invoke<CleanupScan>("cleanup_scan", { repo, includeRemotes, allRemotes }),
   /** `branches[].name` without the `<remote>/` prefix; `sha`: only delete while the branch still points there */
-  deleteRemoteBranches: (repo: string, remote: string, branches: { name: string; sha: string }[]) =>
-    invoke<RemoteDeleteResult[]>("delete_remote_branches", { repo, remote, branches }),
+  /** `content` branches are deleted only while the remote's base is still at `base.sha`. */
+  deleteRemoteBranches: (repo: string, remote: string, branches: { name: string; sha: string; content: boolean }[], base: { name: string; sha: string } | null) =>
+    invoke<RemoteDeleteResult[]>("delete_remote_branches", { repo, remote, branches, base }),
   log: (repo: string, tips: string[], limit: number) => invoke<Commit[]>("log", { repo, tips, limit }),
   commitDetail: (repo: string, sha: string) => invoke<CommitDetail>("commit_detail", { repo, sha }),
   status: (repo: string) => invoke<WorkStatus>("status", { repo }),

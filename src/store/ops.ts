@@ -918,10 +918,10 @@ export async function fetchAll(root: string, background = false) {
 }
 
 // ---------------------------------------------------------------- branch cleanup
-/** Refresh only the remote-tracking refs eligible for cleanup. True when this succeeded
- *  (or there is no remote to fetch). */
-export async function fetchForCleanup(root: string): Promise<boolean> {
-  const ok = await run(root, m.t("fetch"), () => act(root, { type: "fetchForCleanup" }), { network: true, quiet: true });
+/** Refresh only the remote-tracking refs eligible for cleanup: of every remote (`all`) or of the
+ *  user's own. True when this succeeded (or there is no remote to fetch). */
+export async function fetchForCleanup(root: string, all = false): Promise<boolean> {
+  const ok = await run(root, m.t("fetch"), () => act(root, { type: "fetchForCleanup", all }), { network: true, quiet: true });
   if (ok) lastGitSync.set(root, Date.now());
   return ok;
 }
@@ -932,12 +932,31 @@ export interface CleanupOutcome {
   message: string | null;
 }
 
+/** For remote branches offered only because their changes are in the base (squash / rebase merge):
+ *  which ones, and each remote's base branch as scanned. */
+export interface CleanupBaseGuard {
+  contentOnly: ReadonlySet<string>;
+  bases: ReadonlyMap<string, { name: string; sha: string }>;
+  /** local branch (full ref) → the linked worktree to remove before deleting it */
+  worktrees?: ReadonlyMap<string, string>;
+  /** remote branch (full ref) → the local branch it is the copy of: deleted only if that one was */
+  copies?: ReadonlyMap<string, string>;
+}
+
 /**
  * Delete the given branches: local ones with `branch -D` (only while they still point at the
  * scanned sha; one undo entry restores them all), then remote ones per remote with a lease on
- * the scanned sha. Never throws: every branch gets an outcome. `onProgress(done)` after each step.
+ * the scanned sha; `guard.contentOnly` ones only while the remote's base is unchanged too.
+ * A local branch in `guard.worktrees` first has its worktree removed (never forced: one with
+ * changes or untracked files is kept, and so is the branch).
+ * Never throws: every branch gets an outcome. `onProgress(done)` after each step.
  */
-export async function deleteBranchesBulk(root: string, branches: CleanupBranch[], onProgress: (done: number) => void): Promise<CleanupOutcome[]> {
+export async function deleteBranchesBulk(
+  root: string,
+  branches: CleanupBranch[],
+  onProgress: (done: number) => void,
+  guard: CleanupBaseGuard = { contentOnly: new Set(), bases: new Map() },
+): Promise<CleanupOutcome[]> {
   const results = new Map<string, CleanupOutcome>();
   const set = (b: CleanupBranch, ok: boolean, message: string | null) => results.set(b.full, { full: b.full, ok, message });
   let done = 0;
@@ -951,6 +970,16 @@ export async function deleteBranchesBulk(root: string, branches: CleanupBranch[]
       cm.t("busyLocal"),
       async () => {
         for (const b of local) {
+          const wt = guard.worktrees?.get(b.full);
+          if (wt) {
+            try {
+              await act(root, { type: "worktreeRemove", path: wt, force: false });
+            } catch (e) {
+              set(b, false, cm.t("worktreeRemoveFailed", { error: errMsg(e) }));
+              onProgress(++done);
+              continue;
+            }
+          }
           try {
             const was = shaOf(await act(root, { type: "deleteBranch", name: b.name, force: true, expect: b.sha }));
             deleted.push({ name: b.name, sha: was ?? b.sha });
@@ -999,14 +1028,28 @@ export async function deleteBranchesBulk(root: string, branches: CleanupBranch[]
       root,
       cm.t("busyRemote"),
       async () => {
-        for (const [name, list] of byRemote) {
+        for (const [name, all] of byRemote) {
+          // A remote copy goes only with its local branch.
+          const list = all.filter((b) => {
+            const local = guard.copies?.get(b.full);
+            if (!local || results.get(local)?.ok) return true;
+            set(b, false, cm.t("copyKept"));
+            onProgress(++done);
+            return false;
+          });
+          if (!list.length) continue;
           if (cancelled.has(root)) {
             for (const b of list) set(b, false, m.t("cancelledOp", { label: cm.t("busyRemote") }));
             onProgress((done += list.length));
             continue;
           }
           try {
-            const res = await git.deleteRemoteBranches(root, name, list.map((b) => ({ name: shortName(b), sha: b.sha })));
+            const res = await git.deleteRemoteBranches(
+              root,
+              name,
+              list.map((b) => ({ name: shortName(b), sha: b.sha, content: guard.contentOnly.has(b.full) })),
+              guard.bases.get(name) ?? null,
+            );
             list.forEach((b, i) => set(b, res[i]?.ok ?? false, res[i]?.message ?? null));
           } catch (e) {
             for (const b of list) set(b, false, errMsg(e));

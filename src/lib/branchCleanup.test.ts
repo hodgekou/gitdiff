@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { CleanupBranch, CleanupScan } from "../api/git";
-import { classify, defaultSelection, groupByRemote, monthsSince, ownRemote, shortName, staleCutoff, type CleanupContext } from "./branchCleanup.ts";
+import type { CleanupBranch, CleanupScan, MergeKind } from "../api/git";
+import { ageSince, classify, contentOnly, defaultSelection, groupByRemote, monthsSince, ownRemote, remoteCopy, shortName, staleCutoff, type CleanupContext } from "./branchCleanup.ts";
 
 const now = new Date(2026, 11, 2, 12); // 2026-12-02
 const day = (y: number, m: number, d: number) => Math.floor(new Date(y, m - 1, d, 12).getTime() / 1000);
 
-function br(name: string, time: number, merged: boolean, remote: string | null = null): CleanupBranch {
+function br(name: string, time: number, merged: boolean | MergeKind, remote: string | null = null): CleanupBranch {
   return {
     kind: remote ? "remote" : "local",
     name,
@@ -14,7 +14,8 @@ function br(name: string, time: number, merged: boolean, remote: string | null =
     remote,
     sha: "a".repeat(40),
     time,
-    merged,
+    upstream: null,
+    merged: merged === true ? "ancestor" : merged === false ? null : merged,
   };
 }
 
@@ -24,6 +25,9 @@ const scan: CleanupScan = {
   base: "master",
   headUpstream: "refs/remotes/origin/current",
   pushRemote: null,
+  contentIncomplete: false,
+  contentRemotes: ["origin"],
+  allRemotes: true,
   remotes: ["origin", "team/fork"],
   baseRefs: ["refs/heads/master", "refs/remotes/origin/master"],
   branches: [
@@ -40,26 +44,26 @@ const scan: CleanupScan = {
     br("team/fork/legacy", day(2025, 1, 1), false, "team/fork"),
   ],
 };
-const ctx: CleanupContext = { headBranch: "current", headUpstream: scan.headUpstream, worktreeBranches: ["in-worktree"], now };
+const ctx: CleanupContext = { headBranch: "current", headUpstream: scan.headUpstream, worktrees: [{ branch: "in-worktree", path: "/w/in", head: "a".repeat(40), removable: false }], now };
 
 const view = (rows: { branch: CleanupBranch; skip: string | null }[]) => rows.map((r) => `${r.branch.name}${r.skip ? `:${r.skip}` : ""}`);
 
 test("both rules: merged or stale, protected ones kept and listed last", () => {
-  const r = classify(scan, ctx, { merged: true, stale: true });
+  const r = classify(scan, ctx, { merged: true, period: "3m" as const, stale: true, worktrees: true });
   assert.deepEqual(view(r.local), ["feat/old", "feat/done", "current:head", "develop:protected", "in-worktree:worktree", "master:base"]);
   assert.deepEqual(view(r.remote), ["team/fork/legacy", "origin/feat/done", "origin/current:headUpstream", "origin/master:base"]);
 });
 
 test("single rules", () => {
-  const merged = classify(scan, ctx, { merged: true, stale: false });
+  const merged = classify(scan, ctx, { merged: true, period: "3m" as const, stale: false, worktrees: true });
   assert.deepEqual(view(merged.local).filter((x) => !x.includes(":")), ["feat/done"]);
-  const stale = classify(scan, ctx, { merged: false, stale: true });
+  const stale = classify(scan, ctx, { merged: false, period: "3m" as const, stale: true, worktrees: true });
   assert.deepEqual(view(stale.local).filter((x) => !x.includes(":")), ["feat/old"]);
-  assert.deepEqual(classify(scan, ctx, { merged: false, stale: false }), { local: [], remote: [] });
+  assert.deepEqual(classify(scan, ctx, { merged: false, period: "3m" as const, stale: false, worktrees: true }), { local: [], remote: [] });
 });
 
 test("without a base branch nothing counts as merged", () => {
-  const r = classify({ ...scan, base: null }, ctx, { merged: true, stale: false });
+  const r = classify({ ...scan, base: null }, ctx, { merged: true, period: "3m" as const, stale: false, worktrees: true });
   assert.deepEqual(r, { local: [], remote: [] });
 });
 
@@ -89,7 +93,7 @@ test("own remote: git's push remote, then origin, then the only remote", () => {
 });
 
 test("only the own remote's branches start selected; groups put it first", () => {
-  const r = classify(scan, ctx, { merged: true, stale: true });
+  const r = classify(scan, ctx, { merged: true, period: "3m" as const, stale: true, worktrees: true });
   const all = [...r.local, ...r.remote];
   assert.deepEqual([...defaultSelection(all, "origin")].sort(), ["refs/heads/feat/done", "refs/heads/feat/old", "refs/remotes/origin/feat/done"]);
   assert.deepEqual([...defaultSelection(all, "team/fork")].sort(), ["refs/heads/feat/done", "refs/heads/feat/old", "refs/remotes/team/fork/legacy"]);
@@ -103,9 +107,93 @@ test("changing cleanup rules preserves an explicit exclusion on either tab", () 
   const keep = "refs/remotes/origin/feat/done";
   const overrides = new Map([[keep, false]]);
   for (const stale of [true, false, true]) {
-    const { local, remote } = classify(scan, ctx, { merged: true, stale });
+    const { local, remote } = classify(scan, ctx, { merged: true, period: "3m" as const, stale, worktrees: true });
     const selected = defaultSelection([...local, ...remote], "origin", overrides);
     assert.equal(selected.has(keep), false);
     assert.equal(selected.has("refs/heads/feat/done"), true);
   }
+});
+
+test("squash / rebase merged branches: their own sub-rule, and only they need the base check", () => {
+  const s: CleanupScan = {
+    ...scan,
+    branches: [br("feat/squashed", recent, "content"), br("feat/squashed-old", old, "content"), br("feat/done", recent, true), br("origin/feat/squashed", recent, "content", "origin")],
+  };
+  const all = classify(s, ctx, { merged: true, period: "3m" as const, stale: true, worktrees: true });
+  assert.deepEqual(view(all.local), ["feat/squashed-old", "feat/done", "feat/squashed"]);
+  assert.deepEqual(all.local.map((r) => r.merged), ["content", "ancestor", "content"]);
+  const rules = { merged: true, period: "3m" as const, stale: true, worktrees: true };
+  assert.deepEqual(all.local.map((r) => contentOnly(r, rules)), [false, false, true]);
+  assert.equal(contentOnly(all.local[0], { ...rules, stale: false }), true);
+  assert.deepEqual(view(all.remote), ["origin/feat/squashed"]);
+  // no base branch: nothing is merged either way
+  assert.deepEqual(classify({ ...s, base: null }, ctx, { merged: true, period: "3m" as const, stale: false, worktrees: true }), { local: [], remote: [] });
+});
+
+test("branches in another worktree: offered with that worktree only when it can be removed and is on the scanned commit", () => {
+  const s: CleanupScan = { ...scan, branches: [br("wt/ok", old, true), br("wt/moved", old, true), br("wt/locked", old, true), br("wt/twice", old, true)] };
+  const wt = (branch: string, removable = true, head = "a".repeat(40)) => ({ branch, path: `/w/${branch}`, head, removable });
+  const c: CleanupContext = {
+    ...ctx,
+    worktrees: [wt("wt/ok"), wt("wt/moved", true, "b".repeat(40)), wt("wt/locked", false), wt("wt/twice"), wt("wt/twice")],
+  };
+  const rules = { merged: true, period: "3m" as const, stale: true, worktrees: true };
+  const on = classify(s, c, rules).local;
+  assert.deepEqual(view(on), ["wt/ok", "wt/locked:worktree", "wt/moved:worktree", "wt/twice:worktree"]);
+  assert.deepEqual(on.map((r) => r.worktree), ["/w/wt/ok", null, null, null]);
+  const off = classify(s, c, { ...rules, worktrees: false }).local;
+  assert.ok(off.every((r) => r.skip === "worktree" && r.worktree === null));
+});
+
+test("stale periods: 3 months to 3 days, and how old a branch reads", () => {
+  assert.equal(staleCutoff(now, "1m"), day(2026, 11, 2));
+  assert.equal(staleCutoff(now, "1w"), day(2026, 11, 25));
+  assert.equal(staleCutoff(now, "3d"), day(2026, 11, 29));
+  assert.equal(staleCutoff(now, "3m"), staleCutoff(now));
+  assert.deepEqual(ageSince(day(2026, 8, 1), now), { unit: "month", n: 4 });
+  assert.deepEqual(ageSince(day(2026, 11, 15), now), { unit: "week", n: 2 });
+  assert.deepEqual(ageSince(day(2026, 11, 29), now), { unit: "day", n: 3 });
+  const rules = { merged: true, stale: true, period: "1w" as const, worktrees: true };
+  const s: CleanupScan = { ...scan, branches: [br("feat/a", day(2026, 11, 20), false), br("feat/b", day(2026, 11, 30), false), br("feat/m", day(2026, 11, 30), true)] };
+  const rows = classify(s, ctx, rules).local;
+  assert.deepEqual(view(rows), ["feat/a", "feat/m"]);
+  // shorter than 3 months: unmerged ones are listed but not ticked
+  assert.deepEqual([...defaultSelection(rows, "origin", undefined, "1w")], ["refs/heads/feat/m"]);
+  assert.deepEqual([...defaultSelection(rows, "origin", undefined, "3m")].sort(), ["refs/heads/feat/a", "refs/heads/feat/m"]);
+  assert.deepEqual([...defaultSelection(rows, "origin", new Map([["refs/heads/feat/a", true]]), "1w")].sort(), ["refs/heads/feat/a", "refs/heads/feat/m"]);
+});
+
+test("remoteCopy: only the same-named, same-commit upstream on the user's own remote", () => {
+  const local = (name: string, upstream: string | null, sha = "a".repeat(40)): CleanupBranch => ({ ...br(name, old, "content"), upstream, sha });
+  const remote = (name: string, r: string, sha = "a".repeat(40)) => ({ ...br(name, old, "content", r), sha });
+  const s: CleanupScan = {
+    ...scan,
+    branches: [
+      br("master", recent, true),
+      local("feat/a", "refs/remotes/origin/feat/a"),
+      local("feat/moved", "refs/remotes/origin/feat/moved"),
+      local("feat/renamed", "refs/remotes/origin/other"),
+      local("feat/fork", "refs/remotes/team/fork/feat/fork"),
+      local("feat/none", null),
+      local("data_deletion", "refs/remotes/origin/testing"),
+      local("feat/base", "refs/remotes/origin/master"),
+      remote("origin/feat/a", "origin"),
+      remote("origin/feat/moved", "origin", "b".repeat(40)),
+      remote("origin/other", "origin"),
+      remote("team/fork/feat/fork", "team/fork"),
+      remote("origin/testing", "origin"),
+      br("origin/master", recent, true, "origin"),
+    ],
+  };
+  const rules = { worktrees: true };
+  const copyOf = (name: string) => remoteCopy(s.branches.find((b) => b.kind === "local" && b.name === name)!, s, ctx, rules)?.full ?? null;
+  assert.equal(copyOf("feat/a"), "refs/remotes/origin/feat/a");
+  assert.equal(copyOf("feat/moved"), null, "remote moved on");
+  assert.equal(copyOf("feat/renamed"), null, "different name");
+  assert.equal(copyOf("feat/fork"), null, "not the user's own remote");
+  assert.equal(copyOf("feat/none"), null, "no upstream");
+  assert.equal(copyOf("data_deletion"), null, "an environment branch is never a copy");
+  assert.equal(copyOf("feat/base"), null, "the base branch is never a copy");
+  // A remote branch is never given a copy.
+  assert.equal(remoteCopy(s.branches.find((b) => b.name === "origin/feat/a")!, s, ctx, rules), null);
 });

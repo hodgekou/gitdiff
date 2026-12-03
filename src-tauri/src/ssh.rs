@@ -2013,6 +2013,46 @@ fn config_values(dir: &Path, key: &str, local: bool) -> Result<Vec<String>, Stri
     }
 }
 
+/// Remotes of `dir` that push over SSH to a GitHub repository owned by the account their SSH
+/// alias logs in as: the user's own repositories / forks (not a colleague's fork, not an
+/// organisation's). Uses the cached SSH report, probing when there is none. Empty when
+/// that can't be told.
+pub(crate) fn own_remotes(dir: &Path) -> Vec<String> {
+    let Ok(ctx) = Ctx::system() else {
+        return Vec::new();
+    };
+    let Ok(remotes) = repo_remotes_in(&ctx, dir) else {
+        return Vec::new();
+    };
+    let candidates: Vec<&RepoRemote> = remotes
+        .iter()
+        .filter(|r| r.kind == RemoteKind::Ssh && r.host.is_some() && r.owner.is_some())
+        .collect();
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let Ok(rep) = report(false) else {
+        return Vec::new();
+    };
+    owned_by_login(&candidates, &rep.hosts)
+}
+
+fn owned_by_login(remotes: &[&RepoRemote], hosts: &[SshHost]) -> Vec<String> {
+    remotes
+        .iter()
+        .filter(|r| {
+            hosts.iter().any(|h| {
+                r.host.as_deref() == Some(h.alias.as_str())
+                    && h.login
+                        .as_deref()
+                        .zip(r.owner.as_deref())
+                        .is_some_and(|(login, owner)| login.eq_ignore_ascii_case(owner))
+            })
+        })
+        .map(|r| r.name.clone())
+        .collect()
+}
+
 pub(crate) fn repo_remotes_in(ctx: &Ctx, dir: &Path) -> Result<Vec<RepoRemote>, String> {
     let names = git::run(dir, &["remote"])?;
     let mut gh = GithubHosts::new(ctx);
@@ -2422,6 +2462,40 @@ pub async fn ssh_set_remote_host(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn own_remotes_are_those_owned_by_the_ssh_login() {
+        let remote = |name: &str, host: &str, owner: &str| RepoRemote {
+            name: name.into(),
+            url: String::new(),
+            kind: RemoteKind::Ssh,
+            host: Some(host.into()),
+            owner: Some(owner.into()),
+            repo: Some("app".into()),
+        };
+        let host = |alias: &str, login: Option<&str>| SshHost {
+            alias: alias.into(),
+            hostname: "github.com".into(),
+            port: 22,
+            identity_files: Vec::new(),
+            source: None,
+            status: HostStatus::Ok,
+            login: login.map(String::from),
+            message: None,
+            bad_key: None,
+        };
+        let (mine, org, colleague, unknown) = (
+            remote("origin", "gh-me", "Me"),
+            remote("upstream", "gh-me", "acme"),
+            remote("f.yang", "gh-me", "someone"),
+            remote("other", "gh-x", "me"),
+        );
+        let hosts = [host("gh-me", Some("me")), host("gh-x", None)];
+        assert_eq!(
+            owned_by_login(&[&mine, &org, &colleague, &unknown], &hosts),
+            ["origin"]
+        );
+    }
+
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {

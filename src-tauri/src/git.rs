@@ -664,6 +664,156 @@ pub fn exec_capped(
         .map(|(out, truncated)| Capped { out, truncated })
 }
 
+/// How `pipeline` ended.
+pub enum Piped {
+    /// Every stage ran to the end; `code` is the first non-zero exit code (or 0).
+    Done(Output),
+    /// The deadline passed first: every stage was killed.
+    TimedOut,
+    /// The last stage wrote more than the limit: every stage was killed.
+    Truncated,
+}
+
+/// Read-only commands chained like a shell pipe (`git a | git b`): `stdin` goes to the first
+/// stage, each stage's stdout feeds the next one directly (never buffered here), and the last
+/// stage's stdout (at most `max_stdout` bytes) is returned. All stages are killed when
+/// `deadline` passes. Only for commands that neither write to the repository nor use the
+/// network: they bypass the operation gate.
+pub fn pipeline(
+    cwd: &Path,
+    stages: &[&[&str]],
+    stdin: &[u8],
+    deadline: std::time::Instant,
+    max_stdout: usize,
+) -> Result<Piped, String> {
+    use std::sync::mpsc;
+    if stages.is_empty() || stages.iter().any(|a| is_mutating_or_network(a)) {
+        return Err("pipeline: unsupported command".into());
+    }
+    let _permit = Permit::acquire();
+    let mut children: Vec<std::process::Child> = Vec::with_capacity(stages.len());
+    let mut err_readers = Vec::with_capacity(stages.len());
+    let kill_all = |children: &mut Vec<std::process::Child>| {
+        for c in children.iter_mut() {
+            let _ = c.kill();
+        }
+        for c in children.iter_mut() {
+            let _ = c.wait();
+        }
+    };
+    let mut prev_out: Option<std::process::ChildStdout> = None;
+    for (i, args) in stages.iter().enumerate() {
+        let mut cmd = base_command(cwd);
+        cmd.args(*args)
+            .stdin(match prev_out.take() {
+                Some(out) => Stdio::from(out),
+                None => Stdio::piped(),
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                kill_all(&mut children);
+                return Err(format!(
+                    "无法启动 git（请确认已安装 git 并在 PATH 中）：{e}"
+                ));
+            }
+        };
+        #[cfg(test)]
+        SPAWNED.with(|n| n.set(n.get() + 1));
+        if let Some(err) = child.stderr.take() {
+            err_readers.push(std::thread::spawn(move || drain_capped(err, MAX_STDERR)));
+        }
+        if i + 1 < stages.len() {
+            prev_out = child.stdout.take();
+        }
+        children.push(child);
+    }
+    let writer = children[0].stdin.take().map(|mut pipe| {
+        let data = stdin.to_vec();
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(&data);
+        })
+    });
+    let Some(mut out_pipe) = children.last_mut().and_then(|c| c.stdout.take()) else {
+        kill_all(&mut children);
+        return Err("failed to open stdout".into());
+    };
+    // Watchdog: kills the stages once the deadline passes, which also unblocks the read
+    // below. `Child::kill` never signals a child that was already reaped, so a recycled pid
+    // is never hit. Dropping `done_tx` stops it.
+    let children = Arc::new(Mutex::new(children));
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let watchdog = {
+        let (timed_out, children) = (timed_out.clone(), children.clone());
+        std::thread::spawn(move || {
+            let wait = deadline.saturating_duration_since(std::time::Instant::now());
+            if let Err(mpsc::RecvTimeoutError::Timeout) = done_rx.recv_timeout(wait) {
+                timed_out.store(true, Ordering::SeqCst);
+                let mut list = children.lock().unwrap_or_else(|e| e.into_inner());
+                for c in list.iter_mut() {
+                    let _ = c.kill();
+                }
+            }
+        })
+    };
+    let mut stdout = Vec::new();
+    let read = (&mut out_pipe)
+        .take(max_stdout as u64 + 1)
+        .read_to_end(&mut stdout);
+    drop(out_pipe);
+    let truncated = stdout.len() > max_stdout;
+    // Reap without holding the lock while blocked, so the watchdog can still kill a stage
+    // that hangs after closing its stdout.
+    let mut codes: Vec<Option<i32>> = Vec::new();
+    loop {
+        let mut list = children.lock().unwrap_or_else(|e| e.into_inner());
+        if truncated {
+            for c in list.iter_mut() {
+                let _ = c.kill();
+            }
+        }
+        codes.clear();
+        for c in list.iter_mut() {
+            match c.try_wait() {
+                Ok(Some(status)) => codes.push(Some(status.code().unwrap_or(-1))),
+                Ok(None) => codes.push(None),
+                Err(_) => codes.push(Some(-1)),
+            }
+        }
+        drop(list);
+        if codes.iter().all(Option::is_some) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    drop(done_tx);
+    let _ = watchdog.join();
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
+    let mut stderr = String::new();
+    for r in err_readers {
+        let (bytes, _) = r.join().unwrap_or_default();
+        stderr.push_str(&String::from_utf8_lossy(&bytes));
+    }
+    if timed_out.load(Ordering::SeqCst) {
+        return Ok(Piped::TimedOut);
+    }
+    if truncated {
+        return Ok(Piped::Truncated);
+    }
+    read.map_err(|e| e.to_string())?;
+    let code = codes.into_iter().flatten().find(|&c| c != 0).unwrap_or(0);
+    Ok(Piped::Done(Output {
+        stdout,
+        stderr,
+        code,
+    }))
+}
+
 // ---------------------------------------------------------------------------------
 // Limiting concurrent git processes.
 
