@@ -4,6 +4,8 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-03
+
 ### Added
 
 - **Clean up branches** also finds branches whose changes reached `main` / `master` through a squash or rebase merge, and marks them **Merged** like the others. A branch counts only when every one of its changes matches a commit made on the base after the branch was created. Branches that were merged only in part, merged and then reverted, or never changed anything stay unselected. It compares against your own remotes only and writes nothing to the repository.
@@ -164,7 +166,8 @@ The first release, for macOS (universal, Apple silicon and Intel) and Windows (x
 - A trust prompt before running git in a repository whose own configuration would start programs.
 - One-line install scripts for macOS (`scripts/install.sh`) and Windows (`scripts/install.ps1`) that check each download against the release's `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/hodgekou/gitdiff/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/hodgekou/gitdiff/compare/v0.3.4...v0.4.0
 [0.3.4]: https://github.com/hodgekou/gitdiff/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/hodgekou/gitdiff/compare/v0.3.1...v0.3.3
