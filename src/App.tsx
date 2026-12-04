@@ -240,6 +240,12 @@ export default function App() {
   const active = useRepos((s) => s.active);
   const tabs = useRepos((s) => s.tabs);
   const center = useRepos((s) => (s.active ? s.repos[s.active]?.center.kind : undefined));
+  const [zenRoot, setZenRoot] = useState<string | null>(null);
+  const zen = !!active && active === zenRoot && center === "diff";
+  useEffect(() => {
+    if (!zen) setZenRoot(null);
+  }, [zen]);
+  const toggleZen = () => setZenRoot(zen ? null : active);
   const prNumber = useRepos((s) => {
     const sel = s.active ? s.repos[s.active]?.selection : null;
     return sel?.kind === "pr" ? sel.number : null;
@@ -255,17 +261,17 @@ export default function App() {
   // new tab never unmounts a terminal (that would kill its shell). Each `{cond && …}` keeps its slot, so
   // the terminals' position in the tree never changes.
   return (
-    <div className="app">
+    <div className={zen ? "app app-zen" : "app"}>
       <TabBar />
-      <UpdateReadyBanner />
-      {active && <Toolbar />}
+      {!zen && <UpdateReadyBanner />}
+      {active && !zen && <Toolbar />}
       <div className="app-main" style={active ? undefined : { display: "none" }}>
         {active && (
           <div className="app-left" style={{ width: collapsed ? 48 : sidebarWidth }}>
             <Sidebar />
           </div>
         )}
-        {active && !collapsed && (
+        {active && !zen && !collapsed && (
           <Splitter dir="x" onDrag={(d) => set({ sidebarWidth: Math.max(180, Math.min(520, sidebarWidthAtDrag + d)) })} onEnd={() => (sidebarWidthAtDrag = useSettings.getState().sidebarWidth)} />
         )}
         <div className="app-center">
@@ -273,11 +279,11 @@ export default function App() {
             <div className="app-center-body">
               {prNumber !== null ? (
                 <div className="pr-center-wrap">
-                  <PrHeaderBar root={active} number={prNumber} />
-                  <PrCenterBody root={active} number={prNumber} center={center} />
+                  {!zen && <PrHeaderBar root={active} number={prNumber} />}
+                  <PrCenterBody root={active} number={prNumber} center={center} zen={zen} toggleZen={toggleZen} />
                 </div>
               ) : center === "diff" ? (
-                <DiffView />
+                <DiffView zen={zen} toggleZen={toggleZen} />
               ) : (
                 <CommitGraph />
               )}
@@ -285,7 +291,7 @@ export default function App() {
           )}
           {/* One terminal per open repo, kept mounted across tab switches (unmounted only on tab close). */}
           {tabs.map((root) => (
-            <TerminalHost key={root} root={root} visible={root === active && !!terminalOpen} height={terminalHeight} />
+            <TerminalHost key={root} root={root} visible={!zen && root === active && !!terminalOpen} height={terminalHeight} />
           ))}
         </div>
         {active && (
@@ -298,7 +304,7 @@ export default function App() {
         )}
       </div>
       {!active && <Welcome />}
-      <StatusBar />
+      {!zen && <StatusBar />}
       <BranchCleanupHost />
       <SshDialogHost />
       <UiLayer />
