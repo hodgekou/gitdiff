@@ -6,15 +6,9 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platforms: macOS | Windows](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey.svg)
 
-> **A lightweight git client with a commit graph you can actually follow.**
+> **Review every diff clearly. AI is powerful, but when something goes wrong, it’s you the company fires, not the AI.**
 
 GitDiff is a fast desktop git client for **macOS** and **Windows**. It draws your history as a clean, orthogonal commit graph, shows diffs side by side or unified, and lets you stage a whole file, a hunk or just the lines you select. Open worktrees in separate tabs to work on several branches at once. Each tab has a terminal, and the interface comes in English and Simplified Chinese.
-
-> AI is powerful, but when something goes wrong, it’s you the company fires, not the AI.
->
-> AI 很强大，但是出现事故，公司会让你滚蛋，而不是 AI。
->
-> AI は強力だ。でも事故が起きたとき、会社がクビにするのは AI ではなく、あなただ。
 
 [Project website](https://hodgekou.github.io/gitdiff/) · [Install on macOS](#macos) · [Install on Windows](#windows)
 

@@ -9,6 +9,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: owner-policy-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
 defaults:
   run:
     shell: bash
@@ -17,11 +21,85 @@ jobs:
   push-actor:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Require a push by the repository owner
+      - name: Require an owner push with owner-only commits
         env:
           ACTOR_ID: ${{ github.actor_id }}
-        run: test "$ACTOR_ID" = 49755533
+        run: |
+          test "$ACTOR_ID" = 49755533
+          jq -e '.sender.id == 49755533 and .repository.owner.id == 49755533' "$GITHUB_EVENT_PATH" >/dev/null
+
+          if jq -e '.deleted == true' "$GITHUB_EVENT_PATH" >/dev/null; then
+            exit 0
+          fi
+
+          before=$(jq -er '.before | select(test("^[0-9a-f]{40}$"))' "$GITHUB_EVENT_PATH")
+          after=$(jq -er '.after | select(test("^[0-9a-f]{40}$"))' "$GITHUB_EVENT_PATH")
+          zero=0000000000000000000000000000000000000000
+          test "$after" != "$zero"
+
+          # Validate and collect only newly pushed commits from the push event payload
+          # so pre-existing history is never re-evaluated.
+          jq -e '(.commits // []) | all(.[]; (.id | type == "string" and test("^[0-9a-f]{40}$")))' \
+            "$GITHUB_EVENT_PATH" >/dev/null
+          mapfile -t shas < <(jq -r '(.commits // [])[].id' "$GITHUB_EVENT_PATH")
+
+          # If the webhook commit list may be truncated, expand the pushed range via compare.
+          if (( ${#shas[@]} >= 20 )); then
+            compare_base="$before"
+            if [[ "$compare_base" == "$zero" ]]; then
+              compare_base=$(jq -er '.repository.default_branch | select(test("^[A-Za-z0-9._/-]+$"))' "$GITHUB_EVENT_PATH")
+            fi
+            if compare_json=$(gh api "repos/hodgekou/gitdiff/compare/${compare_base}...${after}" 2>/dev/null); then
+              jq -e '(.total_commits // 0) == (.commits | length)' <<<"$compare_json" >/dev/null
+              jq -e '(.commits // []) | all(.[]; (.sha | type == "string" and test("^[0-9a-f]{40}$")))' \
+                <<<"$compare_json" >/dev/null
+              mapfile -t shas < <(jq -r '(.commits // [])[].sha' <<<"$compare_json")
+            fi
+          fi
+
+          # Always check the pushed tip commit (also covers empty .commits on branch
+          # creation at an existing commit or force-push rewinds).
+          shas+=("$after")
+          mapfile -t shas < <(printf '%s\n' "${shas[@]}" | sort -u)
+
+          # Check linked account IDs, including co-authors. Web-flow commits (squash merges,
+          # GitHub UI edits/updates) have committer.user == null in GraphQL and must carry
+          # a valid GitHub signature from web-flow (19864447).
+          for sha in "${shas[@]}"; do
+            # shellcheck disable=SC2016  # GraphQL variables belong to the API query.
+            if ! gh api graphql -f oid="$sha" -f query='
+              query($oid: GitObjectID!) {
+                repository(owner: "hodgekou", name: "gitdiff") {
+                  object(oid: $oid) {
+                    ... on Commit {
+                      oid
+                      authors(first: 100) { totalCount nodes { user { databaseId } } }
+                      committer { email user { databaseId } }
+                      signature { isValid wasSignedByGitHub signer { databaseId } }
+                    }
+                  }
+                }
+              }' | jq -e --arg oid "$sha" '
+                .data.repository.object |
+                type == "object" and
+                .oid == $oid and
+                .authors.totalCount > 0 and .authors.totalCount == (.authors.nodes | length) and
+                all(.authors.nodes[]; .user.databaseId == 49755533) and
+                (.committer.user.databaseId == 49755533 or
+                  ((.committer.user.databaseId == 19864447 or
+                    (.committer.user == null and .committer.email == "noreply@github.com")) and
+                   .signature.isValid == true and
+                   .signature.wasSignedByGitHub == true and
+                   .signature.signer.databaseId == 19864447))' >/dev/null; then
+              echo "::error::Commit $sha does not satisfy owner-only authorship policy (required user ID 49755533)."
+              exit 1
+            fi
+          done
 
   pull-request:
     if: github.event_name == 'pull_request_target'
@@ -41,20 +119,26 @@ jobs:
         run: |
           sha=$(jq -er '.pull_request.head.sha | select(test("^[0-9a-f]{40}$"))' "$GITHUB_EVENT_PATH")
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          gh api "repos/hodgekou/gitdiff/statuses/$sha" -f state=pending -f context="$CONTEXT" --silent
+          gh api "repos/hodgekou/gitdiff/statuses/$sha" -f state=pending -f context="$CONTEXT" \
+            -f description="Checking owner-only submission policy" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --silent
 
       - name: Check the submitter and every commit
         env:
           HEAD_SHA: ${{ steps.head.outputs.sha }}
         run: |
-          jq -e '.pull_request.user.id == 49755533 and .sender.id == 49755533 and
+          if ! jq -e '.pull_request.user.id == 49755533 and .sender.id == 49755533 and
             .pull_request.head.repo.id == .repository.id and .repository.owner.id == 49755533' \
-            "$GITHUB_EVENT_PATH" >/dev/null
+            "$GITHUB_EVENT_PATH" >/dev/null; then
+            echo "::error::Pull request submitter, sender, or source repository is not owned by user ID 49755533."
+            exit 1
+          fi
           number=$(jq -er '.number | select(type == "number" and . > 0 and . == floor)' "$GITHUB_EVENT_PATH")
-          # Check linked account IDs, including co-authors. Web commits may have
-          # GitHub's web-flow committer and must carry GitHub's valid signature.
+          # Check linked account IDs, including co-authors. Web-flow commits (GitHub UI
+          # edits/branch updates) have committer.user == null in GraphQL and must carry
+          # a valid GitHub signature from web-flow (19864447).
           # shellcheck disable=SC2016  # GraphQL variables belong to the API query.
-          gh api graphql --paginate --slurp -F number="$number" -f query='
+          pr_json=$(gh api graphql --paginate --slurp -F number="$number" -f query='
             query($number: Int!, $endCursor: String) {
               repository(owner: "hodgekou", name: "gitdiff") {
                 pullRequest(number: $number) {
@@ -63,14 +147,16 @@ jobs:
                     totalCount
                     pageInfo { hasNextPage endCursor }
                     nodes { commit {
+                      oid
                       authors(first: 100) { totalCount nodes { user { databaseId } } }
-                      committer { user { databaseId } }
-                      signature { isValid wasSignedByGitHub }
+                      committer { email user { databaseId } }
+                      signature { isValid wasSignedByGitHub signer { databaseId } }
                     } }
                   }
                 }
               }
-            }' | jq -e --arg head "$HEAD_SHA" '
+            }')
+          if ! jq -e --arg head "$HEAD_SHA" '
               map(.data.repository.pullRequest) as $pages |
               [$pages[].commits.nodes[].commit] as $commits |
               ($commits | length) > 0 and
@@ -79,13 +165,22 @@ jobs:
                 .authors.totalCount > 0 and .authors.totalCount == (.authors.nodes | length) and
                 all(.authors.nodes[]; .user.databaseId == 49755533) and
                 (.committer.user.databaseId == 49755533 or
-                  (.committer.user.databaseId == 19864447 and .signature.isValid and .signature.wasSignedByGitHub)))' >/dev/null
+                  ((.committer.user.databaseId == 19864447 or
+                    (.committer.user == null and .committer.email == "noreply@github.com")) and
+                   .signature.isValid == true and
+                   .signature.wasSignedByGitHub == true and
+                   .signature.signer.databaseId == 19864447)))' <<<"$pr_json" >/dev/null; then
+            echo "::error::Pull request #$number commits failed owner-only policy check for head $HEAD_SHA."
+            exit 1
+          fi
 
       - name: Report the decision
         if: always() && steps.head.outputs.sha != ''
         env:
           HEAD_SHA: ${{ steps.head.outputs.sha }}
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+          DESCRIPTION: "${{ job.status == 'success' && 'Verified owner-only submission and commits' || 'Rejected: only user ID 49755533 may submit or author commits' }}"
         run: |
           gh api "repos/hodgekou/gitdiff/statuses/$HEAD_SHA" -f state="$STATE" -f context="$CONTEXT" \
+            -f description="$DESCRIPTION" \
             -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --silent
