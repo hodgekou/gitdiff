@@ -188,7 +188,8 @@ export type Action =
   | { type: "stashDrop"; index: number; sha: string }
   | { type: "stashApplySha"; sha: string }
   | { type: "stashStore"; sha: string; message: string }
-  | { type: "addRemote"; name: string; url: string }
+  /** pushUrl: a separate push URL; null / omitted = push to url */
+  | { type: "addRemote"; name: string; url: string; pushUrl?: string | null }
   /** url / pushUrl: omit = leave as is; pushUrl "" removes the separate push URL */
   | { type: "editRemote"; name: string; newName: string; url?: string | null; pushUrl?: string | null }
   | { type: "removeRemote"; name: string }
@@ -252,8 +253,12 @@ export interface RemoteDeleteResult { name: string; ok: boolean; message: string
 export const git = {
   resolveRepo: (path: string) => invoke<RepoInfo>("resolve_repo", { path }),
   initRepo: (path: string) => invoke<void>("init_repo", { path }),
-  cloneRepo: (url: string, parent: string, name: string, sshAlias?: string | null) =>
-    invoke<string>("clone_repo", { url, parent, name, sshAlias: sshAlias ?? null }),
+  /** `onProgress`: git's progress lines ("Receiving objects:  45% (…)", see lib/cloneProgress), throttled. */
+  cloneRepo: (url: string, parent: string, name: string, sshAlias?: string | null, onProgress?: (line: string) => void) => {
+    const ch = new Channel<string>();
+    if (onProgress) ch.onmessage = onProgress;
+    return invoke<string>("clone_repo", { url, parent, name, sshAlias: sshAlias ?? null, onProgress: ch });
+  },
   repoState: (repo: string) => invoke<RepoState>("repo_state", { repo }),
   remoteUrls: (repo: string, name: string) => invoke<RemoteUrls>("remote_urls", { repo, name }),
   /** includeRemotes false: local branches only. allRemotes false: of the remotes, only the user's own. */

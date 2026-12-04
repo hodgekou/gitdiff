@@ -4,6 +4,16 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- **Clone Repository** shows a progress bar while cloning, with the current phase (receiving objects, resolving deltas, checking out files), its percentage, and the downloaded size and speed.
+- **Add remote** and **Edit remote** show both a **Pull URL** and a **Push URL**. The push URL fills in from the pull URL as you type, and is saved as a separate `pushurl` only when you change it.
+- The remote dialogs suggest the SSH host alias that the repository's other remotes use (for example `git@github-work`). One click switches the URL to it.
+
+### Changed
+
+- Sidebar sections start collapsed in every newly opened repository. Each repository remembers which sections are open while its tab stays open.
+
 ## [0.6.1] - 2026-12-04
 
 ### Added

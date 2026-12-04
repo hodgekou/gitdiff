@@ -10,6 +10,12 @@
 
 GitDiff is a fast desktop git client for **macOS** and **Windows**. It draws your history as a clean, orthogonal commit graph, shows diffs side by side or unified, and lets you stage a whole file, a hunk or just the lines you select. Open worktrees in separate tabs to work on several branches at once. Each tab has a terminal, and the interface comes in English and Simplified Chinese.
 
+> AI is powerful, but when something goes wrong, it’s you the company fires, not the AI.
+>
+> AI 很强大，但是出现事故，公司会让你滚蛋，而不是 AI。
+>
+> AI は強力だ。でも事故が起きたとき、会社がクビにするのは AI ではなく、あなただ。
+
 [Project website](https://hodgekou.github.io/gitdiff/) · [Install on macOS](#macos) · [Install on Windows](#windows)
 
 ![GitDiff in dark mode with three worktree tabs, a commit graph and the selected merge commit](docs/screenshots/en/graph-dark.png)

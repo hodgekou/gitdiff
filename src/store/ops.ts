@@ -11,7 +11,8 @@ import { lastGitSync } from "../lib/autoFetch";
 import { opCanContinue, opCanSkip, opLabel } from "../lib/operation";
 import { basename } from "../lib/format";
 import { ssh } from "../api/ssh";
-import { isGithubSshRemote, parsePushRefusal } from "../lib/sshView";
+import { isGithubSshRemote, parsePushRefusal, remoteHostHint } from "../lib/sshView";
+import type { RepoRemote } from "../api/ssh";
 import { askSwitchHost } from "./ssh";
 import { m } from "../i18n/locales/ops";
 import { m as sm } from "../i18n/locales/ssh";
@@ -716,6 +717,17 @@ function remoteNameError(name: string, taken: string[]): string | null {
   const clash = taken.find((x) => x.toLowerCase() === name.toLowerCase());
   return clash ? m.t("remoteExists", { name: clash }) : null;
 }
+/** The other remotes' SSH hosts, for `urlHint`; none when they can't be read (the hint is optional). */
+const remotesForHint = (root: string): Promise<RepoRemote[]> => ssh.repoRemotes(root).catch(() => []);
+
+/** Field hint: the repository's other remotes go through one GitHub SSH alias and this URL doesn't. The push
+ *  URL's hint only shows while it differs from the pull URL (otherwise the pull URL's hint covers both). */
+const urlHint = (key: string, remotes: RepoRemote[], except?: string) => (values: Record<string, string>) => {
+  if (key === "pushUrl" && values.pushUrl?.trim() === (values.url ?? "").trim()) return null;
+  const h = remoteHostHint(values[key] ?? "", remotes, except);
+  return h && { text: m.t("remoteHostHint", { alias: h.alias }), action: { label: m.t("remoteHostUse"), value: h.url } };
+};
+
 /** Same rules as the backend (`validate::clone_url`). */
 function remoteUrlError(url: string): string | null {
   if (!url) return m.t("remoteUrlRequired");
@@ -728,21 +740,31 @@ function remoteUrlError(url: string): string | null {
 
 export async function addRemote(root: string) {
   const taken = st(root)?.remotes ?? [];
+  const remotes = await remotesForHint(root);
   const r = await openDialog({
     title: m.t("addRemote"),
     fields: [
       { key: "name", label: m.t("remoteName"), initial: taken.includes("origin") ? "" : "origin", placeholder: "origin" },
-      { key: "url", label: m.t("remoteUrl"), placeholder: "https://… / git@host:owner/repo.git" },
+      { key: "url", label: m.t("remoteUrl"), placeholder: "https://… / git@host:owner/repo.git", hint: urlHint("url", remotes) },
+      // Filled in as the pull URL is typed; changing it gives the remote a separate push URL.
+      { key: "pushUrl", label: m.t("remotePushUrl"), placeholder: m.t("remotePushUrlHint"), follows: "url", hint: urlHint("pushUrl", remotes) },
     ],
     checks: [{ key: "fetch", label: m.t("fetchAfterAdd"), initial: true }],
     okText: common.t("add"),
-    validate: (v) => remoteNameError(v.name.trim(), taken) ?? remoteUrlError(v.url.trim()),
+    validate: (v) => {
+      const url = v.url.trim();
+      const push = v.pushUrl.trim();
+      return remoteNameError(v.name.trim(), taken) ?? remoteUrlError(url) ?? (!push || push === url ? null : remoteUrlError(push));
+    },
   });
   if (!r) return false;
   const name = r.values.name.trim();
   const url = r.values.url.trim();
+  const push = r.values.pushUrl.trim();
+  // Empty or the same as the pull URL: no separate push URL (git pushes to the pull URL).
+  const pushUrl = push && push !== url ? push : null;
   // config only: no refs move, the undo history stays valid
-  const ok = await run(root, m.t("addRemote"), () => act(root, { type: "addRemote", name, url }), {
+  const ok = await run(root, m.t("addRemote"), () => act(root, { type: "addRemote", name, url, pushUrl }), {
     success: m.t("remoteAdded", { name }),
     barrier: false,
   });
@@ -759,6 +781,7 @@ export async function addRemote(root: string) {
 
 export async function editRemote(root: string, name: string) {
   let cur;
+  const remotes = remotesForHint(root);
   try {
     cur = await git.remoteUrls(root, name);
   } catch (e) {
@@ -766,6 +789,16 @@ export async function editRemote(root: string, name: string) {
     return false;
   }
   const taken = (st(root)?.remotes ?? []).filter((x) => x !== name);
+  const shownPush = cur.pushUrl ?? cur.url;
+  const others = await remotes;
+  // What to send for the push URL: null = leave as is, "" = remove the separate one.
+  // Empty or equal to the pull URL means "push to the pull URL", i.e. no separate push URL.
+  const pushToSend = (push: string, url: string): string | null => {
+    if (!cur.pushUrlEditable) return null;
+    if (cur.pushUrl === null) return push && push !== url ? push : null;
+    if (push === cur.pushUrl) return null;
+    return !push || push === url ? "" : push;
+  };
   // A URL that can't be changed here (several values, or defined outside the repo's own config file)
   // gets no field: the backend would refuse the whole edit.
   const r = await openDialog({
@@ -773,30 +806,36 @@ export async function editRemote(root: string, name: string) {
     message: cur.urlEditable && cur.pushUrlEditable ? undefined : m.t("remoteUrlsLocked"),
     fields: [
       { key: "name", label: m.t("remoteName"), initial: name },
-      ...(cur.urlEditable ? [{ key: "url", label: m.t("remoteUrl"), initial: cur.url }] : []),
+      ...(cur.urlEditable ? [{ key: "url", label: m.t("remoteUrl"), initial: cur.url, hint: urlHint("url", others, name) }] : []),
+      // Shows where git pushes: the separate push URL, else the pull URL (and follows it while equal).
       ...(cur.pushUrlEditable
-        ? [{ key: "pushUrl", label: m.t("remotePushUrl"), initial: cur.pushUrl ?? "", placeholder: m.t("remotePushUrlHint") }]
+        ? [{ key: "pushUrl", label: m.t("remotePushUrl"), initial: shownPush, placeholder: m.t("remotePushUrlHint"), follows: "url", hint: urlHint("pushUrl", others, name) }]
         : []),
     ],
     okText: common.t("save"),
     // An untouched URL is never re-validated: existing remotes may use forms the dialog would not accept.
-    validate: (v) =>
-      remoteNameError(v.name.trim(), taken) ??
-      (!cur.urlEditable || v.url.trim() === cur.url ? null : remoteUrlError(v.url.trim())) ??
-      (!cur.pushUrlEditable || !v.pushUrl.trim() || v.pushUrl.trim() === cur.pushUrl ? null : remoteUrlError(v.pushUrl.trim())),
+    validate: (v) => {
+      const url = cur.urlEditable ? v.url.trim() : cur.url;
+      const push = pushToSend(cur.pushUrlEditable ? v.pushUrl.trim() : "", url);
+      return (
+        remoteNameError(v.name.trim(), taken) ??
+        (url === cur.url ? null : remoteUrlError(url)) ??
+        (push ? remoteUrlError(push) : null)
+      );
+    },
   });
   if (!r) return false;
   const newName = r.values.name.trim();
   const url = cur.urlEditable ? r.values.url.trim() : cur.url;
-  const pushUrl = cur.pushUrlEditable ? r.values.pushUrl.trim() : (cur.pushUrl ?? "");
+  const pushUrl = pushToSend(cur.pushUrlEditable ? r.values.pushUrl.trim() : "", url);
   const renamed = newName !== name;
   const urlChanged = url !== cur.url;
-  const pushChanged = pushUrl !== (cur.pushUrl ?? "");
+  const pushChanged = pushUrl !== null;
   if (!renamed && !urlChanged && !pushChanged) return false;
   const ok = await run(
     root,
     m.t("editRemote"),
-    () => act(root, { type: "editRemote", name, newName, url: urlChanged ? url : null, pushUrl: pushChanged ? pushUrl : null }),
+    () => act(root, { type: "editRemote", name, newName, url: urlChanged ? url : null, pushUrl }),
     // A rename moves refs/remotes/<name>/* and branch upstreams; URL changes are config only.
     { success: m.t("remoteSaved", { name: newName }), barrier: renamed },
   );

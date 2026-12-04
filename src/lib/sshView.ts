@@ -337,6 +337,32 @@ export function parseGithubCloneInput(raw: string, githubAliases: readonly strin
   return { kind: "other" };
 }
 
+/** Suggested SSH host for a remote URL (see `remoteHostHint`). */
+export interface RemoteHostHint {
+  alias: string;
+  url: string;
+}
+
+/**
+ * The repository's other remotes all go through one SSH alias for GitHub (an account set up in ~/.ssh/config),
+ * and `url` points at a GitHub repository some other way (github.com over SSH or HTTPS): that alias and `url`
+ * rewritten to use it. Null when there is nothing to suggest: no / several aliases among the other remotes
+ * (`except` is the remote being edited), `url` already uses the alias, or is not recognisably GitHub.
+ */
+export function remoteHostHint(url: string, remotes: readonly RepoRemote[], except?: string): RemoteHostHint | null {
+  const aliases = new Map<string, string>();
+  for (const r of remotes) {
+    if (r.name === except || !isGithubSshRemote(r) || isDefaultGithubHost(r.host)) continue;
+    if (!aliases.has(lower(r.host))) aliases.set(lower(r.host), r.host); // the first spelling wins
+  }
+  if (aliases.size !== 1) return null;
+  const [alias] = aliases.values();
+  const parsed = parseGithubCloneInput(url, [alias]);
+  if (parsed.kind !== "github" || parsed.shorthand) return null;
+  if (parsed.explicitAlias && lower(parsed.explicitAlias) === lower(alias)) return null;
+  return { alias, url: newRemoteUrl(url, alias, parsed.owner, parsed.repo) };
+}
+
 /** Smart default SSH host for cloning: explicit alias in URL -> account matching repo owner -> first ok host. */
 export function defaultCloneHost(okHosts: readonly SshHost[], parsed: GithubCloneInput): string {
   if (okHosts.length === 0 || parsed.kind === "other") return "";

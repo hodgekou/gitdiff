@@ -2,7 +2,7 @@
 // Imperative API (toast.*, showMenu, promptDialog, confirmDialog, chooseDialog) so any
 // component or operation can use them without prop drilling.
 import { create } from "zustand";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronRight, X } from "lucide-react";
 import { isImeKey } from "../lib/keys";
@@ -272,7 +272,13 @@ function ContextMenu() {
 }
 
 // ---------------------------------------------------------------- dialogs
-interface Field { key: string; label: string; initial?: string; placeholder?: string; multiline?: boolean }
+interface Field {
+  key: string; label: string; initial?: string; placeholder?: string; multiline?: boolean;
+  /** Key of another field: while this one holds the same value, typing there updates it too (Push URL follows Pull URL). */
+  follows?: string;
+  /** A note under the field for the current values; `action` puts its `value` into the field. */
+  hint?: (values: Record<string, string>) => { text: string; action?: { label: string; value: string } } | null;
+}
 interface CheckField { key: string; label: string; initial?: boolean }
 interface DialogSpec {
   title: string;
@@ -428,6 +434,15 @@ function Dialog() {
   const close = (r: DialogResult | null) => {
     if (dialog) finishDialog(dialog, r);
   };
+  /** Set field `key`, carrying the change into the fields that follow it while they still match. */
+  const setField = (key: string, value: string) =>
+    setValues((prev) => {
+      const next = { ...prev, [key]: value };
+      for (const f of dialog?.fields ?? []) {
+        if (f.follows === key && (prev[f.key] ?? "") === (prev[key] ?? "")) next[f.key] = value;
+      }
+      return next;
+    });
   const submit = () => {
     if (!dialog) return;
     const err = dialog.validate?.(values) ?? null;
@@ -485,8 +500,11 @@ function Dialog() {
       <div className="dialog" ref={boxRef} role={dialog.danger ? "alertdialog" : "dialog"} aria-modal="true" aria-label={dialog.title} tabIndex={-1} style={{ outline: "none" }} onMouseDown={(e) => e.stopPropagation()}>
         <div className="dialog-title">{dialog.title}</div>
         {dialog.message && <div className="dialog-message">{dialog.message}</div>}
-        {(dialog.fields ?? []).map((f, i) => (
-          <label key={f.key} className="dialog-field">
+        {(dialog.fields ?? []).map((f, i) => {
+          const hint = f.hint?.(values);
+          return (
+          <Fragment key={f.key}>
+          <label className="dialog-field">
             {f.label && <span>{f.label}</span>}
             {f.multiline ? (
               <textarea
@@ -494,7 +512,7 @@ function Dialog() {
                 value={values[f.key] ?? ""}
                 placeholder={f.placeholder}
                 rows={4}
-                onChange={(e) => setValues({ ...values, [f.key]: e.target.value })}
+                onChange={(e) => setField(f.key, e.target.value)}
               />
             ) : (
               <input
@@ -502,11 +520,24 @@ function Dialog() {
                 value={values[f.key] ?? ""}
                 placeholder={f.placeholder}
                 spellCheck={false}
-                onChange={(e) => setValues({ ...values, [f.key]: e.target.value })}
+                onChange={(e) => setField(f.key, e.target.value)}
               />
             )}
           </label>
-        ))}
+          {hint && (
+            // outside the <label>: a click on the button must not go to the input
+            <div className="dialog-hint">
+              <span>{hint.text}</span>
+              {hint.action && (
+                <button type="button" className="dialog-hint-action" onClick={() => setField(f.key, hint.action!.value)}>
+                  {hint.action.label}
+                </button>
+              )}
+            </div>
+          )}
+          </Fragment>
+          );
+        })}
         {(dialog.checks ?? []).map((c) => (
           <label key={c.key} className="dialog-check">
             <input type="checkbox" checked={!!checks[c.key]} onChange={(e) => setChecks({ ...checks, [c.key]: e.target.checked })} />
