@@ -4,8 +4,11 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-04
+
 ### Added
 
+- **Zen mode** keeps the file diff and file list visible while reviewing changes. Switch files in the list and press Esc to restore the workspace.
 - **Clone Repository** shows a progress bar while cloning, with the current phase (receiving objects, resolving deltas, checking out files), its percentage, and the downloaded size and speed.
 - **Add remote** and **Edit remote** show both a **Pull URL** and a **Push URL**. The push URL fills in from the pull URL as you type, and is saved as a separate `pushurl` only when you change it.
 - The remote dialogs suggest the SSH host alias that the repository's other remotes use (for example `git@github-work`). One click switches the URL to it.
@@ -208,7 +211,8 @@ The first release, for macOS (universal, Apple silicon and Intel) and Windows (x
 - A trust prompt before running git in a repository whose own configuration would start programs.
 - One-line install scripts for macOS (`scripts/install.sh`) and Windows (`scripts/install.ps1`) that check each download against the release's `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/hodgekou/gitdiff/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/hodgekou/gitdiff/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/hodgekou/gitdiff/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/hodgekou/gitdiff/compare/v0.4.0...v0.5.0
