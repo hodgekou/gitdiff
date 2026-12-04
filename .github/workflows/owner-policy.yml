@@ -1,0 +1,91 @@
+name: Owner submission policy
+
+on:
+  push:
+    branches: ["**"]
+  # Evaluate the base branch's policy, including for fork PRs. Never run PR code here.
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  push-actor:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a push by the repository owner
+        env:
+          ACTOR_ID: ${{ github.actor_id }}
+        run: test "$ACTOR_ID" = 49755533
+
+  pull-request:
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CONTEXT: owner-only-commits
+    steps:
+      # pull_request_target runs against the base SHA. Explicitly report the decision
+      # on the exact head SHA that branch protection checks.
+      - name: Identify the head and mark the check pending
+        id: head
+        run: |
+          sha=$(jq -er '.pull_request.head.sha | select(test("^[0-9a-f]{40}$"))' "$GITHUB_EVENT_PATH")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          gh api "repos/hodgekou/gitdiff/statuses/$sha" -f state=pending -f context="$CONTEXT" --silent
+
+      - name: Check the submitter and every commit
+        env:
+          HEAD_SHA: ${{ steps.head.outputs.sha }}
+        run: |
+          jq -e '.pull_request.user.id == 49755533 and .sender.id == 49755533 and
+            .pull_request.head.repo.id == .repository.id and .repository.owner.id == 49755533' \
+            "$GITHUB_EVENT_PATH" >/dev/null
+          number=$(jq -er '.number | select(type == "number" and . > 0 and . == floor)' "$GITHUB_EVENT_PATH")
+          # Check linked account IDs, including co-authors. Web commits may have
+          # GitHub's web-flow committer and must carry GitHub's valid signature.
+          # shellcheck disable=SC2016  # GraphQL variables belong to the API query.
+          gh api graphql --paginate --slurp -F number="$number" -f query='
+            query($number: Int!, $endCursor: String) {
+              repository(owner: "hodgekou", name: "gitdiff") {
+                pullRequest(number: $number) {
+                  headRefOid
+                  commits(first: 100, after: $endCursor) {
+                    totalCount
+                    pageInfo { hasNextPage endCursor }
+                    nodes { commit {
+                      authors(first: 100) { totalCount nodes { user { databaseId } } }
+                      committer { user { databaseId } }
+                      signature { isValid wasSignedByGitHub }
+                    } }
+                  }
+                }
+              }
+            }' | jq -e --arg head "$HEAD_SHA" '
+              map(.data.repository.pullRequest) as $pages |
+              [$pages[].commits.nodes[].commit] as $commits |
+              ($commits | length) > 0 and
+              all($pages[]; .headRefOid == $head and .commits.totalCount == ($commits | length)) and
+              all($commits[];
+                .authors.totalCount > 0 and .authors.totalCount == (.authors.nodes | length) and
+                all(.authors.nodes[]; .user.databaseId == 49755533) and
+                (.committer.user.databaseId == 49755533 or
+                  (.committer.user.databaseId == 19864447 and .signature.isValid and .signature.wasSignedByGitHub)))' >/dev/null
+
+      - name: Report the decision
+        if: always() && steps.head.outputs.sha != ''
+        env:
+          HEAD_SHA: ${{ steps.head.outputs.sha }}
+          STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+        run: |
+          gh api "repos/hodgekou/gitdiff/statuses/$HEAD_SHA" -f state="$STATE" -f context="$CONTEXT" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --silent
