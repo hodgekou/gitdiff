@@ -12,6 +12,7 @@ import {
   ChevronDown,
   Columns2,
   Ellipsis,
+  Maximize,
   FileDiff,
   FileText,
   FoldVertical,
@@ -32,7 +33,7 @@ import { m as pm } from "../i18n/locales/panel";
 import { confirmDialog, showMenu, toast, type MenuItem } from "./ui";
 import { openInEditor, useChosenEditor } from "../store/editors";
 import { editorIcon, editorPickItems } from "./editorMenu";
-import { formatKeys, isTyping } from "./shortcuts";
+import { formatKeys, isMac, isTyping } from "./shortcuts";
 import { shortSha, splitPath } from "../lib/format";
 import { conflictRegions } from "../lib/diff";
 import { isImeKey } from "../lib/keys";
@@ -74,9 +75,9 @@ const RANGES: { value: DiffRange; label: MsgKey; tip: MsgKey; icon: typeof Rows3
  */
 type Tier = "full" | "labels" | "icons" | "tiny";
 function tierFor(width: number): Tier {
-  if (width >= 780) return "full";
-  if (width >= 560) return "labels";
-  if (width >= 380) return "icons";
+  if (width >= 868) return "full";
+  if (width >= 644) return "labels";
+  if (width >= 416) return "icons";
   return "tiny";
 }
 
@@ -121,7 +122,9 @@ function useMenuButton(items: () => MenuItem[]) {
 
 const checkIcon = (on: boolean) => (on ? <Check size={16} /> : undefined);
 
-export default function DiffView() {
+export type ZenControls = { zen: boolean; toggleZen: () => void };
+
+export default function DiffView(zenControls: ZenControls) {
   const t = useT(m);
   const root = useRepos((s) => s.active);
   const target = useRepos((s) => {
@@ -130,7 +133,7 @@ export default function DiffView() {
   });
   if (!root || !target) return <div className="empty">{t("noFile")}</div>;
   // keyed per repo + file: the File / Blame / History mode must not leak to another tab or file
-  return <DiffViewInner key={root + "\u0000" + targetKey(target)} root={root} target={target} />;
+  return <DiffViewInner key={root + "\u0000" + targetKey(target)} root={root} target={target} {...zenControls} />;
 }
 
 /**
@@ -157,8 +160,9 @@ function liveTarget(
   return { target: { ...target, status: hit.status, oldPath: hit.oldPath ?? target.oldPath ?? null }, gone: false, conflict: null, submodule };
 }
 
-function DiffViewInner({ root, target: selected }: { root: string; target: DiffTarget }) {
+function DiffViewInner({ root, target: selected, zen, toggleZen }: { root: string; target: DiffTarget } & ZenControls) {
   const t = useT(m);
+  const zoom = useSettings((s) => s.zoom);
   const status = useRepos((s) => s.repos[root]?.status ?? null);
   const live = useMemo(() => liveTarget(selected, status), [selected, status]);
   const target = live.target;
@@ -211,7 +215,9 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
       if (isTyping(e.target)) return;
       if (document.querySelector(".dialog-backdrop, .pr-modal-backdrop, .menu")) return;
       if (e.key === "Escape") {
-        closeDiff(root);
+        if (e.repeat) return;
+        if (zen) toggleZen();
+        else closeDiff(root);
         return;
       }
       if ((e.key === "f" || e.key === "F") && !e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
@@ -231,7 +237,7 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [root, closeDiff]);
+  }, [root, closeDiff, zen, toggleZen]);
 
   // History is per file; blame of an untracked file is impossible (and of an unmerged one unreliable)
   useEffect(() => {
@@ -377,6 +383,7 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
         "sep",
       );
     }
+    if (tiny) items.push({ label: t("zenMode"), icon: checkIcon(zen), onClick: toggleZen }, "sep");
     if (tiny && showModes) items.push(...modeItems(), "sep");
     else if (tier === "full" && showModes) items.push(contextItem(), "sep");
     items.push(
@@ -440,7 +447,7 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
 
   return (
     <div className={`dv dv-tier-${tier}`} ref={rootRef}>
-      <div className="dv-header">
+      <div className="dv-header" data-tauri-drag-region={zen || undefined} style={zen && isMac ? { paddingLeft: 78 / zoom, minHeight: 38 / zoom } : undefined}>
         <span className={`st st-${target.status}`} title={t("statusTip", { status: target.status })}>
           {target.status}
         </span>
@@ -455,7 +462,7 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
             {sourceBadge.text}
           </span>
         )}
-        <span className="spacer" />
+        <span className="spacer" data-tauri-drag-region={zen || undefined} />
         {live.submodule ? (
           <span className="dv-encoding dv-encoding-note">{t("submodule")}</span>
         ) : lossyShown ? (
@@ -489,7 +496,7 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
             <span className="ellipsis">{t("unstageFile")}</span>
           </button>
         )}
-        <button className="icon-btn dv-ibtn" title={t("closeTip")} aria-label={t("closeTip")} onClick={close}>
+        <button className="icon-btn dv-ibtn" title={t(zen ? "close" : "closeTip")} aria-label={t(zen ? "close" : "closeTip")} onClick={close}>
           <X size={16} />
         </button>
       </div>
@@ -560,6 +567,16 @@ function DiffViewInner({ root, target: selected }: { root: string; target: DiffT
             <curRange.icon size={15} />
             <ChevronDown size={12} className="dv-caret" />
           </button>
+        )}
+
+        {!tiny && (
+          <div className="seg dv-seg">
+            <button className={zen ? "active" : ""} aria-pressed={zen} aria-label={t("zenMode")}
+              title={t(zen ? "exitZen" : "zenMode")} onClick={toggleZen}>
+              <Maximize size={15} />
+              {!iconsOnly && <span>{t("zenMode")}</span>}
+            </button>
+          </div>
         )}
 
         <span className="spacer" />
