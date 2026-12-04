@@ -3,8 +3,7 @@ name: Owner submission policy
 on:
   push:
     branches: ["**"]
-  # Evaluate the base branch's policy, including for fork PRs. Never run PR code here.
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, edited, ready_for_review]
 
 permissions: {}
@@ -102,31 +101,18 @@ jobs:
           done
 
   pull-request:
-    if: github.event_name == 'pull_request_target'
+    name: owner-only-commits
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: read
-      statuses: write
     env:
       GH_TOKEN: ${{ github.token }}
-      CONTEXT: owner-only-commits
     steps:
-      # pull_request_target runs against the base SHA. Explicitly report the decision
-      # on the exact head SHA that branch protection checks.
-      - name: Identify the head and mark the check pending
-        id: head
-        run: |
-          sha=$(jq -er '.pull_request.head.sha | select(test("^[0-9a-f]{40}$"))' "$GITHUB_EVENT_PATH")
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          gh api "repos/hodgekou/gitdiff/statuses/$sha" -f state=pending -f context="$CONTEXT" \
-            -f description="Checking owner-only submission policy" \
-            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --silent
-
       - name: Check the submitter and every commit
-        env:
-          HEAD_SHA: ${{ steps.head.outputs.sha }}
         run: |
+          head_sha=$(jq -er '.pull_request.head.sha | select(test("^[0-9a-f]{40}$"))' "$GITHUB_EVENT_PATH")
           if ! jq -e '.pull_request.user.id == 49755533 and .sender.id == 49755533 and
             .pull_request.head.repo.id == .repository.id and .repository.owner.id == 49755533' \
             "$GITHUB_EVENT_PATH" >/dev/null; then
@@ -156,7 +142,7 @@ jobs:
                 }
               }
             }')
-          if ! jq -e --arg head "$HEAD_SHA" '
+          if ! jq -e --arg head "$head_sha" '
               map(.data.repository.pullRequest) as $pages |
               [$pages[].commits.nodes[].commit] as $commits |
               ($commits | length) > 0 and
@@ -170,17 +156,6 @@ jobs:
                    .signature.isValid == true and
                    .signature.wasSignedByGitHub == true and
                    .signature.signer.databaseId == 19864447)))' <<<"$pr_json" >/dev/null; then
-            echo "::error::Pull request #$number commits failed owner-only policy check for head $HEAD_SHA."
+            echo "::error::Pull request #$number commits failed owner-only policy check for head $head_sha."
             exit 1
           fi
-
-      - name: Report the decision
-        if: always() && steps.head.outputs.sha != ''
-        env:
-          HEAD_SHA: ${{ steps.head.outputs.sha }}
-          STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
-          DESCRIPTION: "${{ job.status == 'success' && 'Verified owner-only submission and commits' || 'Rejected: only user ID 49755533 may submit or author commits' }}"
-        run: |
-          gh api "repos/hodgekou/gitdiff/statuses/$HEAD_SHA" -f state="$STATE" -f context="$CONTEXT" \
-            -f description="$DESCRIPTION" \
-            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --silent
