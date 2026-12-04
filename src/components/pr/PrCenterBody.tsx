@@ -4,7 +4,7 @@ import { AlertCircle, ArrowRight, CloudDownload, ExternalLink, RefreshCw } from 
 import { openLink } from "../../api/links";
 import { useRepos } from "../../store/repo";
 import { usePrStore } from "../../store/pr";
-import DiffView from "../DiffView";
+import DiffView, { type ZenControls } from "../DiffView";
 import CommitGraph from "../CommitGraph";
 import { useT } from "../../i18n";
 import { m } from "../../i18n/locales/pr";
@@ -16,11 +16,12 @@ export default function PrCenterBody({
   root,
   number,
   center,
+  ...zenControls
 }: {
   root: string;
   number: number;
   center: "graph" | "diff" | undefined;
-}) {
+} & ZenControls) {
   const t = useT(m);
   const repoPr = usePrStore((s) => s.byRepo[root]);
   const fetchPr = usePrStore((s) => s.fetchPr);
@@ -119,7 +120,7 @@ export default function PrCenterBody({
         </div>
       )}
       <div key={number} className="pr-diff-enter">
-        {center === "diff" ? <DiffView /> : <CommitGraph />}
+        {center === "diff" ? <DiffView {...zenControls} /> : <CommitGraph />}
       </div>
     </div>
   );

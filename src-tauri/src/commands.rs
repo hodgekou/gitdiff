@@ -653,12 +653,15 @@ pub async fn init_repo(path: String) -> CmdResult<()> {
     .await
 }
 
+/// Clone into `<parent>/<name>`. `on_progress` gets git's progress lines ("Receiving
+/// objects:  45% (…)"), at most about ten a second plus every line that finishes a phase.
 #[tauri::command]
 pub async fn clone_repo(
     url: String,
     parent: String,
     name: String,
     ssh_alias: Option<String>,
+    on_progress: tauri::ipc::Channel<String>,
 ) -> CmdResult<String> {
     blocking(move || {
         let _tx = git::try_enter_git_op()?;
@@ -684,7 +687,16 @@ pub async fn clone_repo(
         if target.exists() {
             return Err(format!("目标目录已存在：{}", target.display()));
         }
-        redact_result(git::run_verbose(&parent, &["clone", "--", &url, &name]))?;
+        let args = ["clone", "--progress", "--", &url, &name];
+        let mut last: Option<std::time::Instant> = None;
+        let send = move |line: &str| {
+            let due = last.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(100));
+            if due || line.ends_with("done.") {
+                last = Some(std::time::Instant::now());
+                let _ = on_progress.send(redact_credentials(line));
+            }
+        };
+        redact_result(git::run_verbose_progress(&parent, &args, Box::new(send)))?;
         Ok(target.to_string_lossy().into_owned())
     })
     .await
@@ -2200,9 +2212,12 @@ pub enum Action {
         sha: String,
         message: String,
     },
+    /// `push_url`: a separate push URL (pushurl); None / empty = push to `url`.
     AddRemote {
         name: String,
         url: String,
+        #[serde(default)]
+        push_url: Option<String>,
     },
     /// Rename and / or change the URLs of a remote. `url` / `push_url`: None = leave
     /// as is; an empty `push_url` removes the separate push URL.
@@ -2842,14 +2857,29 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
                 let m = v::message(&message)?;
                 git::run_verbose(r, &["stash", "store", "-m", &m, &s])
             }
-            Action::AddRemote { name, url } => {
+            Action::AddRemote { name, url, push_url } => {
                 let n = v::remote(name.trim())?;
                 let u = v::clone_url(&url)?;
+                // Same as the pull URL = no separate push URL (git pushes to `url` anyway).
+                let p = push_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty() && *p != u)
+                    .map(v::clone_url)
+                    .transpose()?;
                 if let Some(other) = remote_name_clash(r, &n, None)? {
                     return Err(format!("remote {other} 已存在"));
                 }
                 git::run_verbose(r, &["remote", "add", &n, &u])
-                    .map_err(|e| redact_credentials(&e))
+                    .map_err(|e| redact_credentials(&e))?;
+                if let Some(p) = p {
+                    // Never leave a half-added remote that pushes somewhere the user didn't ask for.
+                    if let Err(e) = git::run_verbose(r, &["remote", "set-url", "--push", &n, &p]) {
+                        let _ = git::run_verbose(r, &["remote", "remove", &n]);
+                        return Err(redact_credentials(&e));
+                    }
+                }
+                Ok(String::new())
             }
             Action::EditRemote { name, new_name, url, push_url } => {
                 edit_remote(r, &name, &new_name, url.as_deref(), push_url.as_deref())

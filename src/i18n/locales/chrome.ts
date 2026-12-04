@@ -59,6 +59,11 @@ export const m = defineMessages({
     cloneTarget: "将克隆到：{path}",
     cloneCancel: "取消",
     cloneCloning: "正在克隆…",
+    cloneConnecting: "正在连接远程仓库…",
+    clonePhaseRemote: "远程仓库正在准备数据",
+    clonePhaseReceiving: "下载对象",
+    clonePhaseResolving: "处理差异",
+    clonePhaseCheckout: "检出文件",
     cloneSubmit: "克隆",
 
     // Tab bar
@@ -174,6 +179,11 @@ export const m = defineMessages({
     cloneTarget: "Will clone to: {path}",
     cloneCancel: "Cancel",
     cloneCloning: "Cloning…",
+    cloneConnecting: "Connecting to the remote…",
+    clonePhaseRemote: "Remote is preparing data",
+    clonePhaseReceiving: "Receiving objects",
+    clonePhaseResolving: "Resolving deltas",
+    clonePhaseCheckout: "Checking out files",
     cloneSubmit: "Clone",
 
     tabClose: "Close",

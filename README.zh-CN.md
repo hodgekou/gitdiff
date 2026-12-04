@@ -10,6 +10,12 @@
 
 GitDiff 是一个快速的桌面 Git 客户端，支持 **macOS** 和 **Windows**。提交历史以只有横线和竖线的提交图展示；改动可以并排或单栏查看，并按整个文件、按块或只按选中的行暂存。同一仓库的多个工作树（worktree）可以分别在标签页中打开，方便同时处理不同分支。每个标签页都带一个内置终端，界面支持简体中文和英文。
 
+> AI 很强大，但是出现事故，公司会让你滚蛋，而不是 AI。
+>
+> AI is powerful, but when something goes wrong, it’s you the company fires, not the AI.
+>
+> AI は強力だ。でも事故が起きたとき、会社がクビにするのは AI ではなく、あなただ。
+
 [项目主页](https://hodgekou.github.io/gitdiff/zh-CN.html) · [在 macOS 上安装](#macos) · [在 Windows 上安装](#windows)
 
 ![深色主题下的 GitDiff：侧边栏列出分支、远程、贮藏和标签，中间是包含多条分支与合并的正交提交图，右侧是一个合并提交的详情](docs/screenshots/graph-dark.png)

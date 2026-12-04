@@ -30,6 +30,8 @@ h1 em { color: var(--green); font-weight: 400; }
 :lang(zh-CN) h1 { line-height: 1.12; }
 :lang(zh-CN) h1 em { font-style: normal; }
 .lead { max-width: 480px; margin: 22px 0 28px; color: var(--muted); font-size: 18px; }
+.motto { max-width: 480px; margin: -8px 0 28px; padding-left: 14px; border-left: 3px solid var(--green); font-size: 14px; }
+.motto p + p { margin-top: 4px; color: var(--muted); }
 .primary { background: var(--green); color: white; border-radius: 7px; padding: 12px 19px; }
 .primary:hover { background: #124c39; color: white; }
 .diagram {
