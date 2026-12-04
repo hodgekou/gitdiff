@@ -12,6 +12,7 @@ import { gitInstallHint, useSystem } from "../store/system";
 import { basename } from "../lib/format";
 import { isImeKey } from "../lib/keys";
 import { defaultCloneHost, effectiveCloneUrl, parseGithubCloneInput, statusText, visibleSshHosts } from "../lib/sshView";
+import { parseCloneProgress, type CloneProgress } from "../lib/cloneProgress";
 import { MIN_GIT } from "../lib/version";
 import { Modal } from "./SettingsDialog";
 import { toast } from "./ui";
@@ -275,6 +276,38 @@ export default function Welcome() {
   );
 }
 
+const PHASE_LABEL = {
+  remote: "clonePhaseRemote",
+  receiving: "clonePhaseReceiving",
+  resolving: "clonePhaseResolving",
+  checkout: "clonePhaseCheckout",
+} as const;
+
+/** Bar + "Receiving objects 45% · 12.34 MiB | 3.10 MiB/s"; moving stripe until git gives a percentage. */
+function CloneProgressBar({ progress }: { progress: CloneProgress | null }) {
+  const t = useT(m);
+  const overall = progress?.overall ?? null;
+  const text = progress
+    ? [t(PHASE_LABEL[progress.phase]) + (progress.percent !== null ? ` ${progress.percent}%` : ""), progress.detail].filter(Boolean).join(" · ")
+    : t("cloneConnecting");
+  return (
+    <div className="clone-progress">
+      <div
+        className={`clone-progress-track${overall === null ? " indeterminate" : ""}`}
+        role="progressbar"
+        aria-label={t("cloneCloning")}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={overall ?? undefined}
+        aria-valuetext={text}
+      >
+        <i style={overall !== null ? { width: `${overall}%` } : undefined} />
+      </div>
+      <div className="faint small ellipsis" title={text}>{text}</div>
+    </div>
+  );
+}
+
 function CloneDialog({ onClose }: { onClose: () => void }) {
   const [url, setUrl] = useState("");
   const [parent, setParent] = useState(loadParent);
@@ -282,6 +315,7 @@ function CloneDialog({ onClose }: { onClose: () => void }) {
   const [nameTouched, setNameTouched] = useState(false);
   const [pickedAlias, setPickedAlias] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<CloneProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const urlRef = useRef<HTMLInputElement>(null);
   const t = useT(m);
@@ -324,9 +358,14 @@ function CloneDialog({ onClose }: { onClose: () => void }) {
     if (!parent) return setError(m.t("cloneErrNoParent"));
     if (!validFolderName(n)) return setError(m.t("cloneErrBadName"));
     setError(null);
+    setProgress(null);
     setBusy(true);
+    const onProgress = (line: string) => {
+      const p = parseCloneProgress(line);
+      if (p) setProgress(p);
+    };
     try {
-      const path = await trackGlobalGitOp(m.t("cloneTitle"), () => git.cloneRepo(u, parent, n, sshAliasForClone));
+      const path = await trackGlobalGitOp(m.t("cloneTitle"), () => git.cloneRepo(u, parent, n, sshAliasForClone, onProgress));
       saveParent(parent);
       toast.ok(m.t("cloneDone", { name: n }));
       onClose();
@@ -420,6 +459,7 @@ function CloneDialog({ onClose }: { onClose: () => void }) {
           />
         </label>
         {target && <div className="faint small ellipsis" title={target}>{t("cloneTarget", { path: target })}</div>}
+        {busy && <CloneProgressBar progress={progress} />}
         {error && <div className="dialog-error gd-pre">{error}</div>}
         <div className="dialog-buttons">
           <button className="btn" disabled={busy} onClick={close}>{t("cloneCancel")}</button>

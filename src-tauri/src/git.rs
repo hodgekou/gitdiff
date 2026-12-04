@@ -880,6 +880,57 @@ fn exec_inner_with_gate(
     max_stdout: Option<usize>,
     gate: &AdmissionGate,
 ) -> Result<(Output, bool), String> {
+    exec_inner_full(cwd, args, stdin, spec, extra_env, max_stdout, gate, None)
+}
+
+/// Called with each stderr line as git writes it: a progress line ends in `\r` and is
+/// rewritten in place, so `\r` ends a line here as well as `\n`.
+pub type StderrLines = Box<dyn FnMut(&str) + Send>;
+
+/// Like `drain_capped`, also handing each line to `on_line`.
+fn drain_capped_lines(r: impl Read, max: usize, mut on_line: StderrLines) -> (Vec<u8>, bool) {
+    struct Tee<R, F> {
+        inner: R,
+        pending: Vec<u8>,
+        on_line: F,
+    }
+    impl<R: Read, F: FnMut(&str)> Read for Tee<R, F> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            for &b in &buf[..n] {
+                if b == b'\r' || b == b'\n' {
+                    if !self.pending.is_empty() {
+                        (self.on_line)(&String::from_utf8_lossy(&self.pending));
+                        self.pending.clear();
+                    }
+                } else if self.pending.len() < 4096 {
+                    self.pending.push(b);
+                }
+            }
+            Ok(n)
+        }
+    }
+    drain_capped(
+        Tee {
+            inner: r,
+            pending: Vec::new(),
+            on_line: |l: &str| on_line(l),
+        },
+        max,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_inner_full(
+    cwd: &Path,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    spec: Pathspec,
+    extra_env: &[(&str, &str)],
+    max_stdout: Option<usize>,
+    gate: &AdmissionGate,
+    on_stderr: Option<StderrLines>,
+) -> Result<(Output, bool), String> {
     let _active_op = if is_mutating_or_network(args) {
         Some(gate.try_enter_git_op()?)
     } else {
@@ -930,7 +981,10 @@ fn exec_inner_with_gate(
     // stderr on its own thread, so neither pipe can fill up and block git while we
     // wait on the other.
     let err_pipe = child.stderr.take().ok_or("failed to open stderr")?;
-    let err_reader = std::thread::spawn(move || drain_capped(err_pipe, MAX_STDERR));
+    let err_reader = std::thread::spawn(move || match on_stderr {
+        Some(f) => drain_capped_lines(err_pipe, MAX_STDERR, f),
+        None => drain_capped(err_pipe, MAX_STDERR),
+    });
     let mut out_pipe = child.stdout.take().ok_or("failed to open stdout")?;
     let mut stdout = Vec::new();
     let read = match max_stdout {
@@ -1155,6 +1209,43 @@ pub fn run_verbose(cwd: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// `run_verbose` that also hands each stderr line to `on_line` while git runs (pass
+/// `--progress` for transfer progress). Progress lines rewritten in place with `\r` are
+/// collapsed to their last state in the returned text, as a terminal would show them.
+pub fn run_verbose_progress(
+    cwd: &Path,
+    args: &[&str],
+    on_line: StderrLines,
+) -> Result<String, String> {
+    let (out, _) = exec_inner_full(
+        cwd,
+        args,
+        None,
+        Pathspec::Default,
+        &[],
+        None,
+        &GIT_GATE,
+        Some(on_line),
+    )?;
+    let out = Output {
+        stderr: collapse_cr(&out.stderr),
+        ..out
+    };
+    if out.code == 0 {
+        Ok(out.message())
+    } else {
+        Err(out.message())
+    }
+}
+
+/// Keep what a terminal would show of text with `\r` rewrites: the last part of each line.
+fn collapse_cr(s: &str) -> String {
+    s.split('\n')
+        .map(|l| l.trim_end_matches('\r').rsplit('\r').next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// `run_verbose` with literal pathspecs.
 pub fn run_verbose_literal(cwd: &Path, args: &[&str]) -> Result<String, String> {
     let out = exec_literal(cwd, args, None)?;
@@ -1205,6 +1296,30 @@ mod tests {
             Some(19045)
         );
         assert_eq!(parse_ver_build("nope"), None);
+    }
+
+    #[test]
+    fn collapses_progress_rewrites() {
+        assert_eq!(
+            collapse_cr("Cloning into 'x'...\nReceiving objects:  10% (1/10)\rReceiving objects: 100% (10/10), done.\nfatal: boom\n"),
+            "Cloning into 'x'...\nReceiving objects: 100% (10/10), done.\nfatal: boom\n"
+        );
+        assert_eq!(collapse_cr("a\r\nb"), "a\nb");
+    }
+
+    #[test]
+    fn stderr_lines_split_on_cr_and_lf() {
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = seen.clone();
+        let input: &[u8] = b"one\rtwo\r\nthree\npartial";
+        let (kept, dropped) = drain_capped_lines(
+            input,
+            1024,
+            Box::new(move |l| sink.lock().unwrap().push(l.to_string())),
+        );
+        assert_eq!(kept, input);
+        assert!(!dropped);
+        assert_eq!(*seen.lock().unwrap(), ["one", "two", "three"]);
     }
 
     #[test]

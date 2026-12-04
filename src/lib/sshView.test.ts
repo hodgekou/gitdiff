@@ -19,6 +19,7 @@ import {
   otherAccountLogin,
   parseGithubCloneInput,
   parsePushRefusal,
+  remoteHostHint,
   statusText,
   suggestHost,
   suggestedAliases,
@@ -354,4 +355,33 @@ test("parseGithubCloneInput / defaultCloneHost / effectiveCloneUrl support dual 
   assert.deepEqual(gitlab, { kind: "other" });
   assert.equal(defaultCloneHost(okHosts, gitlab), "");
   assert.equal(effectiveCloneUrl("https://gitlab.com/acme/platform.git", "github-work", aliases), "https://gitlab.com/acme/platform.git");
+});
+
+test("remoteHostHint: suggests the SSH alias the repository's other remotes use", () => {
+  const remote = (name: string, url: string, host: string | null, owner: string | null = "o"): RepoRemote => ({
+    name, url, kind: host ? "ssh" : "https", host, owner, repo: owner ? "r" : null,
+  });
+  const origin = remote("origin", "git@work:me/r.git", "work");
+  const up = "git@github.com:AfterShip/r.git";
+
+  // github.com over SSH or HTTPS -> the alias, keeping ".git" as typed
+  assert.deepEqual(remoteHostHint(up, [origin]), { alias: "work", url: "git@work:AfterShip/r.git" });
+  assert.deepEqual(remoteHostHint("https://github.com/AfterShip/r", [origin]), { alias: "work", url: "git@work:AfterShip/r" });
+  assert.deepEqual(remoteHostHint("ssh://git@github.com/AfterShip/r.git", [origin]), { alias: "work", url: "git@work:AfterShip/r.git" });
+
+  // already on the alias (any case), empty, not GitHub, or owner/repo shorthand: nothing
+  assert.equal(remoteHostHint("git@WORK:AfterShip/r.git", [origin]), null);
+  assert.equal(remoteHostHint("", [origin]), null);
+  assert.equal(remoteHostHint("git@gitlab.com:a/b.git", [origin]), null);
+  assert.equal(remoteHostHint("AfterShip/r", [origin]), null);
+
+  // the remote being edited doesn't count, nor do github.com / non-GitHub / HTTPS remotes
+  assert.equal(remoteHostHint(up, [origin], "origin"), null);
+  assert.equal(remoteHostHint("git@work:me/r.git", [remote("upstream", up, "github.com")]), null);
+  assert.equal(remoteHostHint(up, [remote("gl", "git@gitlab:a/b.git", "gitlab", null)]), null);
+  assert.equal(remoteHostHint(up, [remote("h", "https://github.com/o/r", null)]), null);
+
+  // several aliases: ambiguous, no suggestion; the same alias twice is still one
+  assert.equal(remoteHostHint(up, [origin, remote("x", "git@home:me/r.git", "home")]), null);
+  assert.deepEqual(remoteHostHint(up, [origin, remote("x", "git@Work:me/x.git", "Work")])?.alias, "work");
 });

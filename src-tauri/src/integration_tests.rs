@@ -1934,6 +1934,71 @@ fn file_content_caps_blobs() {
 }
 
 #[test]
+fn clone_reports_progress_lines() {
+    let origin = temp_repo("clone-progress-origin");
+    for i in 0..20 {
+        std::fs::write(origin.join(format!("f{i}")), format!("{i}\n")).unwrap();
+    }
+    commit_all(&origin, "base");
+    let parent = temp_repo("clone-progress-parent");
+    let url = format!("file://{}", s(&origin));
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = lines.clone();
+    let out = crate::git::run_verbose_progress(
+        &parent,
+        &["clone", "--progress", "--", &url, "copy"],
+        Box::new(move |l| sink.lock().unwrap().push(l.to_string())),
+    )
+    .unwrap();
+    assert!(parent.join("copy").join("f0").exists());
+    let lines = lines.lock().unwrap();
+    assert!(
+        lines.iter().any(|l| l.starts_with("Receiving objects:")),
+        "{lines:?}"
+    );
+    // the returned text keeps only the final state of each rewritten progress line
+    assert!(!out.contains('\r'), "{out:?}");
+}
+
+#[test]
+fn add_remote_with_push_url() {
+    let dir = temp_repo("remote-add-push");
+    let r = s(&dir);
+    let urls = |name: &str| {
+        serde_json::to_value(block(remote_urls(r.clone(), name.to_string())).unwrap()).unwrap()
+    };
+    let pull = "git@github.com:owner/repo.git";
+    let push = "git@alias:owner/repo.git";
+
+    // a different push URL becomes remote.<name>.pushurl
+    act(
+        &r,
+        serde_json::json!({"type":"addRemote","name":"fork","url":pull,"pushUrl":push}),
+    )
+    .unwrap();
+    assert_eq!(urls("fork")["url"], pull);
+    assert_eq!(urls("fork")["pushUrl"], push);
+
+    // empty or equal to the pull URL: no separate push URL
+    for (name, p) in [("a", ""), ("b", "  "), ("c", pull)] {
+        act(
+            &r,
+            serde_json::json!({"type":"addRemote","name":name,"url":pull,"pushUrl":p}),
+        )
+        .unwrap();
+        assert!(urls(name)["pushUrl"].is_null(), "{name}");
+    }
+
+    // a bad push URL is refused before anything is written
+    assert!(act(
+        &r,
+        serde_json::json!({"type":"addRemote","name":"bad","url":pull,"pushUrl":"ext::sh -c evil"}),
+    )
+    .is_err());
+    assert!(!sh(&dir, &["remote"]).lines().any(|l| l.trim() == "bad"));
+}
+
+#[test]
 fn remotes_can_be_added_edited_and_removed() {
     let origin = temp_repo("remote-crud-origin");
     std::fs::write(origin.join("f"), "1\n").unwrap();

@@ -36,34 +36,25 @@ import "../styles/sidebar.css";
 import "../styles/pr.css";
 
 type SectionKey = "worktrees" | "prs" | "local" | "remote" | "stashes" | "tags" | "submodules";
-const SECTIONS_KEY = "gitdiff.sidebar.sections.v1";
 
-function loadSections(): Partial<Record<SectionKey, boolean>> {
-  try {
-    const raw = localStorage.getItem(SECTIONS_KEY);
-    const v = raw ? JSON.parse(raw) : {};
-    return v && typeof v === "object" ? v : {};
-  } catch {
-    return {};
-  }
-}
-function saveSections(v: Partial<Record<SectionKey, boolean>>) {
-  try {
-    localStorage.setItem(SECTIONS_KEY, JSON.stringify(v));
-  } catch {
-    /* storage unavailable */
-  }
+// Sections used to be opened / closed for all repositories at once and saved here; now every repository starts
+// with all of them collapsed (see PanelMemory). Drop the old value.
+try {
+  localStorage.removeItem("gitdiff.sidebar.sections.v1");
+} catch {
+  /* storage unavailable */
 }
 
-/** Filter text and folded folders, remembered per repo across tab switches (module memory, not persisted). */
-interface PanelMemory { filter: string; folded: Set<string> }
+/** Filter text, open sections and folded folders, remembered per repo across tab switches (module memory, not
+ *  persisted): a repository opened in a new tab, or after a restart, starts with every section collapsed. */
+interface PanelMemory { filter: string; open: Set<SectionKey>; folded: Set<string> }
 const panelMemory = new Map<string, PanelMemory>();
 function memoryOf(root: string): PanelMemory {
   // Forget repos whose tab was closed.
   const open = new Set(useRepos.getState().tabs);
   for (const k of panelMemory.keys()) if (!open.has(k) && k !== root) panelMemory.delete(k);
   let m = panelMemory.get(root);
-  if (!m) panelMemory.set(root, (m = { filter: "", folded: new Set() }));
+  if (!m) panelMemory.set(root, (m = { filter: "", open: new Set(), folded: new Set() }));
   return m;
 }
 
@@ -120,7 +111,7 @@ function Rail({ root, state }: { root: string; state: RepoState | null }) {
     return () => window.removeEventListener(FOCUS_FILTER_EVENT, onFocus);
   }, [set]);
   const expand = (key: SectionKey) => {
-    saveSections({ ...loadSections(), [key]: false });
+    memoryOf(root).open.add(key);
     pendingScroll = key;
     set({ sidebarCollapsed: false });
   };
@@ -189,7 +180,7 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
   const hiddenList = useSettings((s) => s.hiddenRefs[root]);
   // Panel is keyed by root: state starts from this repo's memory and is written back on change.
   const [filter, setFilterState] = useState(() => memoryOf(root).filter);
-  const [sections, setSections] = useState(loadSections);
+  const [sections, setSections] = useState<Set<SectionKey>>(() => memoryOf(root).open);
   const [folded, setFoldedState] = useState<Set<string>>(() => memoryOf(root).folded);
   const setFilter = useCallback(
     (v: string) => {
@@ -267,14 +258,20 @@ function Panel({ root, state }: { root: string; state: RepoState | null }) {
     }, 0);
   }, []);
 
-  const toggleSection = useCallback((k: SectionKey) => {
-    setSections((cur) => {
-      const next = { ...cur, [k]: !cur[k] };
-      saveSections(next);
-      return next;
-    });
-  }, []);
-  const isOpen = (k: SectionKey) => !!needle || !sections[k];
+  const toggleSection = useCallback(
+    (k: SectionKey) => {
+      setSections((cur) => {
+        const next = new Set(cur);
+        if (next.has(k)) next.delete(k);
+        else next.add(k);
+        memoryOf(root).open = next;
+        return next;
+      });
+    },
+    [root],
+  );
+  // While filtering every section is open, so matches are never hidden.
+  const isOpen = (k: SectionKey) => !!needle || sections.has(k);
   const toggleFolder = useCallback(
     (key: string) => {
       setFoldedState((cur) => {
