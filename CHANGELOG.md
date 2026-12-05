@@ -4,6 +4,10 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- **Delete branch** offers to delete the branch's remote branch too. The option is on by default when the remote branch points at the same commit as the local branch; when the remote branch has other commits, it stays off and says those commits would be lost. Deleting the remote branch can't be undone.
+
 ## [0.8.0] - 2026-12-04
 
 ### Changed
