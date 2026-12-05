@@ -1,7 +1,7 @@
 // Settings dialog navigation + field parsing (pure: no React / Tauri, unit-tested).
 
 /** Pages of the settings dialog, in nav order. */
-export const SETTINGS_PAGES = ["general", "appearance", "terminal", "editors", "fileTypes", "ssh", "security", "cli", "shortcuts", "about"] as const;
+export const SETTINGS_PAGES = ["general", "appearance", "terminal", "editors", "fileTypes", "ssh", "github", "security", "cli", "shortcuts", "about"] as const;
 export type SettingsPage = (typeof SETTINGS_PAGES)[number];
 
 const isPage = (v: string): v is SettingsPage => (SETTINGS_PAGES as readonly string[]).includes(v);

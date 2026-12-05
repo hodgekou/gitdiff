@@ -40,7 +40,7 @@ GitDiff 是一个快速的桌面 Git 客户端，支持 **macOS** 和 **Windows*
 
 ### 在本地审查 PR
 
-侧边栏的 **Pull Requests** 列出仓库的 GitHub PR（装了 `gh` 时通过 `gh`，否则用 GitHub 公开 API）。点开一个 PR，GitDiff 把它拉取到本地，用 diff、全文、追溯和文件历史审查，离线也能看。
+侧边栏的 **Pull Requests** 通过 `gh` 列出仓库的 GitHub PR，使用这个仓库绑定的 gh 账号（自动选择或手动指定，不改动 gh 自己的默认账号）；fork 仓库可以在主项目和 fork 的 PR 之间切换。没装 `gh` 时，公开仓库用 GitHub 公开 API 列出。点开一个 PR，GitDiff 把它拉取到本地，用 diff、全文、追溯和文件历史审查，离线也能看。
 
 - 按类型筛选文件（源码、测试、Mock、生成文件、配置、文档），也可以按扩展名或 glob 筛选。规则可以全局设置，也可以按项目设置。
 - 逐个文件标记已看，面板上显示审查进度。

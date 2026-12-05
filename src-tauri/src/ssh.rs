@@ -3,7 +3,7 @@
 //! as, adding a new one, small fixes (key permissions, port 443, Windows ssh-agent) and
 //! pointing a repository's remote at one.
 //!
-//! GitDiff stores nothing about accounts and creates no files of its own; everything is
+//! This module stores nothing about accounts and creates no files of its own; everything is
 //! read live (config parsed here, aliases resolved with `ssh -G`, identified with
 //! `ssh -T -o BatchMode=yes git@<alias>` → "Hi <login>!" on stderr). Only user-confirmed
 //! writes happen: a new key pair (generated in-process with `ssh-key`, so a passphrase
@@ -2125,6 +2125,16 @@ fn config_values(dir: &Path, key: &str, local: bool) -> Result<Vec<String>, Stri
         1 => Ok(Vec::new()),
         _ => Err(crate::commands::redact_credentials(&out.message())),
     }
+}
+
+/// The GitHub login SSH alias `alias` authenticated as in the last SSH check, if any. Reads the
+/// cache only: never probes.
+pub(crate) fn cached_login(alias: &str) -> Option<String> {
+    cached(None)?
+        .hosts
+        .into_iter()
+        .find(|h| h.alias == alias)?
+        .login
 }
 
 /// Remotes of `dir` that push over SSH to a GitHub repository owned by the login of their

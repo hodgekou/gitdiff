@@ -119,7 +119,7 @@ pub fn github_slug(url: &str) -> Option<&str> {
     (valid(owner) && valid(repo)).then_some(rest)
 }
 
-fn find_gh() -> Option<PathBuf> {
+pub(crate) fn find_gh() -> Option<PathBuf> {
     if let Some(p) = env::find_executable("gh") {
         return Some(p);
     }

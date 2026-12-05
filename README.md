@@ -40,7 +40,7 @@ Switch between **side by side** and **unified**, and between **changes only** an
 
 ### Review pull requests locally
 
-The **Pull Requests** section of the sidebar lists the repository’s GitHub pull requests (through `gh` when it’s installed, otherwise the public GitHub API). Open one and GitDiff fetches it, so you review it with diff, full file, blame and file history, offline too.
+The **Pull Requests** section of the sidebar lists the repository’s GitHub pull requests through `gh`, as the gh account bound to that repository (chosen automatically or by hand, without changing gh’s own active account); for a fork it switches between the parent’s and the fork’s pull requests. Without `gh`, public repositories are listed through the public GitHub API. Open one and GitDiff fetches it, so you review it with diff, full file, blame and file history, offline too.
 
 - Filter files by type (source, test, mock, generated, config, docs), by extension or by glob. Rules can be set globally or per project.
 - Mark files as viewed; the panel shows how far you are.

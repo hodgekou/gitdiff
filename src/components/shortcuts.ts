@@ -78,7 +78,7 @@ export const SHORTCUTS: ShortcutDef[] = [
 // ---------------------------------------------------------------- overlays (settings / shortcut help)
 export type Overlay = "settings" | "shortcuts" | null;
 /** Settings page to show when the dialog opens, or to switch to when it is already open. */
-export type SettingsSection = "general" | "editors" | "ssh" | "about";
+export type SettingsSection = "general" | "editors" | "ssh" | "github" | "about";
 interface OverlayStore {
   overlay: Overlay;
   section: SettingsSection | null;

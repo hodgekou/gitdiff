@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { parseSettings, type Settings } from "../lib/settingsSchema";
 import type { CustomEditor } from "../api/editors";
 import type { PrFilterConfig } from "../lib/prFilter";
+import type { AccountBinding, PrTargetPref } from "../lib/ghAccount";
 
 export type { Theme, DiffMode, DiffLayout, DiffRange, PullMode, Columns, Settings } from "../lib/settingsSchema";
 
@@ -35,6 +36,10 @@ interface SettingsStore extends Settings {
   setCleanupSkips: (repo: string, names: string[]) => void;
   /** null: pick the base automatically again */
   setCleanupBase: (repo: string, ref: string | null) => void;
+  /** gh account of a repository (repoKey); null forgets it */
+  setGhAccount: (key: string, binding: AccountBinding | null) => void;
+  /** parent / fork pull requests of a repository (familyKey) */
+  setPrTarget: (repo: string, pref: PrTargetPref) => void;
 }
 
 export const useSettings = create<SettingsStore>((set, get) => ({
@@ -77,6 +82,16 @@ export const useSettings = create<SettingsStore>((set, get) => ({
     const { [repo]: _old, ...rest } = get().cleanupBase;
     set({ cleanupBase: ref ? { ...rest, [repo]: ref } : rest });
   },
+  setGhAccount: (key, binding) => {
+    const { [key]: old, ...rest } = get().ghAccounts;
+    if (!binding && !old) return;
+    if (binding && old && old.login === binding.login && old.manual === binding.manual) return;
+    set({ ghAccounts: binding ? { ...rest, [key]: binding } : rest });
+  },
+  setPrTarget: (repo, pref) => {
+    if (get().prTargets[repo] === pref) return;
+    set({ prTargets: { ...get().prTargets, [repo]: pref } });
+  },
   setPrFilterProject: (root, cfg) => {
     const cur = get().prFilterProjects;
     if (!cfg) {
@@ -92,7 +107,7 @@ function save() {
   try {
     const {
       set: _a, addRecent: _b, setHidden: _c, trustRepo: _d, setRepoEditor: _e, saveCustomEditor: _f, removeCustomEditor: _g, setPrFilterGlobal: _h, setPrFilterProject: _i,
-      setCleanupSkips: _j, setCleanupBase: _k, ...data
+      setCleanupSkips: _j, setCleanupBase: _k, setGhAccount: _l, setPrTarget: _m, ...data
     } = useSettings.getState();
     localStorage.setItem(KEY, JSON.stringify(data));
   } catch {

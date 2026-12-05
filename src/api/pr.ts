@@ -1,11 +1,40 @@
 // Typed wrappers around src-tauri/src/pr.rs, with a public GitHub API fallback when `gh` is unavailable.
 import { invoke } from "@tauri-apps/api/core";
+import type { GhError } from "./gh";
 
+/** The pull request repository currently shown and the local remote that fetches from it ("" = none). */
 export interface PrRemote {
   remote: string;
   owner: string;
   repo: string;
   host: string;
+}
+
+/** A remote of the clone that points at a github.com repository (pr_context). */
+export interface PrContextRemote {
+  name: string;
+  owner: string;
+  repo: string;
+  /** login of the remote's SSH alias, from the cached SSH check only */
+  sshLogin: string | null;
+}
+
+export interface PrContext {
+  remotes: PrContextRemote[];
+  /** which repository this clone is: origin, else remote.pushDefault, else gh's order */
+  anchor: string | null;
+  /** the remote earlier versions listed (gh's order); used when the repository can't be looked up */
+  legacy: string | null;
+}
+
+export interface RepoId {
+  owner: string;
+  repo: string;
+}
+
+export interface RepoMeta extends RepoId {
+  fork: boolean;
+  parent: RepoId | null;
 }
 
 export interface PrReviewer {
@@ -42,11 +71,11 @@ export interface PullRequest {
   checks: PrCheck[];
 }
 
-export interface PrListResult {
-  source: "gh" | "api" | "none";
-  remote: PrRemote | null;
+/** pr_list (gh) result: `error` = nothing could be read; `mergedError` = open PRs only. */
+export interface GhPrList {
   prs: PullRequest[];
-  error: string | null;
+  error: GhError | null;
+  mergedError: GhError | null;
 }
 
 export interface PrCommit {
@@ -90,8 +119,8 @@ interface GithubApiPr {
   html_url?: string;
 }
 
-async function fetchPublicGithubPrs(remote: PrRemote): Promise<PullRequest[]> {
-  if (remote.host.toLowerCase() !== "github.com") return [];
+/** Public pull requests of github.com/owner/repo through the anonymous REST API (no gh needed). */
+export async function fetchPublicGithubPrs(remote: RepoId): Promise<PullRequest[]> {
   const base = `https://api.github.com/repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.repo)}/pulls`;
   const headers = { Accept: "application/vnd.github+json" };
   // Query open and closed separately so 50 newer merged/closed PRs never hide older open PRs.
@@ -134,24 +163,27 @@ async function fetchPublicGithubPrs(remote: PrRemote): Promise<PullRequest[]> {
 }
 
 export const prApi = {
-  /** `gh` first; if it is unavailable or unauthenticated, the public github.com API. */
-  async list(repo: string, state: "open" | "closed" | "all" = "all"): Promise<PrListResult> {
-    const res = await invoke<PrListResult>("pr_list", { repo, state });
-    if (res.source === "gh" || !res.remote || res.remote.host.toLowerCase() !== "github.com") return res;
-    try {
-      const prs = await fetchPublicGithubPrs(res.remote);
-      return { source: "api", remote: res.remote, prs, error: null };
-    } catch (e) {
-      return {
-        source: "none",
-        remote: res.remote,
-        prs: [],
-        error: res.error ?? (e instanceof Error ? e.message : String(e)),
-      };
-    }
-  },
-  fetch: (repo: string, remote: string, number: number, baseRef: string, baseShaHint?: string | null) =>
-    invoke<PrLocalDiff>("pr_fetch", { repo, remote, number, baseRef, baseShaHint: baseShaHint ?? null }),
+  context: (repo: string) => invoke<PrContext>("pr_context", { repo }),
+  repoMeta: (owner: string, repo: string, account: string | null) =>
+    invoke<{ meta: RepoMeta | null; error: GhError | null }>("pr_repo_meta", { owner, repo, account }),
+  /** Through gh as `account` (null: gh's active account). */
+  list: (owner: string, repo: string, account: string | null, state: "open" | "closed" | "all" = "all") =>
+    invoke<GhPrList>("pr_list", { owner, repo, account, state }),
+  /** null when `account` can read the repository's pull requests. */
+  probe: (owner: string, repo: string, account: string) => invoke<GhError | null>("pr_probe", { owner, repo, account }),
+  /** Remote to use for owner/repo: an existing one, or a new `upstream` built from remote `from`. */
+  addRemote: (repo: string, owner: string, repoName: string, from: string) =>
+    invoke<string>("pr_add_remote", { repo, owner, repoName, from }),
+  fetch: (repo: string, target: PrRemote, number: number, baseRef: string, baseShaHint?: string | null) =>
+    invoke<PrLocalDiff>("pr_fetch", {
+      repo,
+      remote: target.remote,
+      owner: target.owner,
+      repoName: target.repo,
+      number,
+      baseRef,
+      baseShaHint: baseShaHint ?? null,
+    }),
   commitFiles: (repo: string, sha: string) =>
     invoke<PrFileChange[]>("pr_commit_files", { repo, sha }),
 };
