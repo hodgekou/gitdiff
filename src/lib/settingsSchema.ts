@@ -74,6 +74,12 @@ export interface Settings {
   prFilterGlobal: PrFilterConfig;
   /** repo root -> project-specific PR file type filter override (absent = inherit global) */
   prFilterProjects: Record<string, PrFilterConfig>;
+  /** repository (familyKey: its shared git dir) -> branch names skipped by branch cleanup; absent = DEFAULT_SKIPS */
+  cleanupSkips: Record<string, string[]>;
+  /** repository (familyKey) -> full ref of the base branch chosen in branch cleanup; absent = automatic */
+  cleanupBase: Record<string, string>;
+  /** branch cleanup's "last commit older than" period, as last chosen */
+  cleanupPeriod: "3d" | "1w" | "1m" | "3m";
   /** this app's own GitHub repo was starred via one-click `gh` star */
   starredSelf: boolean;
   /** check for updates and pre-download them in the background */
@@ -115,6 +121,9 @@ export const DEFAULTS: Settings = {
   customEditors: [],
   prFilterGlobal: clonePrFilterConfig(DEFAULT_PR_FILTER_CONFIG),
   prFilterProjects: {},
+  cleanupSkips: {},
+  cleanupBase: {},
+  cleanupPeriod: "3m",
   starredSelf: false,
   autoUpdate: true,
 };
@@ -215,6 +224,19 @@ export function migrateSettings(raw: unknown): Settings {
       if (root) prFilterProjects[root] = sanitizePrFilterConfig(cfg);
     }
   }
+  const cleanupSkips: Record<string, string[]> = {};
+  if (isObj(p.cleanupSkips)) {
+    for (const [repo, list] of Object.entries(p.cleanupSkips).slice(0, 10_000)) {
+      // an empty list is kept: the user unskipped every default
+      if (repo && Array.isArray(list)) cleanupSkips[repo] = strList(list, 10_000);
+    }
+  }
+  const cleanupBase: Record<string, string> = {};
+  if (isObj(p.cleanupBase)) {
+    for (const [repo, ref] of Object.entries(p.cleanupBase).slice(0, 10_000)) {
+      if (repo && typeof ref === "string" && /^refs\/(heads|remotes)\/./.test(ref) && ref.length <= 1024) cleanupBase[repo] = ref;
+    }
+  }
   return {
     theme: oneOf(p.theme, ["system", "light", "dark"], d.theme),
     language: oneOf(p.language, ["system", "zh-CN", "en"], d.language),
@@ -259,6 +281,9 @@ export function migrateSettings(raw: unknown): Settings {
     customEditors,
     prFilterGlobal: sanitizePrFilterConfig(p.prFilterGlobal),
     prFilterProjects,
+    cleanupSkips,
+    cleanupBase,
+    cleanupPeriod: (["3d", "1w", "1m", "3m"] as const).find((x) => x === p.cleanupPeriod) ?? d.cleanupPeriod,
     starredSelf: bool(p.starredSelf, d.starredSelf),
     autoUpdate: bool(p.autoUpdate, d.autoUpdate),
   };

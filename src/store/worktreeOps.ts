@@ -3,6 +3,7 @@
 // Every worktree is its own tab (store/repo.ts), so "switching" is opening or activating a tab and
 // never changes what another tab shows. Closing a tab keeps the worktree; removing a worktree closes
 // its tab.
+import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import { git, errMsg, type RefInfo, type WorktreeInfo } from "../api/git";
 import { repos, useRepos } from "./repo";
 import * as ops from "./ops";
@@ -60,6 +61,17 @@ export async function goToWorktree(root: string, wt: WorktreeInfo): Promise<void
 }
 
 // --- add
+/** Native folder picker for a new worktree's folder (an empty or new one), opened at `near`. */
+async function pickWorktreeFolder(near: string): Promise<string | null> {
+  try {
+    const r = await openFolder({ directory: true, multiple: false, canCreateDirectories: true, title: m.t("addPathPickTitle"), defaultPath: near || undefined });
+    return typeof r === "string" ? r : null;
+  } catch (e) {
+    toast.error(errMsg(e));
+    return null;
+  }
+}
+
 const BAD_BRANCH = /[\s~^:?*[\\]|\.\.|@\{|^[-/.]|[/.]$|\.lock$/;
 
 /**
@@ -81,7 +93,13 @@ export async function addWorktree(root: string, from: { branch?: RefInfo; sha?: 
     message: existing ? undefined : mainRoot ? m.t("addPathHint", { path: pathFor(m.t("addBranchPlaceholder")) }) : undefined,
     fields: [
       ...(existing ? [] : [{ key: "branch", label: m.t(from.sha ? "addBranchOptionalLabel" : "addBranchLabel", { start: startLabel }), placeholder: m.t("addBranchPlaceholder") }]),
-      { key: "path", label: m.t("addPathLabel"), initial: existing ? pathFor(existing.name) : "" },
+      {
+        key: "path",
+        label: m.t("addPathLabel"),
+        initial: existing ? pathFor(existing.name) : "",
+        placeholder: m.t("addPathPlaceholder"),
+        browse: { label: m.t("addPathBrowse"), pick: (cur: string) => pickWorktreeFolder(cur.trim() || (mainRoot ? `${mainRoot}.worktrees` : mainRoot ?? "")) },
+      },
     ],
     checks: [{ key: "open", label: m.t("addOpenAfter"), initial: true }],
     okText: common.t("create"),

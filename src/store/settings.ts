@@ -31,6 +31,10 @@ interface SettingsStore extends Settings {
   setPrFilterGlobal: (cfg: PrFilterConfig) => void;
   /** null: inherit the global PR file filter */
   setPrFilterProject: (root: string, cfg: PrFilterConfig | null) => void;
+  /** the branch names branch cleanup skips in a repository (familyKey) */
+  setCleanupSkips: (repo: string, names: string[]) => void;
+  /** null: pick the base automatically again */
+  setCleanupBase: (repo: string, ref: string | null) => void;
 }
 
 export const useSettings = create<SettingsStore>((set, get) => ({
@@ -68,6 +72,11 @@ export const useSettings = create<SettingsStore>((set, get) => ({
     });
   },
   setPrFilterGlobal: (cfg) => set({ prFilterGlobal: cfg }),
+  setCleanupSkips: (repo, names) => set({ cleanupSkips: { ...get().cleanupSkips, [repo]: [...new Set(names)] } }),
+  setCleanupBase: (repo, ref) => {
+    const { [repo]: _old, ...rest } = get().cleanupBase;
+    set({ cleanupBase: ref ? { ...rest, [repo]: ref } : rest });
+  },
   setPrFilterProject: (root, cfg) => {
     const cur = get().prFilterProjects;
     if (!cfg) {
@@ -82,7 +91,8 @@ export const useSettings = create<SettingsStore>((set, get) => ({
 function save() {
   try {
     const {
-      set: _a, addRecent: _b, setHidden: _c, trustRepo: _d, setRepoEditor: _e, saveCustomEditor: _f, removeCustomEditor: _g, setPrFilterGlobal: _h, setPrFilterProject: _i, ...data
+      set: _a, addRecent: _b, setHidden: _c, trustRepo: _d, setRepoEditor: _e, saveCustomEditor: _f, removeCustomEditor: _g, setPrFilterGlobal: _h, setPrFilterProject: _i,
+      setCleanupSkips: _j, setCleanupBase: _k, ...data
     } = useSettings.getState();
     localStorage.setItem(KEY, JSON.stringify(data));
   } catch {

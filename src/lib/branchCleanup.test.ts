@@ -1,7 +1,27 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { CleanupBranch, CleanupScan, MergeKind } from "../api/git";
-import { ageSince, classify, contentOnly, defaultSelection, groupByRemote, monthsSince, ownRemote, remoteCopy, shortName, staleCutoff, type CleanupContext } from "./branchCleanup.ts";
+import type { CleanupBranch, CleanupScan, MergeKind, WorktreeCheck } from "../api/git";
+import {
+  ageSince,
+  classify,
+  contentOnly,
+  DEFAULT_SKIPS,
+  defaultSelection,
+  groupByRemote,
+  isProtected,
+  monthsSince,
+  ownRemote,
+  remoteCopy,
+  detachedRisk,
+  followsBranch,
+  removableCheck,
+  shortName,
+  staleCutoff,
+  worktreeContext,
+  worktreeKey,
+  worktreeRows,
+  type CleanupContext,
+} from "./branchCleanup.ts";
 
 const now = new Date(2026, 11, 2, 12); // 2026-12-02
 const day = (y: number, m: number, d: number) => Math.floor(new Date(y, m - 1, d, 12).getTime() / 1000);
@@ -30,7 +50,10 @@ const scan: CleanupScan = {
   contentRemotes: ["origin"],
   allRemotes: true,
   remotes: ["origin", "team/fork"],
-  baseRefs: ["refs/heads/master", "refs/remotes/origin/master"],
+  baseRef: { full: "refs/remotes/origin/master", name: "master", remote: "origin", sha: "a".repeat(40) },
+  baseCandidates: [],
+  autoBase: "refs/remotes/origin/master",
+  remoteDefaults: {},
   branches: [
     br("master", recent, true),
     br("develop", old, true),
@@ -45,13 +68,19 @@ const scan: CleanupScan = {
     br("team/fork/legacy", day(2025, 1, 1), false, "team/fork"),
   ],
 };
-const ctx: CleanupContext = { headBranch: "current", headUpstream: scan.headUpstream, worktrees: [{ branch: "in-worktree", path: "/w/in", head: "a".repeat(40), removable: false }], now };
+const ctx: CleanupContext = {
+  headBranch: "current",
+  headUpstream: scan.headUpstream,
+  worktrees: [{ branch: "in-worktree", path: "/w/in", head: "a".repeat(40), removable: false }],
+  skips: new Set(DEFAULT_SKIPS),
+  now,
+};
 
 const view = (rows: { branch: CleanupBranch; skip: string | null }[]) => rows.map((r) => `${r.branch.name}${r.skip ? `:${r.skip}` : ""}`);
 
 test("both rules: merged or stale, protected ones kept and listed last", () => {
   const r = classify(scan, ctx, { merged: true, period: "3m" as const, stale: true, gone: false, worktrees: true });
-  assert.deepEqual(view(r.local), ["feat/old", "feat/done", "current:head", "develop:protected", "in-worktree:worktree", "master:base"]);
+  assert.deepEqual(view(r.local), ["feat/old", "feat/done", "current:head", "develop:user", "in-worktree:worktree", "master:base"]);
   assert.deepEqual(view(r.remote), ["team/fork/legacy", "origin/feat/done", "origin/current:headUpstream", "origin/master:base"]);
 });
 
@@ -197,6 +226,14 @@ test("remoteCopy: only the same-named, same-commit upstream on the user's own re
   assert.equal(copyOf("feat/base"), null, "the base branch is never a copy");
   // A remote branch is never given a copy.
   assert.equal(remoteCopy(s.branches.find((b) => b.name === "origin/feat/a")!, s, ctx, rules), null);
+
+  // A copy offered only because the changes are in a local base can't be verified on the remote.
+  const full = { merged: true, stale: false, gone: false, period: "3m" as const, worktrees: true };
+  const rowCopy = (sc: CleanupScan, r = full) => classify(sc, ctx, r).local.find((x) => x.branch.name === "feat/a")?.remoteCopy?.full ?? null;
+  assert.equal(rowCopy(s), "refs/remotes/origin/feat/a");
+  const localBase: CleanupScan = { ...s, baseRef: { full: "refs/heads/master", name: "master", remote: null, sha: "a".repeat(40) } };
+  assert.equal(rowCopy(localBase), null);
+  assert.equal(rowCopy(localBase, { ...full, stale: true }), "refs/remotes/origin/feat/a", "old as well: not content-only");
 });
 
 test("gone rule: local branches whose upstream was deleted, ticked even when unmerged and recent", () => {
@@ -222,4 +259,118 @@ test("gone rule: local branches whose upstream was deleted, ticked even when unm
   const content = classify({ ...s, branches: [{ ...gone("feat/squashed", false), merged: "content" }] }, ctx, { ...rules, merged: true }).local[0];
   assert.equal(contentOnly(content, { ...rules, merged: true }), false);
   assert.equal(contentOnly(content, { ...rules, merged: true, gone: false }), true);
+});
+
+test("skips: the user's (by name, local and remote alike) can be undone; master / main / a remote's default branch can't", () => {
+  const s: CleanupScan = {
+    ...scan,
+    base: "main",
+    remoteDefaults: { origin: "trunk" },
+    branches: [br("develop", old, true), br("origin/develop", old, true, "origin"), br("master", old, true), br("origin/trunk", old, true, "origin"), br("trunk", old, true), br("feat/x", old, true)],
+  };
+  const rules = { merged: true, period: "3m" as const, stale: true, gone: false, worktrees: true };
+  const skipped = classify(s, { ...ctx, skips: new Set(["develop", "feat/x"]) }, rules);
+  assert.deepEqual(view(skipped.local), ["trunk", "develop:user", "feat/x:user", "master:protected"]);
+  assert.deepEqual(view(skipped.remote), ["origin/develop:user", "origin/trunk:protected"]);
+  const none = classify(s, { ...ctx, skips: new Set() }, rules);
+  assert.deepEqual(view(none.local), ["develop", "feat/x", "trunk", "master:protected"]);
+  assert.deepEqual(view(none.remote), ["origin/develop", "origin/trunk:protected"]);
+  assert.equal(isProtected(br("origin/trunk", 1, true, "origin"), { origin: "trunk" }), true);
+  assert.equal(isProtected(br("team/fork/trunk", 1, true, "team/fork"), { origin: "trunk" }), false);
+});
+
+const check = (path: string, over: Partial<WorktreeCheck> = {}): WorktreeCheck => ({
+  path,
+  head: "a".repeat(40),
+  branch: null,
+  bare: false,
+  locked: false,
+  lockReason: null,
+  prunable: false,
+  isMain: false,
+  isCurrent: false,
+  time: old,
+  merged: false,
+  state: "clean",
+  changes: 0,
+  op: null,
+  ...over,
+});
+
+test("removable worktrees: clean linked ones, and missing ones (only their record goes)", () => {
+  assert.equal(removableCheck(check("/w/a")), true);
+  assert.equal(removableCheck(check("/w/a", { prunable: true, state: "unchecked" })), true);
+  for (const over of [{ isMain: true }, { isCurrent: true }, { bare: true }, { locked: true }, { prunable: true, locked: true }, { state: "dirty" as const }, { state: "op" as const }, { state: "submodule" as const }, { state: "unknown" as const }]) {
+    assert.equal(removableCheck(check("/w/a", over)), false, JSON.stringify(over));
+  }
+});
+
+test("worktree rows: linked to their branch, detached by the rules, missing always; blocked ones kept with why", () => {
+  const s: CleanupScan = { ...scan, branches: [br("wt/ok", old, true), br("wt/dirty", old, true), br("wt/recent", recent, false)] };
+  const checks = [
+    check("/w/main", { branch: "master", isMain: true, state: "unchecked" }),
+    check("/w/ok", { branch: "wt/ok" }),
+    check("/w/dirty", { branch: "wt/dirty", state: "dirty", changes: 3 }),
+    check("/w/recent", { branch: "wt/recent", time: recent }),
+    check("/w/detached-merged", { merged: true, time: recent }),
+    check("/w/detached-old", { merged: false }),
+    check("/w/detached-new", { merged: false, time: recent }),
+    check("/w/detached-op", { merged: true, state: "op", op: "bisect" }),
+    check("/w/gone", { branch: "wt/elsewhere", prunable: true, state: "unchecked", time: 0 }),
+  ];
+  const c: CleanupContext = { ...ctx, worktrees: worktreeContext(checks) };
+  const rules = { merged: true, period: "3m" as const, stale: true, gone: false, worktrees: true };
+  const local = classify(s, c, rules).local;
+  assert.deepEqual(view(local), ["wt/ok", "wt/dirty:worktree"]);
+  assert.equal(local[1].blocker?.path, "/w/dirty");
+  const wt = worktreeRows(checks, local, rules, now);
+  const show = (w: (typeof wt)[number]) => `${w.check.path}:${w.kind}${w.link ? `>${w.link}` : ""}${w.skip ? `:${w.skip}` : ""}${w.byDefault ? "*" : ""}`;
+  assert.deepEqual(wt.map(show), [
+    "/w/gone:missing",
+    "/w/detached-old:detached",
+    "/w/ok:branch>refs/heads/wt/ok",
+    "/w/detached-merged:detached*",
+    "/w/detached-op:detached:op",
+    "/w/dirty:branch:dirty",
+  ]);
+  // merged rule only: the old detached HEAD that isn't in the base drops out
+  assert.ok(!worktreeRows(checks, local, { ...rules, stale: false }, now).some((w) => w.check.path === "/w/detached-old"));
+  // worktrees off: branch worktrees aren't offered (their branches are kept), detached and missing ones still are
+  const off = classify(s, c, { ...rules, worktrees: false }).local;
+  assert.deepEqual(view(off), ["wt/dirty:worktree", "wt/ok:worktree"]);
+  assert.ok(off.every((r) => r.blocker === null));
+  assert.deepEqual(
+    worktreeRows(checks.filter((x) => !x.branch || x.prunable), off, { ...rules, worktrees: false }, now).map(show),
+    ["/w/detached-old:detached", "/w/detached-merged:detached*", "/w/detached-op:detached:op"],
+  );
+});
+
+test("a missing worktree never follows its branch; a choice is tied to what was checked", () => {
+  const s: CleanupScan = { ...scan, branches: [br("wt/ok", old, true), br("wt/away", old, true)] };
+  const checks = [check("/w/ok", { branch: "wt/ok" }), check("/w/away", { branch: "wt/away", prunable: true, state: "unchecked" })];
+  const c: CleanupContext = { ...ctx, worktrees: worktreeContext(checks) };
+  const rules = { merged: true, period: "3m" as const, stale: false, gone: false, worktrees: true };
+  const rows = worktreeRows(checks, classify(s, c, rules).local, rules, now);
+  const by = (p: string) => rows.find((w) => w.check.path === p)!;
+  assert.equal(by("/w/away").link, "refs/heads/wt/away");
+  assert.equal(followsBranch(by("/w/ok")), true);
+  assert.equal(followsBranch(by("/w/away")), false);
+  assert.equal(by("/w/away").byDefault, false);
+  // the same path at another commit, on another branch, or gone is another worktree
+  const k = worktreeKey(checks[0]);
+  assert.equal(worktreeKey({ ...checks[0] }), k);
+  for (const over of [{ head: "b".repeat(40) }, { branch: "other" }, { prunable: true }]) assert.notEqual(worktreeKey({ ...checks[0], ...over }), k);
+});
+
+test("a detached commit no branch or base holds is at risk, its folder missing or not", () => {
+  const rules = { merged: true, period: "3m" as const, stale: true, gone: false, worktrees: true };
+  const checks = [
+    check("/w/det", { merged: false }),
+    check("/w/det-merged", { merged: true }),
+    check("/w/away", { merged: false, prunable: true, state: "unchecked" }),
+    check("/w/away-merged", { merged: true, prunable: true, state: "unchecked" }),
+  ];
+  const rows = worktreeRows(checks, [], rules, now);
+  const risk = Object.fromEntries(rows.map((w) => [w.check.path, detachedRisk(w)]));
+  assert.deepEqual(risk, { "/w/det": true, "/w/det-merged": false, "/w/away": true, "/w/away-merged": false });
 });

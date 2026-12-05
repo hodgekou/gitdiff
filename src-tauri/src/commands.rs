@@ -48,21 +48,21 @@ pub struct RepoInfo {
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeInfo {
     /// Canonical when the directory exists, otherwise as git printed it.
-    path: String,
-    head: Option<String>,
+    pub(crate) path: String,
+    pub(crate) head: Option<String>,
     /// Short branch name (`feat/x`); None when detached or bare.
-    branch: Option<String>,
-    detached: bool,
-    bare: bool,
-    locked: bool,
-    lock_reason: Option<String>,
+    pub(crate) branch: Option<String>,
+    pub(crate) detached: bool,
+    pub(crate) bare: bool,
+    pub(crate) locked: bool,
+    pub(crate) lock_reason: Option<String>,
     /// The directory is gone: `git worktree prune` would drop the entry.
-    prunable: bool,
-    prunable_reason: Option<String>,
+    pub(crate) prunable: bool,
+    pub(crate) prunable_reason: Option<String>,
     /// The first entry: the main worktree (or the bare repository).
-    is_main: bool,
+    pub(crate) is_main: bool,
     /// This entry is the repository the list was read for.
-    is_current: bool,
+    pub(crate) is_current: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -491,7 +491,7 @@ static WORKTREE_LIST_Z: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 
 /// Every worktree of `repo`'s repository (`repo`: a canonical root) in git's order:
 /// main first, then linked ones sorted by path.
-fn list_worktrees(repo: &Path) -> CmdResult<Vec<WorktreeInfo>> {
+pub(crate) fn list_worktrees(repo: &Path) -> CmdResult<Vec<WorktreeInfo>> {
     use std::sync::atomic::Ordering;
     let z = WORKTREE_LIST_Z.load(Ordering::Relaxed).then(|| {
         git::exec(repo, &["worktree", "list", "--porcelain", "-z"], None)
@@ -558,7 +558,7 @@ fn has_unmerged(repo: &Path) -> bool {
 
 /// The operation in progress, as reported to the UI (`Operation` in git.ts). `gd` is
 /// the repository's (absolute) git dir.
-fn operation_in_progress(repo: &Path, gd: &Path) -> Option<&'static str> {
+pub(crate) fn operation_in_progress(repo: &Path, gd: &Path) -> Option<&'static str> {
     if gd.join("rebase-apply").join("applying").exists() {
         return Some("am");
     }
@@ -2103,6 +2103,78 @@ pub async fn ignore_path(repo: String, pattern: String) -> CmdResult<()> {
 
 // ---- Ref-changing actions ----
 
+/// What bulk cleanup saw of a worktree it removes (`WorktreeRemove.expect`).
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeExpect {
+    /// HEAD as seen (None: unborn).
+    pub head: Option<String>,
+    /// Checked-out branch as seen (None: detached).
+    pub branch: Option<String>,
+    /// Seen as missing (prunable): only its record is cleared, refused once the directory is back.
+    #[serde(default)]
+    pub missing: bool,
+    /// Listed because its HEAD is in this ref (full name, the base): still must be, or the commit
+    /// may be left with nothing pointing at it once the worktree's own HEAD log goes.
+    #[serde(default)]
+    pub within: Option<String>,
+}
+
+/// Refuse to remove a worktree that changed since bulk cleanup looked at it: another HEAD or
+/// branch, locked since, its directory back (or gone), or an operation in progress there (a
+/// clean bisect or a rebase stopped for editing loses its state with the directory), changes,
+/// untracked files or submodules.
+fn check_worktree_expect(repo: &Path, w: &WorktreeInfo, e: &WorktreeExpect) -> CmdResult<()> {
+    let same_head = match (&w.head, &e.head) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        (None, None) => true,
+        _ => false,
+    };
+    let gone = std::fs::symlink_metadata(&w.path).is_err();
+    if !same_head || w.branch != e.branch || w.locked || e.missing != (gone && w.prunable) {
+        return Err(format!("worktree {} 在检查后发生了变化，未删除", w.path));
+    }
+    if let Some(within) = &e.within {
+        let ok = (within.starts_with("refs/heads/") || within.starts_with("refs/remotes/"))
+            && v::rev(within).is_ok()
+            && w.head.as_deref().is_some_and(|h| {
+                v::sha(h).is_ok()
+                    && git::exec(repo, &["merge-base", "--is-ancestor", h, within], None)
+                        .is_ok_and(|o| o.code == 0)
+            });
+        if !ok {
+            return Err(format!(
+                "worktree {} 的提交已不在 {within} 中，未删除",
+                w.path
+            ));
+        }
+    }
+    if !e.missing {
+        // the same check as the scan, again: `git worktree remove` alone honours
+        // `status.showUntrackedFiles=no` and would delete untracked files added since
+        match crate::cleanup::check_worktree(Path::new(&w.path)) {
+            ("clean", _, _) => {}
+            (_, _, Some(op)) => {
+                return Err(format!("worktree {} 有进行中的 {op}，未删除", w.path));
+            }
+            ("dirty", _, _) => {
+                return Err(format!("worktree {} 有未提交的改动，未删除", w.path));
+            }
+            ("submodule", _, _) => {
+                return Err(format!("worktree {} 含子模块，未删除", w.path));
+            }
+            ("hidden", _, _) => {
+                return Err(format!(
+                    "worktree {} 有 git status 看不到的文件（assume-unchanged / skip-worktree），未删除",
+                    w.path
+                ));
+            }
+            _ => return Err(format!("无法读取 worktree {} 的状态，未删除", w.path)),
+        }
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(
     tag = "type",
@@ -2236,6 +2308,9 @@ pub enum Action {
         /// Every cleanable remote; else only the user's own.
         #[serde(default)]
         all: bool,
+        /// Full ref of the base asked for (its remote is fetched too); None: automatic.
+        #[serde(default)]
+        base: Option<String>,
     },
     Fetch {
         remote: Option<String>,
@@ -2288,6 +2363,9 @@ pub enum Action {
         path: String,
         #[serde(default)]
         force: bool,
+        /// The worktree as the caller saw it (bulk cleanup): removed only while it still is.
+        #[serde(default)]
+        expect: Option<WorktreeExpect>,
     },
     WorktreeLock {
         path: String,
@@ -2897,7 +2975,9 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
                 }
                 git::run_verbose(r, &["remote", "remove", &n])
             }
-            Action::FetchForCleanup { all } => crate::cleanup::fetch_for_cleanup(r, all),
+            Action::FetchForCleanup { all, base } => {
+                crate::cleanup::fetch_for_cleanup(r, all, base.as_deref())
+            }
             Action::Fetch { remote, prune, background } => {
                 if background {
                     match fetch_runs_program(r) {
@@ -3036,9 +3116,28 @@ pub async fn action(repo: String, action: Action) -> CmdResult<String> {
                 git::run_verbose(r, &args)?;
                 Ok(canonical(&target).to_string_lossy().into_owned())
             }
-            Action::WorktreeRemove { path, force } => {
+            Action::WorktreeRemove {
+                path,
+                force,
+                expect,
+            } => {
                 let list = list_worktrees(r)?;
-                let w = linked_worktree(&list, &path)?;
+                // A missing directory can't be canonicalized the way the path given was: match
+                // the entry exactly as listed first.
+                let exact = expect
+                    .as_ref()
+                    .filter(|e| e.missing)
+                    .and_then(|_| list.iter().find(|w| w.path == path && !w.is_main));
+                let w = match exact {
+                    Some(w) => w,
+                    None => linked_worktree(&list, &path)?,
+                };
+                if let Some(e) = &expect {
+                    if force {
+                        return Err("批量清理不能强制删除 worktree".into());
+                    }
+                    check_worktree_expect(r, w, e)?;
+                }
                 // Removing the worktree we were opened in: git must not run inside the
                 // directory it deletes, so it runs in the main worktree instead.
                 let cwd = if r.starts_with(&w.path) {

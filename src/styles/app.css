@@ -276,6 +276,8 @@ body.dragging-y, body.dragging-y * { cursor: row-resize !important; }
 .dialog-field > span { font-size: var(--fs-small); color: var(--fg-muted); }
 .dialog-field input, .dialog-field textarea { border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 7px 10px; background: var(--bg-raised); outline: none; resize: vertical; transition: border-color var(--ease), box-shadow var(--ease); }
 .dialog-field input:focus, .dialog-field textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.dialog-browse { display: flex; gap: 8px; }
+.dialog-browse input { flex: 1; min-width: 0; }
 /* under its field: pulled up into the dialog's 14px gap */
 .dialog-hint { margin-top: -9px; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: var(--fs-small); color: var(--warn); }
 .dialog-hint-action { border: none; background: none; padding: 0; font: inherit; color: var(--accent); cursor: pointer; }

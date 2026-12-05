@@ -3,6 +3,8 @@
 .bc-loading { display: flex; align-items: center; gap: 8px; padding: 18px 0; color: var(--fg-muted); }
 .bc-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; color: var(--fg-muted); font-size: var(--fs-small); }
 .bc-warn { display: inline-flex; align-items: center; gap: 5px; color: var(--warn); font-size: var(--fs-small); }
+.bc-warn.danger { color: var(--danger); }
+.bc-sec { margin-bottom: -6px; color: var(--fg-muted); font-size: 12px; font-weight: 600; }
 
 .bc-rules { border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-soft); }
 .bc-rule { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 6px 12px; }
@@ -11,8 +13,9 @@
 .bc-rule-check input { margin: 0; }
 .bc-rule-check:has(input:disabled) { cursor: default; }
 .bc-rule-title { font-weight: 500; white-space: nowrap; }
-.bc-rule-desc { margin-left: auto; color: var(--fg-muted); font-size: var(--fs-small); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.bc-select.set-select { min-width: 120px; height: 28px; font-size: var(--fs-small); }
+/* the base and period pickers: same width, at the end of their rows */
+.bc-select.set-select { margin-left: auto; width: 220px; min-width: 0; height: 28px; font-size: var(--fs-small); }
+.bc-select.mono { font-family: var(--font-mono); font-size: 12px; }
 .bc-select:disabled { opacity: .6; cursor: default; }
 
 .bc-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin-bottom: -8px; }
@@ -24,10 +27,23 @@
 .bc-tabs button.active { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
 .bc-tab-count { font-size: 12px; font-weight: 400; color: var(--fg-faint); font-variant-numeric: tabular-nums; }
 
-.bc-list { height: min(340px, 40vh); overflow-y: auto; margin: 0 -8px; padding: 0 2px; }
+/* One grid per list, shared by every row (subgrid): each kind of chip has its own column, empty
+   when a row has none. Branches: check | name | merged | age | gone | worktree | + remote | date | skip.
+   Worktrees: check | name | merged | age | missing | open | date | action. */
+.bc-list {
+  height: min(340px, 40vh); overflow-y: auto; margin: 0 -8px; padding: 0 2px;
+  display: grid; align-content: start; column-gap: 8px;
+  grid-template-columns: minmax(18px, auto) minmax(0, 1fr) repeat(5, auto) minmax(84px, max-content) auto;
+}
+.bc-list.wt { grid-template-columns: minmax(18px, auto) minmax(0, 1fr) repeat(4, auto) minmax(84px, max-content) auto; }
+.bc-list > * { grid-column: 1 / -1; }
 .bc-head { display: flex; align-items: center; gap: 8px; padding: 8px 8px 4px; color: var(--fg-faint); font-size: 12px; }
 .bc-head label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.bc-group { display: grid; grid-template-columns: subgrid; }
+.bc-group > * { grid-column: 1 / -1; }
 .bc-group + .bc-group { border-top: 1px solid var(--border); }
+/* indented inside the first cell: padding on a subgrid row would push its cells into the next column */
+.bc-group > .bc-row > :first-child { margin-left: 22px; }
 .bc-group-head { padding: 0 8px 0 4px; min-height: 36px; }
 .bc-group-head input { margin: 0; accent-color: var(--danger); }
 .bc-caret {
@@ -41,31 +57,50 @@
 }
 .bc-group-name:hover { background: var(--bg-hover); }
 .bc-group-count { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.bc-group-body { padding: 0 0 6px 22px; }
-.bc-sub { padding: 6px 8px 2px; color: var(--fg-faint); font-size: 12px; }
+.bc-sub { padding: 6px 8px 2px 30px; color: var(--fg-faint); font-size: 12px; }
 .bc-note { padding: 0 6px; border-radius: 4px; line-height: 18px; background: var(--bg-softer); color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .bc-note.own { background: var(--accent-soft); color: var(--accent); }
 .bc-empty { padding: 18px 8px; color: var(--fg-faint); text-align: center; }
+.bc-span { padding: 6px 8px; }
 
 .bc-row {
-  display: grid; grid-template-columns: 18px minmax(0, 1fr) auto minmax(84px, max-content); gap: 8px; align-items: center;
+  display: grid; grid-template-columns: subgrid; align-items: center;
   min-height: 30px; padding: 2px 8px; border-radius: var(--radius);
 }
 label.bc-row { cursor: pointer; }
 .bc-row:hover { background: var(--bg-hover); }
 .bc-row input { margin: 0; accent-color: var(--danger); }
 .bc-name { min-width: 0; }
-.bc-chips { display: flex; gap: 4px; justify-content: flex-end; color: var(--fg-faint); font-size: 12px; white-space: nowrap; }
-.bc-chip { padding: 0 6px; border-radius: 4px; line-height: 18px; font-size: 11.5px; }
-.bc-chip { background: var(--bg-softer); color: var(--fg-muted); }
+.bc-c { display: flex; }
+.bc-chip { padding: 0 6px; border-radius: 4px; line-height: 18px; font-size: 11.5px; white-space: nowrap; background: var(--bg-softer); color: var(--fg-muted); }
 .bc-chip.ok { background: var(--ok-soft); color: var(--ok); }
 .bc-chip.warn { background: var(--warn-soft); color: var(--warn); }
 .bc-chip.danger { background: var(--danger-soft); color: var(--danger); }
+.bc-chip.wt { background: var(--wt-bg); color: var(--wt-fg); }
+/* a kept row's reason spans the chip columns */
+.bc-reason { grid-column: span 5; min-width: 0; color: var(--fg-faint); font-size: 12px; }
+.bc-list.wt .bc-reason { grid-column: span 4; }
+.bc-reason.warn { color: var(--warn); }
 .bc-date { max-width: 220px; min-width: 0; display: flex; justify-content: flex-end; color: var(--fg-faint); font-size: 12.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bc-act { display: flex; justify-content: flex-end; min-width: 0; }
+.bc-skip, .bc-link {
+  height: 22px; padding: 0 8px; border: 1px solid transparent; border-radius: 4px; background: transparent;
+  font-size: 12px; white-space: nowrap; cursor: pointer;
+}
+.bc-skip { color: var(--fg-faint); }
+.bc-row:hover .bc-skip { border-color: var(--border); background: var(--bg); color: var(--fg-muted); }
+.bc-skip:hover, .bc-skip:focus-visible { color: var(--accent) !important; border-color: var(--accent) !important; }
+.bc-link { color: var(--accent); }
+.bc-link:hover { text-decoration: underline; }
+.bc-skip:disabled, .bc-link:disabled { opacity: .5; cursor: default; }
+.bc-lock { color: var(--fg-faint); }
 .bc-row.kept { color: var(--fg-faint); }
 .bc-row.kept:hover { background: transparent; }
-.bc-row.done .bc-name { color: var(--fg-faint); text-decoration: line-through; }
+.bc-row.done .bc-name, .bc-row.done .bc-wt-name > :first-child { color: var(--fg-faint); text-decoration: line-through; }
 .bc-row.failed .bc-date { color: var(--danger); }
+.bc-wt-name { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; padding: 3px 0; }
+.bc-wt-sub { color: var(--fg-faint); font-size: 12px; }
+.bc-wt-sub.risk { color: var(--danger); }
 
 .bc-foot { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; border-top: 1px solid var(--border); padding-top: 12px; }
 .bc-foot .dialog-buttons { margin-top: 0; }

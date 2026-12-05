@@ -2937,21 +2937,29 @@ fn cleanup_scan_and_remote_delete_with_lease() {
     );
     sh(&dir, &["update-ref", "-d", "refs/remotes/origin/done"]);
     sh(&dir, &["config", "fetch.pruneTags", "true"]);
-    crate::cleanup::fetch_for_cleanup(&dir, true).unwrap();
+    crate::cleanup::fetch_for_cleanup(&dir, true, None).unwrap();
     for keep in ["refs/heads/keep-local", "refs/tags/keep-tag"] {
         assert_eq!(sh_code(&dir, &["show-ref", "--verify", keep]), 0);
     }
-    let offline = block(cleanup_scan(r.clone(), false, Some(true))).unwrap();
-    assert_eq!(offline.base_refs, ["refs/heads/master"]);
+    let offline = block(cleanup_scan(r.clone(), false, Some(true), None)).unwrap();
+    assert_eq!(offline.base.as_deref(), Some("master"));
     assert!(offline.branches.iter().all(|b| b.kind == "local"));
     sh(&dir, &["push", "origin", "master:refs/heads/+release"]);
-    let scan = block(cleanup_scan(r.clone(), true, Some(true))).unwrap();
+    let scan = block(cleanup_scan(r.clone(), true, Some(true), None)).unwrap();
     assert_eq!(scan.base.as_deref(), Some("master"));
     assert_eq!(scan.remotes, ["mirror", "origin"]);
     // master has no upstream yet: no push remote is known
     assert_eq!(scan.push_remote, None);
+    // one base: origin's master (a remote's before the local one)
     assert_eq!(
-        scan.base_refs,
+        scan.base_ref.as_ref().map(|b| b.full.as_str()),
+        Some("refs/remotes/origin/master")
+    );
+    assert_eq!(
+        scan.base_candidates
+            .iter()
+            .map(|c| c.full.as_str())
+            .collect::<Vec<_>>(),
         ["refs/heads/master", "refs/remotes/origin/master"]
     );
     let get = |name: &str| scan.branches.iter().find(|b| b.name == name).unwrap();
@@ -3041,7 +3049,7 @@ fn cleanup_scan_and_remote_delete_with_lease() {
     );
     sh(&dir, &["branch", "--set-upstream-to=origin/master"]);
     sh(&dir, &["tag", "origin/master"]); // ambiguous short spelling for the upstream
-    let scan2 = block(cleanup_scan(r.clone(), true, Some(true))).unwrap();
+    let scan2 = block(cleanup_scan(r.clone(), true, Some(true), None)).unwrap();
     assert_eq!(scan2.push_remote.as_deref(), Some("origin"));
     assert_eq!(
         scan2.head_upstream.as_deref(),
@@ -3049,7 +3057,7 @@ fn cleanup_scan_and_remote_delete_with_lease() {
     );
     // A separate push destination can contain a different branch at exactly the scanned tip.
     sh(&dir, &["config", "remote.origin.pushurl", &s(&other)]);
-    let split = block(cleanup_scan(r.clone(), true, Some(true))).unwrap();
+    let split = block(cleanup_scan(r.clone(), true, Some(true), None)).unwrap();
     assert!(split.branches.iter().all(|b| b.kind == "local"));
     assert!(block(delete_remote_branches(
         r.clone(),
@@ -3104,13 +3112,13 @@ fn cleanup_scan_marks_branches_whose_upstream_was_deleted() {
     // The remote branch is deleted elsewhere (e.g. after its PR was merged).
     sh(&origin, &["branch", "-D", "pr-merged"]);
 
-    let before = block(cleanup_scan(s(&dir), false, Some(false))).unwrap();
+    let before = block(cleanup_scan(s(&dir), false, Some(false), None)).unwrap();
     assert!(
         before.branches.iter().all(|b| !b.gone),
         "not gone until a fetch prunes it"
     );
-    crate::cleanup::fetch_for_cleanup(&dir, false).unwrap();
-    let scan = block(cleanup_scan(s(&dir), true, Some(false))).unwrap();
+    crate::cleanup::fetch_for_cleanup(&dir, false, None).unwrap();
+    let scan = block(cleanup_scan(s(&dir), true, Some(false), None)).unwrap();
     let gone: Vec<&str> = scan
         .branches
         .iter()
@@ -3276,13 +3284,17 @@ fn cleanup_detects_squash_and_rebase_merges_without_false_positives() {
 
     let objects = || sh(&dir, &["count-objects", "-v"]);
     let before = objects();
-    let scan = block(cleanup_scan(s(&dir), true, Some(true))).unwrap();
+    let scan = block(cleanup_scan(s(&dir), true, Some(true), None)).unwrap();
     assert_eq!(objects(), before, "the scan must not write objects");
+    assert_eq!(
+        scan.base_ref.as_ref().map(|b| b.full.as_str()),
+        Some("refs/remotes/origin/main")
+    );
     assert!(!scan.content_incomplete);
     assert_eq!(scan.content_remotes, ["origin"]);
     assert!(scan.all_remotes);
     // by default only the user's own remotes are listed; local branches know their upstream
-    let own = block(cleanup_scan(s(&dir), true, Some(false))).unwrap();
+    let own = block(cleanup_scan(s(&dir), true, Some(false), None)).unwrap();
     assert!(!own.all_remotes);
     assert!(own
         .branches
@@ -3308,13 +3320,14 @@ fn cleanup_detects_squash_and_rebase_merges_without_false_positives() {
         "version",
         "rebased",
         "synced",
-        "localonly",
         "origin/squash",
         "origin/version",
     ] {
         assert_eq!(kind(name), Some(MergeKind::Content), "{name}");
     }
+    // squash merged into the local main only: not merged into origin's main, the base
     for name in [
+        "localonly",
         "extra",
         "partial",
         "spaces",
@@ -3329,6 +3342,35 @@ fn cleanup_detects_squash_and_rebase_merges_without_false_positives() {
     ] {
         assert_eq!(kind(name), None, "{name}");
     }
+    // with the local main as the base it is; a local base never vouches for a remote branch
+    let local_base = block(cleanup_scan(
+        s(&dir),
+        true,
+        Some(true),
+        Some("refs/heads/main".into()),
+    ))
+    .unwrap();
+    let local_kind = |name: &str| {
+        local_base
+            .branches
+            .iter()
+            .find(|b| b.name == name)
+            .unwrap()
+            .merged
+    };
+    assert_eq!(local_kind("localonly"), Some(MergeKind::Content));
+    assert_eq!(local_kind("squash"), Some(MergeKind::Content));
+    assert_eq!(local_kind("origin/localonly"), None);
+    assert_eq!(local_kind("origin/squash"), None);
+    // an unknown base falls back to the automatic one
+    let unknown = block(cleanup_scan(
+        s(&dir),
+        true,
+        Some(true),
+        Some("refs/heads/nope".into()),
+    ))
+    .unwrap();
+    assert_eq!(unknown.base_ref, scan.base_ref);
 
     // remote delete of a content-merged branch: only while origin's main is unchanged
     let sha_of = |name: &str| {
@@ -3346,6 +3388,7 @@ fn cleanup_detects_squash_and_rebase_merges_without_false_positives() {
     };
     let scanned = || {
         Some(RemoteBase {
+            remote: Some("origin".into()),
             name: "main".into(),
             sha: sha_of("origin/main"),
         })
@@ -3388,6 +3431,396 @@ fn cleanup_detects_squash_and_rebase_merges_without_false_positives() {
     ))
     .unwrap();
     assert!(res[0].ok, "{res:?}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn cleanup_base_is_the_forks_upstream_even_when_it_is_read_only() {
+    use crate::cleanup::{
+        cleanup_scan, delete_remote_branches, fetch_for_cleanup, MergeKind, RemoteBase,
+        RemoteDelete,
+    };
+    let base = temp_repo("cleanup-fork");
+    let upstream = base.join("upstream.git");
+    let fork = base.join("fork.git");
+    let dir = base.join("work");
+    sh(
+        &base,
+        &["init", "-q", "--bare", "-b", "master", &s(&upstream)],
+    );
+    sh(&base, &["init", "-q", "--bare", "-b", "master", &s(&fork)]);
+    std::fs::create_dir_all(&dir).unwrap();
+    sh(&dir, &["init", "-q", "-b", "master"]);
+    sh(&dir, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(dir.join("f"), "1\n").unwrap();
+    commit_all(&dir, "base");
+    sh(&dir, &["remote", "add", "origin", &s(&fork)]);
+    sh(&dir, &["remote", "add", "upstream", &s(&upstream)]);
+    // the usual fork setup: never push to upstream
+    sh(&dir, &["config", "remote.upstream.pushurl", "no_push"]);
+    sh(&dir, &["push", "-q", "origin", "master"]);
+    let up = |args: &[&str]| {
+        let mut a = vec!["push", "-q", s(&upstream).leak() as &str];
+        a.extend_from_slice(args);
+        sh(&dir, &a);
+    };
+    up(&["master"]);
+    // feat goes into upstream's master (the PR was merged there), not into the fork's
+    sh(&dir, &["checkout", "-q", "-b", "feat"]);
+    std::fs::write(dir.join("g"), "feat\n").unwrap();
+    commit_all(&dir, "feat");
+    sh(
+        &dir,
+        &[
+            "push",
+            "-q",
+            "-u",
+            "origin",
+            "feat",
+            "feat:develop",
+            "feat:keep",
+        ],
+    );
+    up(&["feat:master"]);
+    sh(&dir, &["checkout", "-q", "master"]);
+    assert_ne!(
+        sh_code(
+            &dir,
+            &[
+                "rev-parse",
+                "-q",
+                "--verify",
+                "refs/remotes/upstream/master"
+            ]
+        ),
+        0,
+        "upstream not fetched yet"
+    );
+
+    // a refspec of the remote's own that would force-update a local branch is not used
+    sh(
+        &dir,
+        &[
+            "config",
+            "--add",
+            "remote.upstream.fetch",
+            "+refs/heads/master:refs/heads/mirror",
+        ],
+    );
+    sh(&dir, &["branch", "mirror", "master"]);
+    let mirror = sh(&dir, &["rev-parse", "mirror"]);
+    // the base's remote is fetched along with the user's own, though it can't be cleaned up
+    assert_eq!(fetch_for_cleanup(&dir, false, None).unwrap(), "");
+    assert_eq!(sh(&dir, &["rev-parse", "mirror"]), mirror);
+    let scan = block(cleanup_scan(s(&dir), true, Some(true), None)).unwrap();
+    let b = scan.base_ref.clone().unwrap();
+    assert_eq!(b.full, "refs/remotes/upstream/master");
+    assert_eq!(b.remote.as_deref(), Some("upstream"));
+    assert_eq!(
+        scan.auto_base.as_deref(),
+        Some("refs/remotes/upstream/master")
+    );
+    assert!(scan
+        .base_candidates
+        .iter()
+        .any(|c| c.full == "refs/remotes/origin/master"));
+    assert!(scan
+        .branches
+        .iter()
+        .all(|b| b.remote.as_deref() != Some("upstream")));
+    let kind = |scan: &crate::cleanup::CleanupScan, name: &str| {
+        scan.branches
+            .iter()
+            .find(|b| b.name == name)
+            .unwrap()
+            .merged
+    };
+    assert_eq!(kind(&scan, "feat"), Some(MergeKind::Ancestor));
+    assert_eq!(kind(&scan, "origin/feat"), Some(MergeKind::Ancestor));
+    // the fork's own master as the base: not merged
+    let fork_base = block(cleanup_scan(
+        s(&dir),
+        true,
+        Some(true),
+        Some("refs/remotes/origin/master".into()),
+    ))
+    .unwrap();
+    assert_eq!(kind(&fork_base, "feat"), None);
+
+    // content-only deletions are vouched for by the base on its own remote, never by a local one
+    let req = |name: &str| RemoteDelete {
+        name: name.into(),
+        sha: scan
+            .branches
+            .iter()
+            .find(|x| x.name == format!("origin/{name}"))
+            .unwrap()
+            .sha
+            .clone(),
+        content: true,
+    };
+    let local_base = RemoteBase {
+        remote: None,
+        name: "master".into(),
+        sha: b.sha.clone(),
+    };
+    let res = block(delete_remote_branches(
+        s(&dir),
+        "origin".into(),
+        vec![req("feat")],
+        Some(local_base),
+    ))
+    .unwrap();
+    assert!(!res[0].ok, "{res:?}");
+    // develop is no longer protected; the remote's default branch is
+    sh(&dir, &["remote", "set-head", "origin", "keep"]);
+    let up_base = || {
+        Some(RemoteBase {
+            remote: Some("upstream".into()),
+            name: "master".into(),
+            sha: b.sha.clone(),
+        })
+    };
+    let res = block(delete_remote_branches(
+        s(&dir),
+        "origin".into(),
+        vec![req("feat"), req("develop"), req("keep")],
+        up_base(),
+    ))
+    .unwrap();
+    assert!(res[0].ok && res[1].ok, "{res:?}");
+    assert!(!res[2].ok, "{res:?}");
+    assert_eq!(
+        sh_code(&fork, &["rev-parse", "-q", "--verify", "refs/heads/keep"]),
+        0
+    );
+    // the default the remote has now, though not the one last fetched
+    sh(&dir, &["push", "-q", "origin", "feat:rel"]);
+    sh(&fork, &["symbolic-ref", "HEAD", "refs/heads/rel"]);
+    let rel = RemoteDelete {
+        name: "rel".into(),
+        sha: sh(&dir, &["rev-parse", "feat"]).trim().to_string(),
+        content: false,
+    };
+    let res = block(delete_remote_branches(
+        s(&dir),
+        "origin".into(),
+        vec![rel],
+        up_base(),
+    ))
+    .unwrap();
+    assert!(!res[0].ok, "{res:?}");
+    assert_eq!(
+        sh_code(&fork, &["rev-parse", "-q", "--verify", "refs/heads/rel"]),
+        0
+    );
+    // the read-only upstream itself is never a cleanup target
+    assert!(block(delete_remote_branches(
+        s(&dir),
+        "upstream".into(),
+        vec![req("keep")],
+        up_base(),
+    ))
+    .is_err());
+    // upstream moves its default from master to main and deletes master: the stale tracking
+    // ref goes and main becomes the base; with `fetch.prune` on, refs its other refspecs put in
+    // `refs/remotes/upstream/` stay
+    sh(&dir, &["config", "fetch.prune", "true"]);
+    sh(&dir, &["update-ref", "refs/remotes/upstream/pr/1", &b.sha]);
+    up(&["feat:main"]);
+    sh(&upstream, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    up(&[":master"]);
+    assert_eq!(fetch_for_cleanup(&dir, false, None).unwrap(), "");
+    assert_ne!(
+        sh_code(
+            &dir,
+            &[
+                "rev-parse",
+                "-q",
+                "--verify",
+                "refs/remotes/upstream/master"
+            ]
+        ),
+        0
+    );
+    assert_eq!(
+        sh(&dir, &["symbolic-ref", "refs/remotes/upstream/HEAD"]).trim(),
+        "refs/remotes/upstream/main"
+    );
+    assert_eq!(
+        sh_code(
+            &dir,
+            &["rev-parse", "-q", "--verify", "refs/remotes/upstream/pr/1"]
+        ),
+        0
+    );
+    let moved = block(cleanup_scan(s(&dir), true, Some(true), None)).unwrap();
+    assert_eq!(
+        moved.base_ref.map(|b| b.full).as_deref(),
+        Some("refs/remotes/upstream/main")
+    );
+    // an unreachable base remote: the user's own are still fetched, and the dialog is told
+    sh(
+        &dir,
+        &["remote", "set-url", "upstream", &s(&base.join("gone.git"))],
+    );
+    assert_eq!(
+        fetch_for_cleanup(&dir, false, None).unwrap(),
+        crate::cleanup::BASE_STALE
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn cleanup_checks_worktrees_and_removes_only_what_it_saw() {
+    use crate::cleanup::cleanup_worktrees;
+    let (base, main) = worktree_family("wt-cleanup");
+    let r = s(&main);
+    let wt = |name: &str| base.join(name);
+    for name in [
+        "clean", "dirty", "hidden", "bisect", "moved", "gone1", "gone2", "back", "late", "assumed",
+    ] {
+        sh(&main, &["worktree", "add", "-q", "-b", name, &s(&wt(name))]);
+    }
+    sh(
+        &main,
+        &["worktree", "add", "-q", "--detach", &s(&wt("detached"))],
+    );
+    std::fs::write(wt("dirty").join("a.txt"), "changed\n").unwrap();
+    // untracked files count even when the user hides them from `git status`
+    sh(
+        &wt("hidden"),
+        &["config", "status.showUntrackedFiles", "no"],
+    );
+    std::fs::write(wt("hidden").join("new.txt"), "new\n").unwrap();
+    // a bisect in progress leaves the worktree clean
+    sh(&wt("bisect"), &["bisect", "start"]);
+    // a change `git status` is told not to look at
+    sh(
+        &wt("assumed"),
+        &["update-index", "--assume-unchanged", "a.txt"],
+    );
+    std::fs::write(wt("assumed").join("a.txt"), "hidden change\n").unwrap();
+    // an unborn worktree (git 2.42+): its all-zero HEAD must not lose the others' times
+    let _ = sh_code(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--orphan",
+            "-b",
+            "unborn",
+            &s(&wt("unborn")),
+        ],
+    );
+    for name in ["gone1", "gone2", "back"] {
+        std::fs::remove_dir_all(wt(name)).unwrap();
+    }
+    let head = sh(&main, &["rev-parse", "HEAD"]).trim().to_string();
+    let checks = block(cleanup_worktrees(r.clone(), Some(head.clone()))).unwrap();
+    let state = |name: &str| {
+        let c = checks
+            .iter()
+            .find(|c| c.path == s(&wt(name)))
+            .unwrap_or_else(|| panic!("{name}"));
+        (c.state, c.changes, c.op, c.prunable, c.merged)
+    };
+    assert_eq!(state("clean"), ("clean", 0, None, false, true));
+    assert_eq!(state("dirty"), ("dirty", 1, None, false, true));
+    assert_eq!(state("hidden").0, "dirty");
+    assert_eq!(state("bisect"), ("op", 0, Some("bisect"), false, true));
+    assert_eq!(state("assumed").0, "hidden");
+    assert!(
+        checks
+            .iter()
+            .filter(|c| c.path != s(&wt("unborn")))
+            .all(|c| c.time > 0 || c.prunable),
+        "{checks:?}"
+    );
+    assert_eq!(state("detached").0, "clean");
+    assert_eq!(state("gone1"), ("unchecked", 0, None, true, true));
+    let main_check = checks.iter().find(|c| c.is_main).unwrap();
+    assert!(main_check.is_current && main_check.state == "unchecked");
+
+    let remove = |path: &Path, expect: serde_json::Value| {
+        act(
+            &r,
+            serde_json::json!({"type": "worktreeRemove", "path": s(path), "force": false, "expect": expect}),
+        )
+    };
+    let expect = |branch: Option<&str>, head: &str, missing: bool| serde_json::json!({"head": head, "branch": branch, "missing": missing});
+    let listed = |path: &Path| {
+        worktrees(&r)
+            .into_iter()
+            .find(|w| w["path"] == s(path).as_str())
+    };
+    // as seen: removed
+    remove(&wt("clean"), expect(Some("clean"), &head, false)).unwrap();
+    assert!(!wt("clean").exists());
+    // moved on since the check: kept
+    std::fs::write(wt("moved").join("b.txt"), "b\n").unwrap();
+    commit_all(&wt("moved"), "moved on");
+    let err = remove(&wt("moved"), expect(Some("moved"), &head, false)).unwrap_err();
+    assert!(err.contains("变化"), "{err}");
+    assert!(wt("moved").exists());
+    // listed as merged into the base: refused once the base no longer holds its commit
+    sh(
+        &main,
+        &["worktree", "add", "-q", "--detach", &s(&wt("det2"))],
+    );
+    let tree = sh(&main, &["rev-parse", "HEAD^{tree}"]).trim().to_string();
+    let unrelated = sh(&main, &["commit-tree", "-m", "other", &tree])
+        .trim()
+        .to_string();
+    sh(&main, &["branch", "rewound", &unrelated]);
+    let within =
+        |r: &str| serde_json::json!({"head": head, "branch": null, "missing": false, "within": r});
+    let err = remove(&wt("det2"), within("refs/heads/rewound")).unwrap_err();
+    assert!(err.contains("已不在"), "{err}");
+    assert!(remove(&wt("det2"), within("--all")).is_err());
+    assert!(wt("det2").exists());
+    remove(&wt("det2"), within("refs/heads/clean")).unwrap();
+    assert!(!wt("det2").exists());
+    // switched to another branch since: kept
+    sh(&wt("detached"), &["checkout", "-q", "-b", "later"]);
+    assert!(remove(&wt("detached"), expect(None, &head, false)).is_err());
+    let err = remove(&wt("assumed"), expect(Some("assumed"), &head, false)).unwrap_err();
+    assert!(err.contains("assume-unchanged"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(wt("assumed").join("a.txt")).unwrap(),
+        "hidden change\n"
+    );
+    // an operation in progress: kept
+    let err = remove(&wt("bisect"), expect(Some("bisect"), &head, false)).unwrap_err();
+    assert!(err.contains("bisect"), "{err}");
+    assert!(wt("bisect").exists());
+    // bulk cleanup never forces
+    assert!(act(
+        &r,
+        serde_json::json!({"type": "worktreeRemove", "path": s(&wt("dirty")), "force": true,
+            "expect": expect(Some("dirty"), &head, false)}),
+    )
+    .is_err());
+    assert!(wt("dirty").join("a.txt").exists());
+    // an untracked file added after the check, hidden from `git status` and so from
+    // `git worktree remove`: still found, nothing deleted
+    sh(&wt("late"), &["config", "status.showUntrackedFiles", "no"]);
+    std::fs::write(wt("late").join("notes.txt"), "mine\n").unwrap();
+    let err = remove(&wt("late"), expect(Some("late"), &head, false)).unwrap_err();
+    assert!(err.contains("未提交"), "{err}");
+    assert!(wt("late").join("notes.txt").exists());
+    // a missing one: only its record goes, the other missing ones stay registered
+    remove(&wt("gone1"), expect(Some("gone1"), &head, true)).unwrap();
+    assert!(listed(&wt("gone1")).is_none());
+    assert_eq!(listed(&wt("gone2")).unwrap()["prunable"], true);
+    // its directory came back (a drive mounted again): refused, nothing deleted
+    std::fs::create_dir_all(wt("back")).unwrap();
+    std::fs::write(wt("back").join("keep.txt"), "x\n").unwrap();
+    assert!(remove(&wt("back"), expect(Some("back"), &head, true)).is_err());
+    assert!(wt("back").join("keep.txt").exists());
+    // a present one can't be taken for missing
+    assert!(remove(&wt("dirty"), expect(Some("dirty"), &head, true)).is_err());
     let _ = std::fs::remove_dir_all(&base);
 }
 

@@ -278,6 +278,8 @@ interface Field {
   follows?: string;
   /** A note under the field for the current values; `action` puts its `value` into the field. */
   hint?: (values: Record<string, string>) => { text: string; action?: { label: string; value: string } } | null;
+  /** A button beside the field (a native folder picker): its result, if any, goes into the field. */
+  browse?: { label: string; pick: (current: string) => Promise<string | null> };
 }
 interface CheckField { key: string; label: string; initial?: boolean }
 interface DialogSpec {
@@ -524,6 +526,30 @@ function Dialog() {
                 rows={4}
                 onChange={(e) => setField(f.key, e.target.value)}
               />
+            ) : f.browse ? (
+              <div className="dialog-browse">
+                <input
+                  ref={i === 0 ? (el) => { firstInput.current = el; } : undefined}
+                  value={values[f.key] ?? ""}
+                  placeholder={f.placeholder}
+                  spellCheck={false}
+                  onChange={(e) => setField(f.key, e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={(e) => {
+                    // a click inside the <label> must not also focus the input
+                    e.preventDefault();
+                    const browse = f.browse!;
+                    void browse.pick(values[f.key] ?? "").then((p) => {
+                      if (p) setField(f.key, p);
+                    });
+                  }}
+                >
+                  {f.browse.label}
+                </button>
+              </div>
             ) : (
               <input
                 ref={i === 0 ? (el) => { firstInput.current = el; } : undefined}
