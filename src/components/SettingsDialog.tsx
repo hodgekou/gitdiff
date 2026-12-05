@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
   Code, Download, FileType, KeyRound, ExternalLink, FolderGit2, FolderOpen, Info, Keyboard, LoaderCircle, Monitor, Moon, Palette, Pencil, Plus, RefreshCw,
-  RotateCcw, Settings2, ShieldCheck, SquareTerminal, Star, Sun, Terminal, Trash2, X, type LucideIcon,
+  RotateCcw, Settings2, ShieldCheck, SquareTerminal, Star, Sun, Terminal, Trash2, Users, X, type LucideIcon,
 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useShallow } from "zustand/react/shallow";
@@ -34,6 +34,7 @@ import type { CustomEditor, EditorInfo } from "../api/editors";
 import { LOCALES, LOCALE_NAMES, resolveLocale, useLocale, useT, type LanguageSetting } from "../i18n";
 import { m } from "../i18n/locales/settings";
 import SshSection from "./SshSection";
+import GhSection from "./GhSection";
 import { openCatalogLink, starSelf, useStarring } from "./appMenu";
 import "../styles/toolbar.css";
 import "../styles/settings.css";
@@ -212,6 +213,7 @@ const NAV_META: Record<SettingsPage, { icon: LucideIcon; label: MsgKey }> = {
   editors: { icon: Code, label: "navEditors" },
   fileTypes: { icon: FileType, label: "navFileTypes" },
   ssh: { icon: KeyRound, label: "navSsh" },
+  github: { icon: Users, label: "navGithub" },
   security: { icon: ShieldCheck, label: "navSecurity" },
   cli: { icon: Terminal, label: "navCli" },
   shortcuts: { icon: Keyboard, label: "navShortcuts" },
@@ -301,6 +303,7 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
             {page === "editors" && <EditorSettings />}
             {page === "fileTypes" && <FileTypesPage />}
             {page === "ssh" && <SshSection />}
+            {page === "github" && <GhSection />}
             {page === "security" && <SecurityPage />}
             {page === "cli" && <CliPage />}
             {page === "shortcuts" && <ShortcutsPage />}

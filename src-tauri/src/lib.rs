@@ -7,6 +7,7 @@ mod commands;
 mod compare;
 mod editors;
 mod env;
+mod gh;
 mod git;
 #[cfg(test)]
 mod integration_tests;
@@ -143,7 +144,12 @@ pub fn run() {
             links::open_link,
             links::star_self_repo,
             menu::set_menu_locale,
+            pr::pr_context,
+            pr::pr_repo_meta,
             pr::pr_list,
+            pr::pr_probe,
+            pr::pr_add_remote,
+            gh::gh_status,
             pr::pr_fetch,
             pr::pr_commit_files,
             compare::compare_tags,

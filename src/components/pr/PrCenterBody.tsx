@@ -31,7 +31,7 @@ export default function PrCenterBody({
   const diff = repoPr?.diffs[number] ?? null;
   const fetching = !!repoPr?.fetching[number];
   const fetchError = repoPr?.fetchError[number] ?? null;
-  const remoteName = repoPr?.remote?.remote ?? fallbackRemote;
+  const remoteName = repoPr?.remote?.remote || fallbackRemote;
 
   // Initial fetch (or an unfetched PR): show the fetching state at once instead of stale content.
   if (!diff && !fetchError) {

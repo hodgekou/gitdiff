@@ -825,7 +825,7 @@ pub async fn remote_urls(repo: String, name: String) -> CmdResult<RemoteUrls> {
 
 /// An existing remote other than `except` whose name equals `name` ignoring case: two
 /// such remotes would share `refs/remotes/<name>/` on case-insensitive file systems.
-fn remote_name_clash(
+pub(crate) fn remote_name_clash(
     repo: &Path,
     name: &str,
     except: Option<&str>,

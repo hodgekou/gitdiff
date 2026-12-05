@@ -10,6 +10,7 @@ import {
   sanitizePrFilterConfig,
   type PrFilterConfig,
 } from "./prFilter.ts";
+import { isGhLogin, type AccountBinding, type PrTargetPref } from "./ghAccount.ts";
 
 export type Theme = "system" | "light" | "dark";
 export type Language = "system" | "zh-CN" | "en";
@@ -80,6 +81,10 @@ export interface Settings {
   cleanupBase: Record<string, string>;
   /** branch cleanup's "last commit older than" period, as last chosen */
   cleanupPeriod: "3d" | "1w" | "1m" | "3m";
+  /** repository (github.com/owner/repo of its anchor remote, lower case) -> gh account its pull requests are read as */
+  ghAccounts: Record<string, AccountBinding>;
+  /** repository (familyKey) -> which pull requests a fork shows; absent = the parent's */
+  prTargets: Record<string, PrTargetPref>;
   /** this app's own GitHub repo was starred via one-click `gh` star */
   starredSelf: boolean;
   /** check for updates and pre-download them in the background */
@@ -124,6 +129,8 @@ export const DEFAULTS: Settings = {
   cleanupSkips: {},
   cleanupBase: {},
   cleanupPeriod: "3m",
+  ghAccounts: {},
+  prTargets: {},
   starredSelf: false,
   autoUpdate: true,
 };
@@ -237,6 +244,20 @@ export function migrateSettings(raw: unknown): Settings {
       if (repo && typeof ref === "string" && /^refs\/(heads|remotes)\/./.test(ref) && ref.length <= 1024) cleanupBase[repo] = ref;
     }
   }
+  const ghAccounts: Record<string, AccountBinding> = {};
+  if (isObj(p.ghAccounts)) {
+    for (const [key, b] of Object.entries(p.ghAccounts).slice(0, 10_000)) {
+      if (/^github\.com\/[^/]+\/[^/]+$/.test(key) && key.length <= 300 && isObj(b) && isGhLogin(b.login)) {
+        ghAccounts[key] = { login: b.login, manual: b.manual === true };
+      }
+    }
+  }
+  const prTargets: Record<string, PrTargetPref> = {};
+  if (isObj(p.prTargets)) {
+    for (const [repo, v] of Object.entries(p.prTargets).slice(0, 10_000)) {
+      if (repo && (v === "parent" || v === "fork")) prTargets[repo] = v;
+    }
+  }
   return {
     theme: oneOf(p.theme, ["system", "light", "dark"], d.theme),
     language: oneOf(p.language, ["system", "zh-CN", "en"], d.language),
@@ -284,6 +305,8 @@ export function migrateSettings(raw: unknown): Settings {
     cleanupSkips,
     cleanupBase,
     cleanupPeriod: (["3d", "1w", "1m", "3m"] as const).find((x) => x === p.cleanupPeriod) ?? d.cleanupPeriod,
+    ghAccounts,
+    prTargets,
     starredSelf: bool(p.starredSelf, d.starredSelf),
     autoUpdate: bool(p.autoUpdate, d.autoUpdate),
   };

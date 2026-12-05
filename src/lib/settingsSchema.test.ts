@@ -191,3 +191,26 @@ test("autoUpdate: defaults to true, respects false, rejects wrong types", () => 
   assert.equal(migrateSettings({ autoUpdate: 0 }).autoUpdate, true);
   assert.equal(migrateSettings({ autoUpdate: null }).autoUpdate, true);
 });
+
+test("gh account bindings and parent/fork choices: validated, unknown shapes dropped", () => {
+  assert.deepEqual(DEFAULTS.ghAccounts, {});
+  assert.deepEqual(DEFAULTS.prTargets, {});
+  const s = migrateSettings({
+    ghAccounts: {
+      "github.com/aftership/x": { login: "hodge1997", manual: true },
+      "github.com/hodgekou/gitdiff": { login: "hodgekou" },
+      "github.com/a/b": { login: "-bad" },
+      "gitlab.com/a/b": { login: "ok" },
+      "github.com/a": { login: "ok" },
+      "github.com/c/d": "hodgekou",
+    },
+    prTargets: { "/r/.git": "fork", "/s/.git": "parent", "/t/.git": "other", "": "fork" },
+  });
+  assert.deepEqual(s.ghAccounts, {
+    "github.com/aftership/x": { login: "hodge1997", manual: true },
+    "github.com/hodgekou/gitdiff": { login: "hodgekou", manual: false },
+  });
+  assert.deepEqual(s.prTargets, { "/r/.git": "fork", "/s/.git": "parent" });
+  assert.deepEqual(migrateSettings({ ghAccounts: [], prTargets: null }).ghAccounts, {});
+  assert.deepEqual(parseSettings(JSON.stringify(s)), s);
+});
