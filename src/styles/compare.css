@@ -1,0 +1,48 @@
+/* Right panel while two tags are compared (panel/ComparePanel.tsx); file rows reuse pr.css. */
+.cmp-icon { color: var(--fg-muted); flex: none; }
+.cmp-range { display: inline-flex; align-items: center; gap: 5px; min-width: 0; font-size: 12.5px; }
+.cmp-range b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.cmp-ro {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--fg-muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 5px;
+  line-height: 16px;
+}
+.cmp-warn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  font-size: 11.5px;
+  color: var(--warn);
+  background: var(--warn-soft);
+  flex: none;
+}
+.cmp-warn > svg { flex: none; }
+.cmp-error { color: var(--danger); background: var(--danger-soft); }
+.cmp-link { flex: none; border: 0; background: none; padding: 0; color: inherit; font-size: inherit; text-decoration: underline; cursor: pointer; }
+.cmp-link:disabled { opacity: 0.5; cursor: default; }
+.cmp-commits { flex: none; display: flex; flex-direction: column; max-height: 40%; min-height: 0; }
+.cmp-commits-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  background: none;
+  color: var(--fg-muted);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.cmp-commits-head:hover { color: var(--fg); }
+.cmp-commit-list { overflow: auto; min-height: 0; padding-bottom: 4px; }
+.cmp-commit { display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 12px 0 30px; font-size: 12px; }
+.cmp-sha { flex: none; font-family: var(--font-mono); font-size: 11.5px; color: var(--fg-faint); }
+.cmp-subject { flex: 1; min-width: 0; }
+.cmp-time { flex: none; font-size: 11px; color: var(--fg-faint); }
+.cmp-empty { padding: 12px; color: var(--fg-muted); font-size: 12px; }

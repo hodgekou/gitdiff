@@ -1,6 +1,6 @@
 // Context menus for graph rows and ref pills.
 import {
-  Archive, ArrowDownToLine, Check, Cherry, Copy, EyeOff, FolderGit2, GitBranch, GitMerge, GitPullRequestArrow,
+  Archive, ArrowDownToLine, Check, Cherry, Copy, EyeOff, FolderGit2, GitBranch, GitCompareArrows, GitMerge, GitPullRequestArrow,
   Pencil, RotateCcw, Tag, Trash2, Undo2, Upload,
 } from "lucide-react";
 import type { RefInfo } from "../../api/git";
@@ -13,6 +13,8 @@ import { groupRefsList, type GraphItem, type RefGroup } from "./model";
 import { m } from "../../i18n/locales/graph";
 import { m as wm } from "../../i18n/locales/worktree";
 import { addWorktree } from "../../store/worktreeOps";
+import { canCompareTag, compareTag } from "../../store/compare";
+import { m as cmpM } from "../../i18n/locales/compare";
 
 const t = m.t;
 
@@ -67,6 +69,7 @@ export function branchMenu(root: string, ref: RefInfo): MenuItem[] {
 
 function tagMenu(root: string, ref: RefInfo): MenuItem[] {
   return [
+    { label: cmpM.t("menu"), icon: <GitCompareArrows size={I} />, disabled: !canCompareTag(root), onClick: () => void compareTag(root, ref) },
     { label: t("pushTag"), icon: <Upload size={I} />, onClick: () => ops.pushTag(root, ref) },
     { label: t("deleteTag"), icon: <Trash2 size={I} />, danger: true, onClick: () => ops.deleteTag(root, ref) },
   ];

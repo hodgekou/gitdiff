@@ -3390,3 +3390,118 @@ fn cleanup_detects_squash_and_rebase_merges_without_false_positives() {
     assert!(res[0].ok, "{res:?}");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn compare_tags_fetches_then_diffs_locally() {
+    use crate::compare::compare_tags;
+    let origin = temp_repo("cmp-origin");
+    std::fs::write(origin.join("a.txt"), "one\n").unwrap();
+    sh(&origin, &["add", "."]);
+    sh(&origin, &["commit", "-qm", "v1"]);
+    sh(&origin, &["tag", "v1"]);
+    std::fs::write(origin.join("a.txt"), "one\ntwo\n").unwrap();
+    std::fs::write(origin.join("b.txt"), "new\n").unwrap();
+    sh(&origin, &["add", "."]);
+    sh(&origin, &["commit", "-qm", "add b"]);
+    sh(&origin, &["commit", "-q", "--allow-empty", "-m", "empty"]);
+    sh(&origin, &["tag", "-a", "v2", "-m", "release 2"]);
+
+    // A local repo that has the commits but not the tags.
+    let dir = temp_repo("cmp-local");
+    sh(&dir, &["remote", "add", "origin", &s(&origin)]);
+    sh(&dir, &["fetch", "-q", "--no-tags", "origin", "main"]);
+    assert_ne!(
+        sh_code(&dir, &["rev-parse", "-q", "--verify", "refs/tags/v1"]),
+        0
+    );
+
+    let c = block(compare_tags(
+        s(&dir),
+        Some("origin".into()),
+        "v1".into(),
+        "v2".into(),
+    ))
+    .unwrap();
+    assert_eq!(c.fetch_error, None);
+    assert_eq!(
+        c.base_sha,
+        sh(&origin, &["rev-parse", "v1^{commit}"]).trim()
+    );
+    // the annotated tag is peeled to its commit
+    assert_eq!(
+        c.head_sha,
+        sh(&origin, &["rev-parse", "v2^{commit}"]).trim()
+    );
+    assert_eq!(c.total_commits, 2);
+    assert_eq!(c.commits.len(), 2);
+    assert_eq!(c.commits[0].subject, "empty"); // newest first
+    let files: Vec<(&str, &str, u64, u64)> = c
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.status.as_str(), f.additions, f.deletions))
+        .collect();
+    assert_eq!(files, [("a.txt", "M", 1, 0), ("b.txt", "A", 1, 0)]);
+    // both tags were fetched
+    assert_eq!(
+        sh_code(&dir, &["rev-parse", "-q", "--verify", "refs/tags/v2"]),
+        0
+    );
+
+    // A local tag of the same name that points elsewhere is never overwritten: the fetch fails and
+    // the local tags are compared.
+    sh(&dir, &["tag", "-d", "v2"]);
+    sh(&dir, &["tag", "v2", "v1"]);
+    let c = block(compare_tags(
+        s(&dir),
+        Some("origin".into()),
+        "v1".into(),
+        "v2".into(),
+    ))
+    .unwrap();
+    assert!(c.fetch_error.is_some());
+    assert_eq!(c.head_sha, c.base_sha);
+    assert!(c.files.is_empty() && c.commits.is_empty());
+    assert_eq!(sh(&dir, &["rev-parse", "v2"]).trim(), c.base_sha);
+
+    // Missing everywhere: an error, not an empty comparison.
+    assert!(block(compare_tags(
+        s(&dir),
+        Some("origin".into()),
+        "v1".into(),
+        "nope".into()
+    ))
+    .is_err());
+    assert!(block(compare_tags(s(&dir), None, "v1".into(), "nope".into())).is_err());
+    // Names git accepts under refs/tags/ work even where a refspec part would be refused.
+    sh(&dir, &["tag", "+rel", "v1"]);
+    let c = block(compare_tags(s(&dir), None, "+rel".into(), "v1".into())).unwrap();
+    assert_eq!(c.base_sha, c.head_sha);
+    // A remote fetch mapping for tags must not write other refs during a comparison.
+    sh(
+        &dir,
+        &[
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "+refs/tags/*:refs/remotes/origin/tags/*",
+        ],
+    );
+    sh(&dir, &["tag", "-d", "v2"]);
+    let c = block(compare_tags(
+        s(&dir),
+        Some("origin".into()),
+        "v1".into(),
+        "v2".into(),
+    ))
+    .unwrap();
+    assert_eq!(c.fetch_error, None);
+    assert_ne!(
+        sh_code(
+            &dir,
+            &["rev-parse", "-q", "--verify", "refs/remotes/origin/tags/v2"]
+        ),
+        0
+    );
+    // Option-like names are refused before git sees them.
+    assert!(block(compare_tags(s(&dir), None, "--all".into(), "v2".into())).is_err());
+}

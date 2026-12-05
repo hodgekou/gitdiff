@@ -1,7 +1,7 @@
 import { m as sshMessages } from "../../i18n/locales/ssh";
 // Context-menu builders for sidebar items.
 import {
-  ArrowDownToLine, ArrowUpFromLine, BrushCleaning, Check, Copy, Eye, EyeOff, FolderGit2, GitBranchPlus, GitMerge, Pencil, CloudDownload, Plus, Trash2, Link,
+  ArrowDownToLine, ArrowUpFromLine, BrushCleaning, Check, Copy, Eye, EyeOff, FolderGit2, GitBranchPlus, GitCompareArrows, GitMerge, Pencil, CloudDownload, Plus, Trash2, Link,
 } from "lucide-react";
 import { git, type RefInfo, type StashInfo } from "../../api/git";
 import { useRepos } from "../../store/repo";
@@ -13,6 +13,8 @@ import { m as cm } from "../../i18n/locales/cleanup";
 import { openBranchCleanup } from "../BranchCleanupDialog";
 import { m as wm } from "../../i18n/locales/worktree";
 import { addWorktree } from "../../store/worktreeOps";
+import { canCompareTag, compareTag } from "../../store/compare";
+import { m as cmpM } from "../../i18n/locales/compare";
 
 export const REF_MIME = "application/x-gitdiff-ref";
 
@@ -158,6 +160,7 @@ export function tagMenu(root: string, ref: RefInfo, hidden: boolean): MenuItem[]
   const hasRemote = (useRepos.getState().repos[root]?.state?.remotes.length ?? 0) > 0;
   return [
     { label: m.t("checkoutDetached"), icon: <Check size={16} />, onClick: () => void ops.checkout(root, { ref }) },
+    { label: cmpM.t("menu"), icon: <GitCompareArrows size={16} />, disabled: !canCompareTag(root), onClick: () => void compareTag(root, ref) },
     "sep",
     { label: m.t("pushTagToRemote"), icon: <ArrowUpFromLine size={16} />, disabled: !hasRemote, onClick: () => void ops.pushTag(root, ref) },
     "sep",

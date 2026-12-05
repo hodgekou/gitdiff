@@ -591,7 +591,7 @@ pub fn parse_pr_files(name_status: &str, numstat: &str) -> Vec<PrFileChange> {
     files
 }
 
-fn parse_commits(raw: &str) -> Vec<PrCommit> {
+pub(crate) fn parse_commits(raw: &str) -> Vec<PrCommit> {
     raw.split('\x1e')
         .filter(|s| !s.trim().is_empty())
         .filter_map(|rec| {
