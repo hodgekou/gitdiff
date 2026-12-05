@@ -1,7 +1,7 @@
 {
   "name": "gitdiff",
   "private": true,
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "A lightweight git client for macOS and Windows with a clean commit graph and diff view",
   "license": "MIT",
   "repository": {

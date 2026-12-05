@@ -4,6 +4,8 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-05
+
 ### Added
 
 - **Clean up branches and worktrees** (renamed from Clean up branches) also cleans up worktrees. A new Worktrees tab lists worktrees whose branch is being deleted, detached worktrees whose commit is merged or old, and worktrees whose folder is gone (only git's record is cleared). Before anything is deleted, each worktree is checked for uncommitted or untracked files, changes hidden from `git status` (assume-unchanged / skip-worktree), an operation in progress (rebase, merge, bisect…), submodules and locks; worktrees that fail a check are kept, and bulk cleanup never forces a removal. A worktree that changed after the check is not removed. Files ignored by `.gitignore` (such as `node_modules`) go with the folder, as with `git worktree remove`.
@@ -236,7 +238,8 @@ The first release, for macOS (universal, Apple silicon and Intel) and Windows (x
 - A trust prompt before running git in a repository whose own configuration would start programs.
 - One-line install scripts for macOS (`scripts/install.sh`) and Windows (`scripts/install.ps1`) that check each download against the release's `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/hodgekou/gitdiff/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/hodgekou/gitdiff/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/hodgekou/gitdiff/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/hodgekou/gitdiff/compare/v0.6.1...v0.7.0
