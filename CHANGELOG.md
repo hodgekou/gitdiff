@@ -4,6 +4,8 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-05
+
 ### Added
 
 - **One gh account per repository.** Pull Requests are read through `gh` as the account bound to the repository, without switching gh's own active account (GitDiff hands that account's token to the single `gh` command and stores none). By default the account is chosen automatically: the SSH alias's account, an account named like the repository's owner, gh's active account, then the others, keeping the first that can read the pull requests and switching only when the current one has no access. The account menu in the Pull Requests section shows which signed-in accounts can access the repository and lets you pin one.
@@ -250,7 +252,8 @@ The first release, for macOS (universal, Apple silicon and Intel) and Windows (x
 - A trust prompt before running git in a repository whose own configuration would start programs.
 - One-line install scripts for macOS (`scripts/install.sh`) and Windows (`scripts/install.ps1`) that check each download against the release's `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/hodgekou/gitdiff/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/hodgekou/gitdiff/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/hodgekou/gitdiff/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/hodgekou/gitdiff/compare/v0.7.0...v0.8.0
