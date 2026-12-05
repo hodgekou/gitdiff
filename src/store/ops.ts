@@ -448,16 +448,30 @@ export async function deleteBranch(root: string, ref: RefInfo) {
     toast.error(m.t("cannotDeleteHead"));
     return false;
   }
-  const ok = await confirmDialog({
+  // The branch's upstream on a configured remote, still there (not [gone]): offered for deletion too.
+  const s = st(root);
+  const upRemote = ref.upstreamRemote;
+  const upBranch = ref.upstreamRemoteRef?.startsWith("refs/heads/") ? ref.upstreamRemoteRef.slice("refs/heads/".length) : null;
+  const remoteTarget =
+    upRemote && upBranch && !ref.gone && (s?.remotes ?? []).includes(upRemote) ? { remote: upRemote, name: upBranch } : null;
+  // Checked by default only while the remote branch is at the local tip (as of the last fetch): if it
+  // has other commits (someone else's), deleting it would lose them, so the user has to opt in.
+  const remoteSha = remoteTarget && ref.upstreamRef ? (s?.refs.find((r) => r.kind === "remote" && r.full === ref.upstreamRef)?.sha ?? null) : null;
+  const sameTip = remoteSha === ref.sha;
+  const remoteLabel = remoteTarget ? `${remoteTarget.remote}/${remoteTarget.name}` : "";
+  const res = await openDialog({
     title: m.t("deleteBranch"),
     message: m.t("deleteBranchMsg", { name: ref.name }),
+    checks: remoteTarget
+      ? [{ key: "remote", label: m.t(sameTip ? "deleteBranchAlsoRemote" : "deleteBranchAlsoRemoteDiverged", { ref: remoteLabel }), initial: sameTip }]
+      : [],
     okText: common.t("delete"),
     danger: true,
   });
-  if (!ok) return false;
+  if (!res) return false;
   // The backend returns what the branch really pointed at (ref.sha may be stale).
   let was = null as string | null;
-  return run(
+  const deleted = await run(
     root,
     m.t("deleteBranch"),
     async () => {
@@ -476,6 +490,12 @@ export async function deleteBranch(root: string, ref: RefInfo) {
       },
     },
   );
+  // Local first (fast, undoable); a failed remote delete leaves only the remote branch to retry.
+  if (!deleted || !remoteTarget || !res.checks.remote) return deleted;
+  return run(root, m.t("deleteRemoteBranch"), () => act(root, { type: "deleteRemoteBranch", ...remoteTarget }), {
+    success: m.t("deletedRef", { name: remoteLabel }),
+    network: true,
+  });
 }
 
 export async function renameBranch(root: string, ref: RefInfo) {
