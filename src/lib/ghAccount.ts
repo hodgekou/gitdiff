@@ -81,8 +81,12 @@ export function pickTarget(targets: PrTarget[], pref: PrTargetPref | undefined):
   return targets.find((t) => t.role === want) ?? targets[0];
 }
 
-/** Accounts gh can use for github.com right now (token works). */
-export const usableAccounts = (accounts: GhAccount[]) => accounts.filter((a) => a.host === GH_HOST && a.state === "success");
+/** gh couldn't check the account (offline, timeout): its token may well work, so it stays a candidate. */
+export const unchecked = (a: GhAccount) => a.state !== "success" && a.errorKind === "network";
+
+/** Accounts gh can use for github.com right now: the token works, or couldn't be checked. */
+export const usableAccounts = (accounts: GhAccount[]) =>
+  accounts.filter((a) => a.host === GH_HOST && (a.state === "success" || unchecked(a)));
 
 /**
  * Order in which "auto" tries accounts: the one it settled on before; the login of the target remote's SSH alias,

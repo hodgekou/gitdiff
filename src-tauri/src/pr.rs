@@ -754,7 +754,16 @@ pub async fn pr_probe(owner: String, repo: String, account: String) -> CmdResult
         let Some(caps) = gh::caps(false) else {
             return Ok(Some(no_gh()));
         };
-        Ok(run_gh_pr_list(&caps, Some(&account), &owner, &repo, "open", "1", "number").err())
+        Ok(run_gh_pr_list(
+            &caps,
+            Some(&account),
+            &owner,
+            &repo,
+            "open",
+            "1",
+            GH_JSON_FIELDS,
+        )
+        .err())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1043,7 +1052,15 @@ pub async fn pr_fetch(
 /// `url` with its repository path replaced by `owner/name`: same scheme, host (SSH alias),
 /// port and SSH user; HTTPS user info is dropped. None for forms this doesn't rewrite.
 /// Callers check the result with `parse_remote_url` before using it.
-pub(crate) fn sibling_url(url: &str, owner: &str, name: &str) -> Option<String> {
+/// `keep_user`: the repository's gh account. An HTTPS user name is kept only when it is that
+/// login (multi-account HTTPS setups pick their credential by it); anything else in the userinfo
+/// (a password, a token pasted as the user name) is dropped.
+pub(crate) fn sibling_url(
+    url: &str,
+    owner: &str,
+    name: &str,
+    keep_user: Option<&str>,
+) -> Option<String> {
     let u = url.trim();
     let lower = u.to_ascii_lowercase();
     for scheme in ["https://", "http://"] {
@@ -1057,16 +1074,9 @@ pub(crate) fn sibling_url(url: &str, owner: &str, name: &str) -> Option<String> 
             if host_port.is_empty() {
                 return None;
             }
-            // Keep the user name (multi-account HTTPS setups pick their credential by it), never
-            // a password or token.
             let user = userinfo
                 .map(|u| u.split(':').next().unwrap_or(""))
-                .filter(|u| {
-                    !u.is_empty()
-                        && u.len() <= 100
-                        && u.chars()
-                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-                });
+                .filter(|u| keep_user.is_some_and(|k| !k.is_empty() && k.eq_ignore_ascii_case(u)));
             return Some(match user {
                 Some(u) => format!("{scheme}{u}@{host_port}/{owner}/{name}.git"),
                 None => format!("{scheme}{host_port}/{owner}/{name}.git"),
@@ -1088,6 +1098,22 @@ pub(crate) fn sibling_url(url: &str, owner: &str, name: &str) -> Option<String> 
         return None;
     }
     Some(format!("{left}:{owner}/{name}.git"))
+}
+
+/// `v::clone_url`, plus the scp form without a user (`alias:owner/repo`, the user coming from
+/// ~/.ssh/config) that git accepts and the fork's own remote may use. Never a one-letter host,
+/// which Windows git reads as a drive.
+fn check_new_url(url: &str) -> Result<String, String> {
+    let u = url.trim();
+    let no_user_scp = !u.contains("://")
+        && u.split_once(':').is_some_and(|(h, _)| {
+            h.len() > 1 && !h.contains('@') && !h.contains('/') && !h.contains('\\')
+        });
+    if no_user_scp {
+        v::clone_url(&format!("git@{u}"))?;
+        return Ok(u.to_string());
+    }
+    v::clone_url(u)
 }
 
 /// Add a remote for github.com/`owner`/`name` (a fork's parent that the clone has no remote
@@ -1118,7 +1144,7 @@ pub async fn pr_add_remote(
             return Err(format!("remote {from} 不是 GitHub 仓库"));
         }
         let url = git::run(&dir, &["remote", "get-url", &from])?;
-        let mut new_url = sibling_url(url.trim(), &owner, &repo_name)
+        let mut new_url = sibling_url(url.trim(), &owner, &repo_name, account.as_deref())
             .ok_or_else(|| "无法根据现有 remote 生成地址".to_string())?;
         // Over SSH, prefer the alias that signs in as the repository's gh account: the
         // parent may be private to that identity.
@@ -1131,7 +1157,7 @@ pub async fn pr_add_remote(
                 new_url = u;
             }
         }
-        let new_url = v::clone_url(&new_url)?;
+        let new_url = check_new_url(&new_url)?;
         // Whatever was built must still be github.com/<owner>/<name>.
         match parse_remote_url(&new_url) {
             Some(p)
@@ -1378,18 +1404,22 @@ mod tests {
 
     #[test]
     fn sibling_urls_keep_transport_and_host() {
-        let o = |u: &str| sibling_url(u, "AfterShip", "x");
+        let o = |u: &str| sibling_url(u, "AfterShip", "x", Some("hodge1997"));
         assert_eq!(
             o("git@hodge1997_aftership:hodge1997/x.git").as_deref(),
             Some("git@hodge1997_aftership:AfterShip/x.git")
         );
         assert_eq!(
             o("https://user:tok@github.com/hodge1997/x.git").as_deref(),
-            Some("https://user@github.com/AfterShip/x.git")
+            Some("https://github.com/AfterShip/x.git")
         );
         assert_eq!(
             o("https://hodge1997@github.com/hodge1997/x.git").as_deref(),
             Some("https://hodge1997@github.com/AfterShip/x.git")
+        );
+        assert_eq!(
+            o("https://ghp_abcdefABCDEF0123456789@github.com/me/x.git").as_deref(),
+            Some("https://github.com/AfterShip/x.git")
         );
         assert_eq!(
             o("https://a%40b:tok@github.com/hodge1997/x.git").as_deref(),
@@ -1404,10 +1434,17 @@ mod tests {
             Some("https://github.com/AfterShip/x.git")
         );
         assert_eq!(o("git://github.com/a/b"), None);
+        assert_eq!(
+            o("gh-work:me/x.git").as_deref(),
+            Some("gh-work:AfterShip/x.git")
+        );
+        assert!(check_new_url("gh-work:AfterShip/x.git").is_ok());
+        assert!(check_new_url("C:AfterShip/x.git").is_err());
+        assert!(check_new_url("-oProxy:a/b").is_err());
         assert_eq!(o("/local/path"), None);
         // the renamed-fork case: the parent's name comes from the API, not the fork's URL
         assert_eq!(
-            sibling_url("git@gh:hodge1997/x-httprunner.git", "AfterShip", "x").as_deref(),
+            sibling_url("git@gh:hodge1997/x-httprunner.git", "AfterShip", "x", None).as_deref(),
             Some("git@gh:AfterShip/x.git")
         );
     }

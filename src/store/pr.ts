@@ -29,6 +29,7 @@ import {
   prWorktreeName,
   repoKey,
   targetKey,
+  unchecked,
   usableAccounts,
   type PrTarget,
   type PrTargetPref,
@@ -242,12 +243,16 @@ async function resolvePrs(root: string, recheck: boolean): Promise<Resolved> {
   const gh = await loadGh(recheck);
   const usable = gh?.installed ? usableAccounts(gh.accounts) : [];
   if (gh?.installed && gh.error) {
-    // gh is there but its account list could not be read (offline, slow keychain): ask as gh's
-    // active account and show what that says, rather than claiming nobody is signed in.
-    const targets = prTargets(ctx, null);
-    const target = targets[0];
-    const r = await prApi.list(target.owner, target.repo, null, "all");
-    return { ctx, targets, target, remote: toRemote(target), accountManual: false, switchedFrom: null, ...fromList(r, null) };
+    // gh is there but its account list could not be read (slow keychain): keep the repository's
+    // account and parent/fork choice, ask as that account (gh's active one when none is bound) and
+    // show what that says, rather than claiming nobody is signed in.
+    const key = repoKey(anchor);
+    const binding = gh.multiAccount ? (settings().ghAccounts[key] ?? null) : null;
+    const targets = prTargets(ctx, metaCache.get(key) ?? null);
+    const target = pickTarget(targets, settings().prTargets[familyOf(root)]) ?? targets[0];
+    const login = binding?.login ?? null;
+    const r = await prApi.list(target.owner, target.repo, login, "all");
+    return { ctx, targets, target, remote: toRemote(target), accountManual: !!binding?.manual, switchedFrom: null, ...fromList(r, login) };
   }
   if (!gh?.installed || !usable.length) {
     const targets = prTargets(ctx, null);
@@ -267,7 +272,8 @@ async function resolvePrs(root: string, recheck: boolean): Promise<Resolved> {
   // The bound account as gh reports it now: missing (signed out) lets "auto" pick another one;
   // present but failing keeps it, so a broken sign-in is shown instead of silently replaced.
   const bound = binding ? gh.accounts.find((a) => a.host === GH_HOST && a.login.toLowerCase() === binding.login.toLowerCase()) : undefined;
-  const boundBroken = multi && !!bound && bound.state !== "success";
+  const boundBroken = multi && !!bound && bound.state !== "success" && !unchecked(bound);
+  const rememberedLogin = bound ? bound.login.toLowerCase() : null;
   const order = (target: PrTarget) =>
     manual ? [binding!.login] : candidateOrder({ accounts: gh.accounts, remembered: bound ? binding!.login : null, ctx, target });
 
@@ -275,13 +281,16 @@ async function resolvePrs(root: string, recheck: boolean): Promise<Resolved> {
   if (recheck) metaCache.delete(key);
   if (!metaCache.has(key)) {
     const anchorTarget: PrTarget = { owner: anchor.owner, repo: anchor.repo, remote: anchor.name, role: "only" };
+    // Same rule as the list below: another account is tried unless the remembered one failed for
+    // a reason other than access, or GitHub can't be reached at all.
     for (const acc of multi ? order(anchorTarget) : [null]) {
       const r = await prApi.repoMeta(anchor.owner, anchor.repo, acc);
       if (r.meta) {
         metaCache.set(key, r.meta);
         break;
       }
-      if (r.error?.kind !== "noAccess") break;
+      const kind = r.error?.kind;
+      if (kind === "network" || (kind !== "noAccess" && acc?.toLowerCase() === rememberedLogin)) break;
     }
   }
   const targets = prTargets(ctx, metaCache.get(key) ?? null);
@@ -311,7 +320,7 @@ async function resolvePrs(root: string, recheck: boolean): Promise<Resolved> {
   // Automatic: the first account that can read the pull requests. The remembered account is kept
   // unless it has no access (an SSO, rate-limit or network failure is shown, not "fixed" by switching);
   // other candidates are only tried, and their failures reported when no account works.
-  const remembered = bound ? bound.login.toLowerCase() : null;
+  const remembered = rememberedLogin;
   let firstHard: Resolved | null = null;
   let last: Resolved | null = null;
   for (const login of order(target)) {
@@ -323,7 +332,7 @@ async function resolvePrs(root: string, recheck: boolean): Promise<Resolved> {
     }
     const failed = fromList(r, login);
     if (r.error.kind !== "noAccess") {
-      if (login.toLowerCase() === remembered) return { ...base, ...failed };
+      if (login.toLowerCase() === remembered || r.error.kind === "network") return { ...base, ...failed };
       firstHard ??= failed;
     }
     last ??= failed;
@@ -398,9 +407,11 @@ export const usePrStore = create<PrStore>((set, get) => ({
       // Save the automatic choice now that the answer is known to be current, never over a hand-picked account.
       if (bind && !settings().ghAccounts[bind.key]?.manual) settings().setGhAccount(bind.key, { login: bind.login, manual: false });
       const prev = get().byRepo[root];
-      // The repository shown changed on its own (lookup now succeeds, remote re-pointed): everything keyed by PR number
-      // belonged to the old one.
-      const moved = !!prev?.target && !!data.target && targetKey(prev.target) !== targetKey(data.target);
+      // The repository or account shown changed on its own (lookup now succeeds, remote re-pointed or removed,
+      // automatic account switch): everything keyed by PR number belonged to the old one.
+      const ident = (t: PrTarget | null | undefined, acc: string | null | undefined) =>
+        t ? `${targetKey(t)}|${(acc ?? "").toLowerCase()}` : "";
+      const moved = !!prev?.loaded && !threw && "target" in data && ident(prev.target, prev.account) !== ident(data.target, data.account);
       if (moved) {
         generation.set(root, genOf(root) + 1);
         const repos = useRepos.getState();
@@ -487,6 +498,9 @@ export const usePrStore = create<PrStore>((set, get) => ({
       const name = await prApi.addRemote(root, r.target.owner, r.target.repo, anchor.name, r.account);
       toast.info(m.t("remoteAdded", { name }));
       await useRepos.getState().refreshState(root);
+      // a refresh started before the remote existed would still say it is missing: drop it
+      generation.set(root, genOf(root) + 1);
+      listInFlight.delete(root);
       await get().loadPrs(root, { force: true, silent: true });
     } catch (e) {
       toast.error(errMsg(e));

@@ -224,6 +224,22 @@ fn token_for(gh: &Path, login: &str) -> Result<Token, GhError> {
         || tok.len() > 1024
         || tok.chars().any(|c| c.is_whitespace() || c.is_control())
     {
+        // Only "gh has no such account" means the account is gone; a refused keychain or
+        // anything else is reported as what it is.
+        let err = String::from_utf8_lossy(&out.stderr).to_lowercase();
+        if !out.status.success()
+            && !err.contains("no oauth token")
+            && !err.contains("not logged in")
+            && !err.contains("no accounts")
+            && !err.trim().is_empty()
+        {
+            let msg = clean_message(&String::from_utf8_lossy(&out.stderr));
+            let kind = match classify(&err) {
+                "noAccess" | "notLoggedIn" => "other",
+                k => k,
+            };
+            return Err(GhError::new(kind, msg));
+        }
         return Err(GhError::new(
             "accountMissing",
             format!("gh 中没有已登录的账号 {login}"),
@@ -383,6 +399,9 @@ pub struct GhAccount {
     pub git_protocol: String,
     pub scopes: Vec<String>,
     pub error: Option<String>,
+    /// What the failure means (classify), when state isn't "success". "network": gh couldn't
+    /// reach GitHub to check, so the token may well be fine.
+    pub error_kind: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -424,12 +443,26 @@ struct RawAccount {
 const STATUS_JQ: &str =
     "[.hosts[][] | {host, login, active, state, tokenSource, gitProtocol, scopes, error}]";
 
+/// gh's per-account state "timeout", or an error that is about the connection, is "network";
+/// other failures are classified from gh's message.
+fn account_error_kind(state: &str, error: Option<&str>) -> Option<&'static str> {
+    match state {
+        "success" => None,
+        "timeout" => Some("network"),
+        _ => Some(match classify(error.unwrap_or("")) {
+            "other" => "tokenInvalid",
+            k => k,
+        }),
+    }
+}
+
 pub(crate) fn parse_status_json(out: &str) -> Option<Vec<GhAccount>> {
     let raw: Vec<RawAccount> = serde_json::from_str(out.trim()).ok()?;
     Some(
         raw.into_iter()
             .filter(|a| valid_login(&a.login) && valid_host(&a.host))
             .map(|a| GhAccount {
+                error_kind: account_error_kind(&a.state, a.error.as_deref()),
                 host: a.host,
                 login: a.login,
                 active: a.active,
@@ -509,6 +542,7 @@ pub(crate) fn parse_status_text(out: &str) -> Vec<GhAccount> {
             git_protocol: String::new(),
             scopes: Vec::new(),
             error: None,
+            error_kind: if ok { None } else { Some("tokenInvalid") },
         });
     }
     // Multi-account output has explicit Active lines; keep only the ones gh marked.
@@ -609,7 +643,8 @@ pub fn status(refresh: bool) -> GhStatus {
     };
     // A failed read (offline, slow keychain) is not remembered: the next call asks gh again.
     if let Ok(mut c) = STATUS.lock() {
-        *c = if s.error.is_none() {
+        let offline = s.accounts.iter().any(|a| a.error_kind == Some("network"));
+        *c = if s.error.is_none() && !offline {
             Some((Instant::now(), s.clone()))
         } else {
             None
@@ -723,6 +758,14 @@ mod tests {
             Some("The token in keyring is invalid.")
         );
         assert!(a[1].scopes.is_empty());
+        assert_eq!(a[0].error_kind, None);
+        assert_eq!(a[1].error_kind, Some("tokenInvalid"));
+        // offline: gh still exits 0 and marks each account failed with the connection error
+        let off = r#"[{"active":true,"error":"proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused","host":"github.com","login":"hodgekou","state":"error","tokenSource":"keyring"},
+            {"active":false,"host":"github.com","login":"hodge1997","state":"timeout","tokenSource":"keyring"}]"#;
+        let a = parse_status_json(off).unwrap();
+        assert_eq!(a[0].error_kind, Some("network"));
+        assert_eq!(a[1].error_kind, Some("network"));
         assert!(parse_status_json("not json").is_none());
     }
 

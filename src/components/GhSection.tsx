@@ -136,6 +136,7 @@ export default function GhSection() {
 function AccountRow({ a }: { a: GhAccount }) {
   const t = useT(m);
   const ok = a.state === "success";
+  const offline = !ok && a.errorKind === "network";
   const sub = [a.host, a.tokenSource && sourceLabel(a.tokenSource), a.gitProtocol && t("gitProtocol", { p: a.gitProtocol })].filter(Boolean).join(" · ");
   return (
     <li className="set-item set-item-top">
@@ -148,6 +149,11 @@ function AccountRow({ a }: { a: GhAccount }) {
               <CircleCheck size={12} aria-hidden />
               {t("valid")}
             </span>
+          ) : offline ? (
+            <span className="gh-pill">
+              <CircleAlert size={12} aria-hidden />
+              {t("unchecked")}
+            </span>
           ) : (
             <span className="gh-pill bad">
               <CircleAlert size={12} aria-hidden />
@@ -158,7 +164,8 @@ function AccountRow({ a }: { a: GhAccount }) {
           {a.host !== GH_HOST && <span className="gh-pill">{t("otherHost")}</span>}
         </div>
         <div className="set-item-sub">{sub}</div>
-        {!ok && (
+        {offline && a.error && <div className="gh-faint">{a.error}</div>}
+        {!ok && !offline && (
           <div className="gh-fix">
             {a.error && <div className="gh-faint">{a.error}</div>}
             <span>{t("fixInvalid")}</span>

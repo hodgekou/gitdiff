@@ -31,6 +31,8 @@ export interface GhAccount {
   gitProtocol: string;
   scopes: string[];
   error: string | null;
+  /** what a failed state means; "network": gh couldn't reach GitHub to check, the token may be fine */
+  errorKind: GhErrorKind | null;
 }
 
 export interface GhStatus {

@@ -7,12 +7,12 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 ### Added
 
 - **One gh account per repository.** Pull Requests are read through `gh` as the account bound to the repository, without switching gh's own active account (GitDiff hands that account's token to the single `gh` command and stores none). By default the account is chosen automatically: the SSH alias's account, an account named like the repository's owner, gh's active account, then the others, keeping the first that can read the pull requests and switching only when the current one has no access. The account menu in the Pull Requests section shows which signed-in accounts can access the repository and lets you pin one.
-- **Parent or fork pull requests.** When a repository's `origin` is a fork, the Pull Requests section switches between the parent's (the default) and the fork's own pull requests; the choice is remembered per repository. When no local remote points at the parent, a button adds one (`upstream`, same transport and SSH alias as the fork).
+- **Parent or fork pull requests.** When a repository's `origin` is a fork, the Pull Requests section switches between the parent's (the default) and the fork's own pull requests; the choice is remembered per repository. When no local remote points at the parent, a button adds one (`upstream`, same transport as the fork; over SSH it uses the alias of the repository's gh account when Settings › SSH knows one, else the fork's alias).
 - **Settings › GitHub CLI** shows whether gh is installed, its version and path, and each signed-in account with its sign-in state, gh's default account, where the token is stored and its scopes. It is read-only: accounts are added or removed with `gh auth login` / `gh auth logout`, which it offers to copy.
 
 ### Changed
 
-- When gh is missing, signed out or has no account with access, the Pull Requests section says which, with the command to copy and a Check again button. Public repositories are still listed without gh, now with a note that CI and review status need gh.
+- When gh is missing, signed out or has no account with access, the Pull Requests section says which, with the command to copy and a Check again button. Public repositories are still listed without gh, now with a note that CI and review status need gh. When gh's account list can't be read (offline, keychain prompt), the list is read as gh's active account and its real error is shown.
 - Pull requests of a parent and its fork are fetched to separate local refs, so the same number in both never shows the other's changes; a fork's pull request is checked out as `pr/<owner>-<number>`.
 - A failed merged-PR query is reported instead of silently leaving the Merged tab short.
 

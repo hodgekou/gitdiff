@@ -14,6 +14,7 @@ const acc = (login: string, extra: Partial<GhAccount> = {}): GhAccount => ({
   gitProtocol: "https",
   scopes: [],
   error: null,
+  errorKind: null,
   ...extra,
 });
 
