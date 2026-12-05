@@ -1,10 +1,11 @@
-//! Branch cleanup: list local / remote branches with their last commit time and whether the
-//! base branch (`master` / `main`) contains them (by history, or by content after a squash /
-//! rebase merge, see cleanup_content.rs), and delete remote branches in bulk. What to offer and
-//! protect is decided by the frontend (src/lib/branchCleanup.ts).
+//! Branch and worktree cleanup: list local / remote branches with their last commit time and
+//! whether the one chosen base branch (a remote's default branch, else the local `master` /
+//! `main`) contains them (by history, or by content after a squash / rebase merge, see
+//! cleanup_content.rs), check the linked worktrees, and delete remote branches in bulk. What to
+//! offer and protect is decided by the frontend (src/lib/branchCleanup.ts).
 
-use std::collections::HashSet;
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -53,13 +54,33 @@ pub struct CleanupBranch {
     pub merged: Option<MergeKind>,
 }
 
+/// A branch that can serve as the base: the local `master` / `main`, or one remote's default
+/// branch (`refs/remotes/<r>/HEAD`, else its `master`, else its `main`).
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BaseCandidate {
+    /// `refs/heads/master`, `refs/remotes/upstream/master`
+    pub full: String,
+    /// Branch name without the remote (`master`).
+    pub name: String,
+    /// None: the local branch.
+    pub remote: Option<String>,
+    pub sha: String,
+}
+
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct CleanupScan {
-    /// Short name of the base branch, None when the repository has neither `master` nor `main`.
+    /// Branch name of the base (`master`), None when no candidate exists.
     pub base: Option<String>,
-    /// Full refs whose history counts as merged (`refs/heads/master`, `refs/remotes/origin/master`, …).
-    pub base_refs: Vec<String>,
+    /// The base the branches were compared with: the one asked for, else `auto_base`.
+    pub base_ref: Option<BaseCandidate>,
+    /// Every candidate: the local ones first, then one per remote in `git remote` order.
+    pub base_candidates: Vec<BaseCandidate>,
+    /// Full ref picked when none is asked for (see `auto_base`).
+    pub auto_base: Option<String>,
+    /// remote → its default branch (`refs/remotes/<r>/HEAD`), for the remotes that have one.
+    pub remote_defaults: BTreeMap<String, String>,
     pub branches: Vec<CleanupBranch>,
     /// Configured remotes (`git remote`).
     pub remotes: Vec<String>,
@@ -76,8 +97,9 @@ pub struct CleanupScan {
     pub content_incomplete: bool,
 }
 
-/// Never deleted on a remote, whatever the caller asks for (the frontend filters them too).
-const PROTECTED: [&str; 3] = ["master", "main", "develop"];
+/// Never deleted on a remote, whatever the caller asks for; nor is the remote's default branch
+/// or the base. The frontend protects the same (`isSystemProtected` in src/lib/branchCleanup.ts).
+const PROTECTED: [&str; 2] = ["master", "main"];
 
 const SCAN_FORMAT: &str =
     "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(upstream)%00%(upstream:track,nobracket)";
@@ -197,25 +219,125 @@ fn parse_branches(out: &str, all: &[String], cleanable: &[String]) -> Vec<Cleanu
         .collect()
 }
 
-/// The base branch name and the refs that carry it: the local branch and every remote's
-/// copy. `master` wins over `main` when both exist anywhere.
-fn base_refs(branches: &[CleanupBranch]) -> (Option<String>, Vec<String>) {
-    for base in BASE_NAMES {
-        let refs: Vec<String> = branches
-            .iter()
-            .filter(|b| match b.kind {
-                "local" => b.name == base,
-                _ => b.remote.as_deref().is_some_and(|r| {
-                    b.name.len() == r.len() + 1 + base.len() && b.name.ends_with(base)
-                }),
-            })
-            .map(|b| b.full.clone())
-            .collect();
-        if !refs.is_empty() {
-            return (Some(base.to_string()), refs);
+/// Every remote's default branch: where `refs/remotes/<r>/HEAD` points (`origin/HEAD` →
+/// `master`), for the remotes that have one.
+fn remote_defaults(repo: &Path, all: &[String]) -> BTreeMap<String, String> {
+    let out = git::try_run(
+        repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%00%(symref)",
+            "refs/remotes",
+        ],
+    )
+    .unwrap_or_default();
+    let mut map = BTreeMap::new();
+    for line in out.lines() {
+        let Some((name, target)) = line.split_once('\0') else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix("refs/remotes/") else {
+            continue;
+        };
+        let Some(r) = remote_of(rest, all) else {
+            continue;
+        };
+        if rest.len() != r.len() + 5 || !rest.ends_with("/HEAD") {
+            continue;
+        }
+        if let Some(branch) = target
+            .strip_prefix("refs/remotes/")
+            .and_then(|t| t.strip_prefix(r.as_str()))
+            .and_then(|t| t.strip_prefix('/'))
+            .filter(|t| !t.is_empty())
+        {
+            map.insert(r.clone(), branch.to_string());
         }
     }
-    (None, Vec::new())
+    map
+}
+
+/// Base candidates from `for-each-ref SCAN_FORMAT refs/heads refs/remotes` (every remote, not
+/// only cleanable ones: the base may be read from a remote that is never cleaned up): the local
+/// `master` / `main`, then per remote (in `all` order) its default branch, else `master`, else
+/// `main`.
+fn base_candidates(
+    out: &str,
+    all: &[String],
+    defaults: &BTreeMap<String, String>,
+) -> Vec<BaseCandidate> {
+    let shas: HashMap<&str, &str> = out
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split('\0');
+            let full = f.next()?;
+            let sha = f.next().filter(|s| !s.is_empty())?;
+            Some((full, sha))
+        })
+        .collect();
+    let mut list = Vec::new();
+    for name in BASE_NAMES {
+        let full = format!("refs/heads/{name}");
+        if let Some(sha) = shas.get(full.as_str()) {
+            list.push(BaseCandidate {
+                full,
+                name: name.to_string(),
+                remote: None,
+                sha: sha.to_string(),
+            });
+        }
+    }
+    for r in all {
+        let names = defaults
+            .get(r)
+            .map(String::as_str)
+            .into_iter()
+            .chain(BASE_NAMES);
+        for name in names {
+            let full = format!("refs/remotes/{r}/{name}");
+            // `refs/remotes/a/b/master` may belong to remote `a/b`, not `a`
+            let owner = remote_of(&full["refs/remotes/".len()..], all);
+            if let (Some(sha), Some(owner)) = (shas.get(full.as_str()), owner) {
+                if owner == r {
+                    list.push(BaseCandidate {
+                        full,
+                        name: name.to_string(),
+                        remote: Some(r.clone()),
+                        sha: sha.to_string(),
+                    });
+                    break;
+                }
+            }
+        }
+    }
+    list
+}
+
+/// The base used when none is asked for: the first remote in `gh`'s order that has a
+/// candidate (the `gh repo set-default` one, `upstream`, `github`, `origin`, then the rest),
+/// else the local `master`, else the local `main`.
+/// Remotes the base is picked from automatically, in order: the one `gh repo set-default` chose,
+/// then `upstream`, `github`, `origin`. Any other remote (an `archive`, a colleague's fork) is
+/// used only when chosen by hand.
+fn base_remotes(all: &[String], resolved: Option<&str>) -> Vec<String> {
+    crate::pr::remote_order(all, resolved)
+        .into_iter()
+        .filter(|r| {
+            Some(r.as_str()) == resolved || ["upstream", "github", "origin"].contains(&r.as_str())
+        })
+        .collect()
+}
+
+fn auto_base(
+    candidates: &[BaseCandidate],
+    all: &[String],
+    resolved: Option<&str>,
+) -> Option<String> {
+    base_remotes(all, resolved)
+        .iter()
+        .find_map(|r| candidates.iter().find(|c| c.remote.as_ref() == Some(r)))
+        .or_else(|| candidates.iter().find(|c| c.remote.is_none()))
+        .map(|c| c.full.clone())
 }
 
 fn remote_names(repo: &Path) -> CmdResult<Vec<String>> {
@@ -258,15 +380,28 @@ fn same_push_destination(repo: &Path, remote: &str) -> bool {
         && urls(&["remote", "get-url", "--push", "--all", remote]).as_ref() == Some(&fetch)
 }
 
-/// Fetch the cleanable remotes (`all`), or only the user's own (see `own_remotes`).
-pub(crate) fn fetch_for_cleanup(repo: &Path, all: bool) -> CmdResult<String> {
+/// The remote `gh repo set-default` chose, if any.
+fn gh_resolved(repo: &Path) -> Option<String> {
+    git::try_run(
+        repo,
+        &["config", "--get-regexp", r"^remote\..*\.gh-resolved$"],
+    )
+    .and_then(|c| crate::pr::parse_gh_resolved(&c))
+}
+
+/// What `fetch_for_cleanup` returns when everything but the base's remote was fetched.
+pub(crate) const BASE_STALE: &str = "base-stale";
+
+/// Fetch the cleanable remotes (`all`), or only the user's own (see `own_remotes`), then bring
+/// the base up to date (`refresh_base`). Returns BASE_STALE when only the latter failed.
+pub(crate) fn fetch_for_cleanup(repo: &Path, all: bool, base: Option<&str>) -> CmdResult<String> {
     let names = remote_names(repo)?;
     let mut list = cleanable(repo, &names);
     if !all {
         let (push_remote, _) = push_and_upstream(repo)?;
         list = own_remotes(repo, &names, &list, &push_remote);
     }
-    for rm in list {
+    for rm in &list {
         let mapping = format!("+refs/heads/*:refs/remotes/{rm}/*");
         git::run(
             repo,
@@ -277,13 +412,114 @@ pub(crate) fn fetch_for_cleanup(repo: &Path, all: bool) -> CmdResult<String> {
                 "--no-recurse-submodules",
                 "--prune",
                 "--refmap=",
-                &rm,
+                rm,
                 &mapping,
             ],
         )
         .map_err(|e| redact_credentials(&e))?;
     }
-    Ok(String::new())
+    Ok(match refresh_base(repo, &names, &list, base) {
+        Ok(()) => String::new(),
+        Err(()) => BASE_STALE.to_string(),
+    })
+}
+
+/// Bring the base up to date on the remotes the scan picks it from: the one asked for (`base`, a
+/// full ref; a local one needs nothing), else the automatic order, stopping at the first that has
+/// a base (as `scan` does). A remote not fetched above (a read-only `upstream`) is fetched into
+/// `refs/remotes/<remote>/*` only, whatever its own refspecs map (one could force-update a local
+/// branch), and without pruning (`fetch.prune` would drop refs its other refspecs put there).
+/// Then the remote says which branch is its default and whether its master / main (and the
+/// branch asked for) still exist: the default is recorded as `refs/remotes/<remote>/HEAD`, and
+/// the tracking ref of one that is gone is removed, so a retired master is never taken for the
+/// base. An unreachable remote (a stale `upstream` URL) must not stop the cleanup of the user's
+/// own remotes: Err, and the dialog says the base may be out of date.
+fn refresh_base(
+    repo: &Path,
+    names: &[String],
+    fetched: &[String],
+    base: Option<&str>,
+) -> Result<(), ()> {
+    let (remotes, wanted): (Vec<String>, Option<String>) =
+        match base.and_then(|b| b.strip_prefix("refs/remotes/")) {
+            Some(rest) => match remote_of(rest, names) {
+                Some(r) => (vec![r.clone()], Some(rest[r.len() + 1..].to_string())),
+                None => return Ok(()),
+            },
+            None if base.is_some_and(|b| b.starts_with("refs/heads/")) => return Ok(()),
+            None => (base_remotes(names, gh_resolved(repo).as_deref()), None),
+        };
+    for rm in remotes {
+        let rm = v::remote(&rm).map_err(|_| ())?;
+        if !fetched.contains(&rm) {
+            let mapping = format!("+refs/heads/*:refs/remotes/{rm}/*");
+            git::run(
+                repo,
+                &[
+                    "fetch",
+                    "--no-tags",
+                    "--no-prune",
+                    "--no-recurse-submodules",
+                    "--no-write-fetch-head",
+                    "--refmap=",
+                    &rm,
+                    &mapping,
+                ],
+            )
+            .map_err(|_| ())?;
+        }
+        let mut check: Vec<String> = PROTECTED.iter().map(|n| n.to_string()).collect();
+        if let Some(w) = wanted.as_ref().filter(|w| v::refspec_part(w).is_ok()) {
+            if !check.contains(w) {
+                check.push(w.clone());
+            }
+        }
+        let mut args = vec![
+            "ls-remote".to_string(),
+            "--symref".into(),
+            rm.clone(),
+            "HEAD".into(),
+        ];
+        args.extend(check.iter().map(|n| format!("refs/heads/{n}")));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = git::exec(repo, &args, None).map_err(|_| ())?;
+        if out.code != 0 {
+            return Err(());
+        }
+        let (default, present) = parse_ls_remote_heads(&out.stdout_str());
+        for n in &check {
+            let tracking = format!("refs/remotes/{rm}/{n}");
+            if !present.contains(n)
+                && git::try_run(repo, &["rev-parse", "-q", "--verify", &tracking]).is_some()
+            {
+                let _ = git::run(repo, &["update-ref", "-d", &tracking]);
+            }
+        }
+        if let Some(d) = default.as_deref().filter(|d| v::refspec_part(d).is_ok()) {
+            let target = format!("refs/remotes/{rm}/{d}");
+            if git::try_run(repo, &["rev-parse", "-q", "--verify", &target]).is_some() {
+                let head = format!("refs/remotes/{rm}/HEAD");
+                let _ = git::run(repo, &["symbolic-ref", &head, &target]);
+            }
+        }
+        // the scan takes the first remote with a base: so does this
+        if wanted.is_some() || default.is_some() || !present.is_empty() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// The default branch and the branches listed by `git ls-remote --symref <remote> HEAD refs/heads/…`.
+fn parse_ls_remote_heads(text: &str) -> (Option<String>, Vec<String>) {
+    let default = parse_symref_head(text);
+    let present = text
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(_, r)| r.strip_prefix("refs/heads/"))
+        .map(String::from)
+        .collect();
+    (default, present)
 }
 
 /// Where `git push` goes from the current branch (`branch.<name>.pushRemote`,
@@ -347,8 +583,14 @@ fn own_remotes(
 
 /// `include_remotes`: false lists local branches only (fetching failed). `all_remotes`: list
 /// the branches of every cleanable remote; else only of the user's own remotes (needed for
-/// their base branches and for the remote copies of local branches).
-fn scan(repo: &Path, include_remotes: bool, all_remotes: bool) -> CmdResult<CleanupScan> {
+/// the remote copies of local branches). `base`: the full ref of the base asked for (one of
+/// the candidates), None or unknown = automatic (see `auto_base`).
+fn scan(
+    repo: &Path,
+    include_remotes: bool,
+    all_remotes: bool,
+    base: Option<&str>,
+) -> CmdResult<CleanupScan> {
     let all = remote_names(repo)?;
     let cleanable_list = if include_remotes {
         cleanable(repo, &all)
@@ -367,30 +609,54 @@ fn scan(repo: &Path, include_remotes: bool, all_remotes: bool) -> CmdResult<Clea
         &["for-each-ref", SCAN_FORMAT, "refs/heads", "refs/remotes"],
     )?;
     let mut branches = parse_branches(&out, &all, &listed);
-    let (base, refs) = base_refs(&branches);
-    let mut merged: HashSet<String> = HashSet::new();
-    for r in &refs {
+    // `[gone]` is only known for upstreams on remotes just fetched (with `--prune`): a stale
+    // tracking ref of another remote says nothing about the branch on that remote.
+    for b in &mut branches {
+        if b.gone {
+            let remote = b
+                .upstream
+                .as_deref()
+                .and_then(|u| u.strip_prefix("refs/remotes/"))
+                .and_then(|u| remote_of(u, &all));
+            b.gone = remote.is_some_and(|r| listed.contains(r));
+        }
+    }
+    let defaults = remote_defaults(repo, &all);
+    let candidates = base_candidates(&out, &all, &defaults);
+    let auto = auto_base(&candidates, &all, gh_resolved(repo).as_deref());
+    let chosen = base
+        .and_then(|b| candidates.iter().find(|c| c.full == b))
+        .or_else(|| {
+            auto.as_ref()
+                .and_then(|a| candidates.iter().find(|c| &c.full == a))
+        })
+        .cloned();
+    let mut content_incomplete = false;
+    if let Some(c) = &chosen {
         let list = git::run(
             repo,
             &[
                 "for-each-ref",
-                &format!("--merged={r}"),
+                &format!("--merged={}", c.sha),
                 "--format=%(refname)",
                 "refs/heads",
                 "refs/remotes",
             ],
         )?;
-        merged.extend(list.lines().map(str::to_string));
-    }
-    for b in &mut branches {
-        if merged.contains(&b.full) {
-            b.merged = Some(MergeKind::Ancestor);
+        let merged: std::collections::HashSet<&str> = list.lines().collect();
+        for b in &mut branches {
+            if merged.contains(b.full.as_str()) {
+                b.merged = Some(MergeKind::Ancestor);
+            }
         }
+        content_incomplete = mark_content_merged(repo, &mut branches, c, &own);
     }
-    let content_incomplete = mark_content_merged(repo, &mut branches, &refs, &own);
     Ok(CleanupScan {
-        base,
-        base_refs: refs,
+        base: chosen.as_ref().map(|c| c.name.clone()),
+        base_ref: chosen,
+        base_candidates: candidates,
+        auto_base: auto,
+        remote_defaults: defaults,
         remotes: all,
         head_upstream,
         push_remote,
@@ -401,64 +667,43 @@ fn scan(repo: &Path, include_remotes: bool, all_remotes: bool) -> CmdResult<Clea
     })
 }
 
-/// Mark the branches whose changes (not history) are in a base ref, comparing only with
-/// `compare` remotes (in that order) and the local base. Remote branches are checked against
-/// their own remote's base only (a fork having the change says nothing about another remote);
-/// local ones against each of those bases. Returns whether the check was incomplete.
+/// Mark the branches whose changes (not history) are in `base`: local branches, and the
+/// branches of the user's own remotes (`compare`) when the base is a remote's (a local base
+/// says nothing about what any remote has; other people's remotes are never compared).
+/// Returns whether the check was incomplete.
 fn mark_content_merged(
     repo: &Path,
     branches: &mut [CleanupBranch],
-    base_refs: &[String],
+    base: &BaseCandidate,
     compare: &[String],
 ) -> bool {
     let deadline = Instant::now() + CONTENT_BUDGET;
-    let mut incomplete = false;
-    let bases: Vec<(String, Option<String>)> = {
-        let mut list: Vec<(String, Option<String>)> = branches
-            .iter()
-            .filter(|b| base_refs.contains(&b.full))
-            .filter(|b| b.remote.as_ref().is_none_or(|r| compare.contains(r)))
-            .map(|b| (b.sha.clone(), b.remote.clone()))
-            .collect();
-        // compare order, the local base last
-        list.sort_by_key(|(_, remote)| match remote {
-            Some(r) => compare.iter().position(|c| c == r).unwrap_or(usize::MAX),
-            None => usize::MAX,
-        });
-        list
-    };
-    let mut checked: HashSet<(String, String)> = HashSet::new();
-    for (base_sha, base_remote) in bases {
-        let idx: Vec<usize> = branches
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| {
-                b.merged.is_none()
-                    && !base_refs.contains(&b.full)
-                    && !checked.contains(&(base_sha.clone(), b.sha.clone()))
-                    && match &base_remote {
-                        Some(r) => b.kind == "local" || b.remote.as_ref() == Some(r),
-                        None => b.kind == "local",
-                    }
-            })
-            .map(|(i, _)| i)
-            .collect();
-        if idx.is_empty() {
-            continue;
-        }
-        let tips: Vec<String> = idx.iter().map(|&i| branches[i].sha.clone()).collect();
-        let d = cleanup_content::detect(repo, &base_sha, &tips, deadline);
-        incomplete |= d.incomplete;
-        for i in idx {
-            let b = &mut branches[i];
-            if d.found.contains(&b.sha) {
-                b.merged = Some(MergeKind::Content);
-            } else if !d.incomplete {
-                checked.insert((base_sha.clone(), b.sha.clone()));
-            }
+    let idx: Vec<usize> = branches
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| {
+            b.merged.is_none()
+                && b.full != base.full
+                && match &b.remote {
+                    None => true,
+                    Some(r) => base.remote.is_some() && compare.contains(r),
+                }
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if idx.is_empty() {
+        return false;
+    }
+    let mut tips: Vec<String> = idx.iter().map(|&i| branches[i].sha.clone()).collect();
+    tips.sort();
+    tips.dedup();
+    let d = cleanup_content::detect(repo, &base.sha, &tips, deadline);
+    for i in idx {
+        if d.found.contains(&branches[i].sha) {
+            branches[i].merged = Some(MergeKind::Content);
         }
     }
-    incomplete
+    d.incomplete
 }
 
 #[tauri::command]
@@ -466,9 +711,18 @@ pub async fn cleanup_scan(
     repo: String,
     include_remotes: bool,
     all_remotes: Option<bool>,
+    base: Option<String>,
 ) -> CmdResult<CleanupScan> {
     let all_remotes = all_remotes.unwrap_or(true);
-    blocking(move || scan(&v::dir(&repo)?, include_remotes, all_remotes)).await
+    blocking(move || {
+        scan(
+            &v::dir(&repo)?,
+            include_remotes,
+            all_remotes,
+            base.as_deref(),
+        )
+    })
+    .await
 }
 
 #[derive(Deserialize, Debug)]
@@ -479,16 +733,20 @@ pub struct RemoteDelete {
     /// The tip the user reviewed: the remote branch is only deleted while it still points there.
     pub sha: String,
     /// Offered only because its changes are in the base (see `MergeKind::Content`): deleted
-    /// only while the remote's base branch is still where the scan saw it.
+    /// only while the base branch is still where the scan saw it, on its own remote.
     #[serde(default)]
     pub content: bool,
 }
 
-/// The remote's base branch as scanned.
+/// The base branch as scanned.
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteBase {
-    /// Branch name on the remote (`main`).
+    /// The remote it is on (`upstream`, may differ from the one deleted from); None: the local
+    /// branch, which never justifies deleting a remote branch by content.
+    #[serde(default)]
+    pub remote: Option<String>,
+    /// Branch name on that remote (`main`).
     pub name: String,
     pub sha: String,
 }
@@ -541,6 +799,26 @@ fn parse_push(stdout: &str, names: &[String], fallback: &str) -> Vec<DeleteResul
 }
 
 /// Where the remote's base branch is now (`git ls-remote`), None when that can't be told.
+/// The branch the remote's HEAD points at, read from the remote (None: it has none); Err when
+/// the remote can't be read.
+fn remote_head_now(repo: &Path, remote: &str) -> Result<Option<String>, ()> {
+    let out = git::exec(repo, &["ls-remote", "--symref", remote, "HEAD"], None).map_err(|_| ())?;
+    if out.code != 0 {
+        return Err(());
+    }
+    Ok(parse_symref_head(&out.stdout_str()))
+}
+
+/// `ref: refs/heads/<name>\tHEAD` from `git ls-remote --symref <remote> HEAD`.
+fn parse_symref_head(text: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        l.strip_prefix("ref: refs/heads/")?
+            .strip_suffix("\tHEAD")
+            .filter(|n| !n.is_empty())
+            .map(String::from)
+    })
+}
+
 fn remote_base_now(repo: &Path, remote: &str, base: &str) -> Option<String> {
     let target = format!("refs/heads/{base}");
     let out = git::exec(repo, &["ls-remote", remote, &target], None).ok()?;
@@ -560,20 +838,37 @@ fn delete_remote(
     base: Option<&RemoteBase>,
 ) -> CmdResult<Vec<DeleteResult>> {
     let rm = v::remote(remote)?;
+    let names = remote_names(repo)?;
     // `<remote>/<x>` must mean the remote's `refs/heads/<x>`, or the wrong branch could go.
-    if !cleanable(repo, &remote_names(repo)?).contains(&rm) {
+    if !cleanable(repo, &names).contains(&rm) {
         return Err(format!(
             "远端 {rm} 无法安全地将已扫描的分支映射到推送目标，不能批量清理"
         ));
     }
-    // Content-merged branches are justified by the base as scanned: if it moved since
-    // (force-push, revert, deletion) or can't be read, they are kept.
+    // Content-merged branches are justified by the base as scanned, read again from the remote
+    // it is on: if it moved since (force-push, revert, deletion) or can't be read, they are kept.
     let base_ok = branches.iter().any(|b| b.content)
         && base.is_some_and(|b| {
-            v::refspec_part(&b.name).is_ok()
-                && v::sha(&b.sha).is_ok()
-                && remote_base_now(repo, &rm, &b.name).is_some_and(|now| now == b.sha)
+            b.remote.as_deref().is_some_and(|br| {
+                v::remote(br).is_ok_and(|br| names.contains(&br))
+                    && v::refspec_part(&b.name).is_ok()
+                    && v::sha(&b.sha).is_ok()
+                    && remote_base_now(repo, br, &b.name).is_some_and(|now| now == b.sha)
+            })
         });
+    // The remote's own default branch and the base are never deleted either.
+    // The default as last fetched, and as the remote says now (it may have changed since, or
+    // never been recorded); the push fails anyway when the remote can't be reached.
+    let default = remote_defaults(repo, &names).remove(&rm);
+    // unknown (the remote can't be read now): nothing is deleted there
+    let live_default = remote_head_now(repo, &rm)
+        .map_err(|_| format!("无法读取远端 {rm} 的默认分支，未删除任何分支"))?;
+    let protected = |name: &str| {
+        PROTECTED.contains(&name)
+            || default.as_deref() == Some(name)
+            || live_default.as_deref() == Some(name)
+            || base.is_some_and(|b| b.name == name)
+    };
     let mut results = Vec::with_capacity(branches.len());
     let mut checked = Vec::with_capacity(branches.len());
     for (index, b) in branches.iter().enumerate() {
@@ -593,7 +888,7 @@ fn delete_remote(
             }
         })?;
         let sha = v::sha(&b.sha)?;
-        if PROTECTED.contains(&name.as_str()) {
+        if protected(&name) {
             results.push((
                 index,
                 DeleteResult {
@@ -669,7 +964,7 @@ fn delete_remote(
 
 /// Delete branches of one remote (`git push --porcelain --force-with-lease=… <remote> :refs/heads/<name>…`).
 /// One result per branch in request order. Invalid requests are rejected before pushing.
-/// `base`: the remote's base branch as scanned, required by `content` branches.
+/// `base`: the base branch as scanned, required by `content` branches.
 #[tauri::command]
 pub async fn delete_remote_branches(
     repo: String,
@@ -682,6 +977,223 @@ pub async fn delete_remote_branches(
         delete_remote(&v::dir(&repo)?, &remote, &branches, base.as_ref())
     })
     .await
+}
+
+/// A worktree as bulk cleanup sees it (`WorktreeCheck` in src/api/git.ts).
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeCheck {
+    pub path: String,
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub bare: bool,
+    pub locked: bool,
+    pub lock_reason: Option<String>,
+    pub prunable: bool,
+    pub is_main: bool,
+    pub is_current: bool,
+    /// Committer date of HEAD (unix seconds), 0 when unknown.
+    pub time: i64,
+    /// HEAD is reachable from the base asked for.
+    pub merged: bool,
+    /// "clean", "dirty" (`changes` entries), "op" (`op` in progress), "submodule",
+    /// "unknown" (couldn't be checked in time), or "unchecked" (never removable: main, current,
+    /// bare, locked, missing).
+    pub state: &'static str,
+    pub changes: usize,
+    pub op: Option<&'static str>,
+}
+
+/// Time one worktree's checks may take; past it the worktree counts as "unknown".
+const WORKTREE_BUDGET: Duration = Duration::from_secs(8);
+/// Worktrees checked at once.
+const WORKTREE_PARALLEL: usize = 4;
+/// `git status` output kept per worktree; more means "dirty" all the same.
+const STATUS_MAX: usize = 1 << 20;
+
+/// Entries of `git status --porcelain=v1 -z` (a rename / copy carries a second path).
+fn count_status(out: &[u8]) -> usize {
+    let mut n = 0;
+    let mut fields = out.split(|&c| c == 0).filter(|f| !f.is_empty());
+    while let Some(f) = fields.next() {
+        n += 1;
+        if matches!(f.first(), Some(b'R' | b'C')) {
+            fields.next();
+        }
+    }
+    n
+}
+
+/// True when `git worktree remove` would refuse for submodules: the worktree's git dir has
+/// `modules`, or a gitlink of its index is checked out (has a `.git`).
+fn has_submodules(dir: &Path, gd: &Path) -> bool {
+    if gd.join("modules").is_dir() {
+        return true;
+    }
+    if !dir.join(".gitmodules").exists() {
+        return false;
+    }
+    let Some(out) = git::try_run(dir, &["ls-files", "--stage", "-z"]) else {
+        return true;
+    };
+    out.split('\0').any(|e| {
+        e.strip_prefix("160000 ")
+            .and_then(|r| r.split_once('\t'))
+            .is_some_and(|(_, path)| dir.join(path).join(".git").exists())
+    })
+}
+
+/// Files `git status` doesn't look at: marked assume-unchanged (any change goes unseen), or
+/// skip-worktree and present on disk (a sparse checkout leaves them out; one that is there may
+/// hold changes). None: the index can't be read.
+fn hidden_files(dir: &Path) -> Option<bool> {
+    let out = git::try_run(dir, &["ls-files", "-v", "-z"])?;
+    Some(out.split('\0').any(|e| {
+        let Some((tag, path)) = e.split_once(' ') else {
+            return false;
+        };
+        let assumed = tag.len() == 1 && tag.chars().all(|c| c.is_ascii_lowercase());
+        assumed || (tag == "S" && dir.join(path).symlink_metadata().is_ok())
+    }))
+}
+
+/// (state, changed entries, operation in progress)
+pub(crate) type WorktreeState = (&'static str, usize, Option<&'static str>);
+
+/// State of one removable worktree: in-progress operation, submodules, then `git status`
+/// (untracked files always listed, whatever `status.showUntrackedFiles` says).
+pub(crate) fn check_worktree(dir: &Path) -> WorktreeState {
+    let deadline = Instant::now() + WORKTREE_BUDGET;
+    let Some(gd) = git::try_run(dir, &["rev-parse", "--absolute-git-dir"])
+        .map(|s| PathBuf::from(s.trim_end_matches(['\r', '\n'])))
+    else {
+        return ("unknown", 0, None);
+    };
+    if let Some(op) = crate::commands::operation_in_progress(dir, &gd) {
+        return ("op", 0, Some(op));
+    }
+    if has_submodules(dir, &gd) {
+        return ("submodule", 0, None);
+    }
+    match hidden_files(dir) {
+        Some(false) => {}
+        Some(true) => return ("hidden", 0, None),
+        None => return ("unknown", 0, None),
+    }
+    let status: &[&str] = &[
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+    ];
+    match git::pipeline(dir, &[status], b"", deadline, STATUS_MAX) {
+        Ok(git::Piped::Done(out)) if out.code == 0 => match count_status(&out.stdout) {
+            0 => ("clean", 0, None),
+            n => ("dirty", n, None),
+        },
+        // too many to count: dirty, number unknown (0)
+        Ok(git::Piped::Truncated) => ("dirty", 0, None),
+        _ => ("unknown", 0, None),
+    }
+}
+
+fn worktree_checks(repo: &Path, base: Option<&str>) -> CmdResult<Vec<WorktreeCheck>> {
+    let list = crate::commands::list_worktrees(repo)?;
+    let base = base.map(v::sha).transpose()?;
+    let heads: Vec<&str> = {
+        // an unborn worktree lists an all-zero HEAD: no commit to read
+        let mut h: Vec<&str> = list
+            .iter()
+            .filter_map(|w| w.head.as_deref())
+            .filter(|h| h.bytes().any(|b| b != b'0'))
+            .collect();
+        h.sort_unstable();
+        h.dedup();
+        h
+    };
+    let mut times: HashMap<String, i64> = HashMap::new();
+    if !heads.is_empty() {
+        // one commit that can't be read must not lose every other one's time
+        let mut args = vec![
+            "log",
+            "--no-walk=unsorted",
+            "--ignore-missing",
+            "--no-show-signature",
+            "--format=%H %ct",
+        ];
+        args.extend(heads.iter().copied());
+        for line in git::try_run(repo, &args).unwrap_or_default().lines() {
+            if let Some((sha, t)) = line.split_once(' ') {
+                times.insert(sha.to_string(), t.trim().parse().unwrap_or(0));
+            }
+        }
+    }
+    let merged = |head: &str| {
+        base.as_deref().is_some_and(|b| {
+            git::exec(repo, &["merge-base", "--is-ancestor", head, b], None)
+                .is_ok_and(|o| o.code == 0)
+        })
+    };
+    let removable = |w: &crate::commands::WorktreeInfo| {
+        !w.is_main && !w.is_current && !w.bare && !w.locked && !w.prunable && w.head.is_some()
+    };
+    let todo: Vec<usize> = (0..list.len()).filter(|&i| removable(&list[i])).collect();
+    let mut states: HashMap<usize, WorktreeState> = HashMap::new();
+    for chunk in todo.chunks(WORKTREE_PARALLEL) {
+        let done: Vec<(usize, WorktreeState)> = std::thread::scope(|sc| {
+            let jobs: Vec<_> = chunk
+                .iter()
+                .map(|&i| {
+                    let dir = PathBuf::from(&list[i].path);
+                    (i, sc.spawn(move || check_worktree(&dir)))
+                })
+                .collect();
+            jobs.into_iter()
+                .map(|(i, j)| (i, j.join().unwrap_or(("unknown", 0, None))))
+                .collect()
+        });
+        states.extend(done);
+    }
+    Ok(list
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            let (state, changes, op) = states.get(&i).copied().unwrap_or(("unchecked", 0, None));
+            let head = w.head.clone();
+            WorktreeCheck {
+                path: w.path.clone(),
+                time: head
+                    .as_ref()
+                    .and_then(|h| times.get(h))
+                    .copied()
+                    .unwrap_or(0),
+                merged: head.as_deref().is_some_and(merged),
+                head,
+                branch: w.branch.clone(),
+                bare: w.bare,
+                locked: w.locked,
+                lock_reason: w.lock_reason.clone(),
+                prunable: w.prunable,
+                is_main: w.is_main,
+                is_current: w.is_current,
+                state,
+                changes,
+                op,
+            }
+        })
+        .collect())
+}
+
+/// Every worktree of `repo`'s repository with what bulk cleanup needs to know: whether it can
+/// be removed without losing anything (`state`), and whether its HEAD is in `base` (a sha).
+#[tauri::command]
+pub async fn cleanup_worktrees(
+    repo: String,
+    base: Option<String>,
+) -> CmdResult<Vec<WorktreeCheck>> {
+    blocking(move || worktree_checks(&v::dir(&repo)?, base.as_deref())).await
 }
 
 #[cfg(test)]
@@ -735,33 +1247,81 @@ mod tests {
     }
 
     #[test]
-    fn base_prefers_master_and_collects_remote_copies() {
-        let out = "refs/heads/main\x00a\x001\nrefs/remotes/origin/master\x00b\x001\nrefs/remotes/team/fork/master\x00c\x001\nrefs/remotes/origin/xmaster\x00d\x001\n";
-        let (base, refs) = base_refs(&parse_branches(out, &remotes(), &remotes()));
-        assert_eq!(base.as_deref(), Some("master"));
+    fn parses_the_remote_head_symref() {
         assert_eq!(
-            refs,
+            parse_symref_head("ref: refs/heads/release\tHEAD\n0123abcd\tHEAD\n").as_deref(),
+            Some("release")
+        );
+        assert_eq!(parse_symref_head("0123abcd\tHEAD\n"), None);
+        assert_eq!(parse_symref_head(""), None);
+    }
+
+    #[test]
+    fn base_candidates_one_per_remote_and_the_auto_pick_follows_gh() {
+        let all: Vec<String> = ["origin", "team/fork", "upstream", "team"]
+            .map(String::from)
+            .to_vec();
+        let out = "refs/heads/main\x00a\x001\n\
+                   refs/heads/master\x00b\x001\n\
+                   refs/remotes/origin/master\x00c\x001\n\
+                   refs/remotes/origin/xmaster\x00d\x001\n\
+                   refs/remotes/team/fork/master\x00e\x001\n\
+                   refs/remotes/upstream/main\x00f\x001\n\
+                   refs/remotes/upstream/trunk\x00g\x001\n";
+        let mut defaults = BTreeMap::new();
+        defaults.insert("upstream".to_string(), "trunk".to_string());
+        let c = base_candidates(out, &all, &defaults);
+        let view: Vec<(&str, Option<&str>, &str)> = c
+            .iter()
+            .map(|c| (c.full.as_str(), c.remote.as_deref(), c.sha.as_str()))
+            .collect();
+        // master before main locally; a remote's HEAD wins over its master / main; `team` has
+        // no branch of its own (`team/fork/master` belongs to `team/fork`)
+        assert_eq!(
+            view,
             [
-                "refs/remotes/origin/master",
-                "refs/remotes/team/fork/master"
+                ("refs/heads/master", None, "b"),
+                ("refs/heads/main", None, "a"),
+                ("refs/remotes/origin/master", Some("origin"), "c"),
+                ("refs/remotes/team/fork/master", Some("team/fork"), "e"),
+                ("refs/remotes/upstream/trunk", Some("upstream"), "g"),
             ]
         );
-        let (base, refs) = base_refs(&parse_branches(
-            "refs/heads/main\x00a\x001\n",
-            &remotes(),
-            &remotes(),
-        ));
-        assert_eq!(base.as_deref(), Some("main"));
-        assert_eq!(refs, ["refs/heads/main"]);
+        // upstream before origin; `gh repo set-default` before both
         assert_eq!(
-            base_refs(&parse_branches(
-                "refs/heads/dev\x00a\x001\n",
-                &remotes(),
-                &remotes()
-            ))
-            .0,
-            None
+            auto_base(&c, &all, None).as_deref(),
+            Some("refs/remotes/upstream/trunk")
         );
+        assert_eq!(
+            auto_base(&c, &all, Some("team/fork")).as_deref(),
+            Some("refs/remotes/team/fork/master")
+        );
+        // any other remote only by hand: the local master before `team/fork`
+        let fork_only: Vec<BaseCandidate> = c
+            .iter()
+            .filter(|x| {
+                x.remote.as_deref() != Some("origin") && x.remote.as_deref() != Some("upstream")
+            })
+            .cloned()
+            .collect();
+        assert_eq!(
+            auto_base(&fork_only, &all, None).as_deref(),
+            Some("refs/heads/master")
+        );
+        // no remote has one: the local master
+        let local = base_candidates("refs/heads/master\x00b\x001\n", &all, &BTreeMap::new());
+        assert_eq!(
+            auto_base(&local, &all, None).as_deref(),
+            Some("refs/heads/master")
+        );
+        assert!(base_candidates("refs/heads/dev\x00a\x001\n", &all, &BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn counts_status_entries_with_renames() {
+        assert_eq!(count_status(b""), 0);
+        assert_eq!(count_status(b" M a.txt\0?? new\0"), 2);
+        assert_eq!(count_status(b"R  new name\0old name\0 D gone\0"), 2);
     }
 
     #[test]

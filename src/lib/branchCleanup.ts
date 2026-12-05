@@ -1,15 +1,20 @@
-// Branch cleanup (sidebar → 清理分支): which branches of a `cleanup_scan` to offer for deletion,
-// and which to keep no matter what. Pure, so the rules are unit-tested.
-import type { CleanupBranch, CleanupScan, MergeKind } from "../api/git";
+// Branch and worktree cleanup (sidebar → 清理分支和 worktree): which branches of a `cleanup_scan`
+// and which worktrees of `cleanup_worktrees` to offer, and which to keep no matter what. Pure, so
+// the rules are unit-tested.
+import type { CleanupBranch, CleanupScan, MergeKind, WorktreeCheck } from "../api/git";
 
-/** Never offered for deletion, locally or on any remote (besides the detected base branch). */
-export const PROTECTED_NAMES: readonly string[] = ["master", "main", "develop"];
+/** Never offered for deletion, locally or on any remote, whatever the user skips or unskips (nor
+ *  are the base and each remote's default branch). The backend refuses them on remotes too
+ *  (`PROTECTED` in src-tauri/src/cleanup.rs). */
+export const PROTECTED_NAMES: readonly string[] = ["master", "main"];
+/** Skipped in a repository until the user unskips them there. */
+export const DEFAULT_SKIPS: readonly string[] = ["develop"];
 /** "Not updated for …": the choices, shortest first, and the default. */
 export const STALE_PERIODS = ["3d", "1w", "1m", "3m"] as const;
 export type StalePeriod = (typeof STALE_PERIODS)[number];
 export const DEFAULT_STALE_PERIOD: StalePeriod = "3m";
 
-export type SkipReason = "base" | "protected" | "head" | "worktree" | "headUpstream";
+export type SkipReason = "base" | "protected" | "head" | "user" | "worktree" | "headUpstream";
 
 export interface CleanupRow {
   branch: CleanupBranch;
@@ -24,6 +29,9 @@ export interface CleanupRow {
   gone: boolean;
   /** why it is kept although it matches a rule; null = offered for deletion */
   skip: SkipReason | null;
+  /** skip "worktree": the worktree that has it checked out and why that can't be removed; null
+   *  when worktrees aren't removed at all (`rules.worktrees` off) */
+  blocker: WorktreeCheck | null;
 }
 
 export interface CleanupContext {
@@ -33,6 +41,8 @@ export interface CleanupContext {
   headUpstream: string | null;
   /** worktrees with a branch checked out (any, including the main one and this one) */
   worktrees: readonly CleanupWorktree[];
+  /** branch names the user skips in this repository, local and remote alike (`shortName`) */
+  skips: ReadonlySet<string>;
   now: Date;
 }
 
@@ -40,8 +50,29 @@ export interface CleanupWorktree {
   branch: string;
   path: string;
   head: string | null;
-  /** a linked worktree other than this one, not locked: `git worktree remove` may delete it */
+  /** a linked worktree other than this one, not locked, with nothing to lose (or only a record
+   *  left): bulk cleanup may remove it */
   removable: boolean;
+  /** what `cleanup_worktrees` found */
+  check?: WorktreeCheck;
+}
+
+/** Worktrees with a branch checked out, from `cleanup_worktrees`. */
+export function worktreeContext(checks: readonly WorktreeCheck[]): CleanupWorktree[] {
+  return checks.flatMap((c) =>
+    c.branch ? [{ branch: c.branch, path: c.path, head: c.head, removable: removableCheck(c), check: c }] : [],
+  );
+}
+
+/** Nothing is lost by removing it: a clean linked worktree, or the record of a missing one. */
+export function removableCheck(c: WorktreeCheck): boolean {
+  return !c.isMain && !c.isCurrent && !c.bare && !c.locked && (c.prunable || c.state === "clean");
+}
+
+/** master / main, and a remote branch that is its remote's default branch. */
+export function isProtected(b: CleanupBranch, remoteDefaults: Readonly<Record<string, string>>): boolean {
+  const n = shortName(b);
+  return PROTECTED_NAMES.includes(n) || (b.kind === "remote" && !!b.remote && remoteDefaults[b.remote] === n);
 }
 
 export interface CleanupRules {
@@ -82,16 +113,14 @@ function worktreeOf(b: CleanupBranch, ctx: CleanupContext): CleanupWorktree | nu
   return w.removable && w.head === b.sha ? w : null;
 }
 
-function skipReason(b: CleanupBranch, base: string | null, ctx: CleanupContext, rules: Pick<CleanupRules, "worktrees">): SkipReason | null {
+function skipReason(b: CleanupBranch, scan: Pick<CleanupScan, "base" | "remoteDefaults">, ctx: CleanupContext, rules: Pick<CleanupRules, "worktrees">): SkipReason | null {
   const n = shortName(b);
-  if (base && n === base) return "base";
-  if (PROTECTED_NAMES.includes(n)) return "protected";
-  if (b.kind === "local") {
-    if (n === ctx.headBranch) return "head";
-    if (ctx.worktrees.some((w) => w.branch === n) && !(rules.worktrees && worktreeOf(b, ctx))) return "worktree";
-  } else if (ctx.headUpstream && b.full === ctx.headUpstream) {
-    return "headUpstream";
-  }
+  if (scan.base && n === scan.base) return "base";
+  if (isProtected(b, scan.remoteDefaults)) return "protected";
+  if (b.kind === "local" && n === ctx.headBranch) return "head";
+  if (b.kind === "remote" && ctx.headUpstream && b.full === ctx.headUpstream) return "headUpstream";
+  if (ctx.skips.has(n)) return "user";
+  if (b.kind === "local" && ctx.worktrees.some((w) => w.branch === n) && !(rules.worktrees && worktreeOf(b, ctx))) return "worktree";
   return null;
 }
 
@@ -104,10 +133,14 @@ export function classify(scan: CleanupScan, ctx: CleanupContext, rules: CleanupR
     const stale = b.time > 0 && b.time < cutoff;
     const gone = b.kind === "local" && b.gone;
     if (!((rules.merged && merged) || (rules.stale && stale) || (rules.gone && gone))) continue;
-    const skip = skipReason(b, scan.base, ctx, rules);
+    const skip = skipReason(b, scan, ctx, rules);
     const worktree = skip === null && b.kind === "local" ? (worktreeOf(b, ctx)?.path ?? null) : null;
-    const copy = skip === null ? remoteCopy(b, scan, ctx, rules) : null;
-    rows.push({ branch: b, worktree, remoteCopy: copy, merged, stale, gone, skip });
+    const blocker = skip === "worktree" && rules.worktrees ? (ctx.worktrees.find((w) => w.branch === b.name)?.check ?? null) : null;
+    const row: CleanupRow = { branch: b, worktree, remoteCopy: null, merged, stale, gone, skip, blocker };
+    // A copy offered only because the changes are in a local base can't be vouched for on the
+    // remote: the backend refuses it, so it isn't offered.
+    if (skip === null && (scan.baseRef?.remote || !contentOnly(row, rules))) row.remoteCopy = remoteCopy(b, scan, ctx, rules);
+    rows.push(row);
   }
   rows.sort((a, b) => Number(a.skip !== null) - Number(b.skip !== null) || a.branch.time - b.branch.time || a.branch.name.localeCompare(b.branch.name));
   return { local: rows.filter((r) => r.branch.kind === "local"), remote: rows.filter((r) => r.branch.kind === "remote") };
@@ -121,7 +154,7 @@ export function remoteCopy(b: CleanupBranch, scan: CleanupScan, ctx: CleanupCont
   const r = scan.branches.find((x) => x.kind === "remote" && x.full === b.upstream);
   if (!r?.remote || !scan.contentRemotes.includes(r.remote)) return null;
   if (shortName(r) !== b.name || r.sha !== b.sha) return null;
-  return skipReason(r, scan.base, ctx, rules) === null ? r : null;
+  return skipReason(r, scan, ctx, rules) === null ? r : null;
 }
 
 /** Offered only because its changes are in the base: such a remote branch is deleted only while
@@ -184,4 +217,92 @@ export function groupByRemote(rows: readonly CleanupRow[], own: string | null): 
   return [...groups.entries()]
     .map(([remote, list]) => ({ remote, rows: list }))
     .sort((a, b) => Number(b.remote === own) - Number(a.remote === own) || a.remote.localeCompare(b.remote));
+}
+
+/** Why a worktree is kept although it matches. */
+export type WorktreeSkip = "main" | "current" | "bare" | "locked" | "op" | "dirty" | "submodule" | "hidden" | "unknown";
+
+export interface WorktreeRow {
+  check: WorktreeCheck;
+  /** "branch": goes with the local branch it has checked out; "detached": no branch; "missing":
+   *  its directory is gone, only the record is cleared */
+  kind: "branch" | "detached" | "missing";
+  /** the local branch (full ref) whose deletion needs this worktree removed first */
+  link: string | null;
+  merged: boolean;
+  stale: boolean;
+  skip: WorktreeSkip | null;
+  /** selected unless the user changes it (a linked one follows its branch instead) */
+  byDefault: boolean;
+}
+
+function worktreeSkip(c: WorktreeCheck): WorktreeSkip | null {
+  if (c.isMain) return "main";
+  if (c.isCurrent) return "current";
+  if (c.bare) return "bare";
+  if (c.locked) return "locked";
+  if (c.prunable) return null;
+  switch (c.state) {
+    case "op":
+    case "dirty":
+    case "submodule":
+    case "hidden":
+    case "unknown":
+      return c.state;
+    default:
+      return null;
+  }
+}
+
+/**
+ * The worktrees to show: those of the listed local branches (only with `rules.worktrees`), the
+ * detached ones whose HEAD matches the merged / stale rules, and every missing one (whatever the
+ * rules: it is only a record). Deletable ones first (oldest first), then kept ones.
+ * A detached HEAD only stale (not in the base) and a missing directory (maybe an unmounted drive)
+ * start unselected: removing the first loses commits no branch points at.
+ */
+/** A worktree as checked: a choice made on it no longer holds once any of this changes (a rescan
+ *  can find another commit, branch or state at the same path). */
+export function worktreeKey(c: WorktreeCheck): string {
+  return [c.path, c.head ?? "", c.branch ?? "", c.prunable ? "missing" : ""].join("\0");
+}
+
+/** Selected with its branch until chosen on its own. A missing one never is: its folder may be on
+ *  a drive that isn't mounted, so its record is cleared only when ticked by hand. */
+export function followsBranch(w: WorktreeRow): boolean {
+  return w.link !== null && w.kind === "branch";
+}
+
+/** No branch points at its commit and the base doesn't hold it: once the worktree (or a missing
+ *  one's record, with its HEAD log) is gone, the commit can't be found again. */
+export function detachedRisk(w: WorktreeRow): boolean {
+  return !w.check.branch && !w.merged && (w.kind === "detached" || w.kind === "missing");
+}
+
+export function worktreeRows(
+  checks: readonly WorktreeCheck[],
+  local: readonly CleanupRow[],
+  rules: Pick<CleanupRules, "merged" | "stale" | "period" | "worktrees">,
+  now: Date,
+): WorktreeRow[] {
+  const cutoff = staleCutoff(now, rules.period);
+  const rows: WorktreeRow[] = [];
+  for (const c of checks) {
+    const stale = c.time > 0 && c.time < cutoff;
+    const skip = worktreeSkip(c);
+    const row = c.branch ? local.find((r) => r.branch.name === c.branch) : undefined;
+    const linked = row && row.skip === null && row.worktree === c.path;
+    if (c.prunable) {
+      if (c.branch && !rules.worktrees) continue;
+      rows.push({ check: c, kind: "missing", link: linked ? row.branch.full : null, merged: c.branch ? !!row?.merged : c.merged, stale, skip, byDefault: false });
+    } else if (c.branch) {
+      if (!rules.worktrees || !row) continue;
+      if (linked) rows.push({ check: c, kind: "branch", link: row.branch.full, merged: row.merged !== null, stale: row.stale, skip: null, byDefault: false });
+      else if (row.skip === "worktree" && skip) rows.push({ check: c, kind: "branch", link: null, merged: row.merged !== null, stale: row.stale, skip, byDefault: false });
+    } else if (c.head && !c.bare && ((rules.merged && c.merged) || (rules.stale && stale))) {
+      rows.push({ check: c, kind: "detached", link: null, merged: c.merged, stale, skip, byDefault: c.merged && skip === null });
+    }
+  }
+  rows.sort((a, b) => Number(a.skip !== null) - Number(b.skip !== null) || a.check.time - b.check.time || a.check.path.localeCompare(b.check.path));
+  return rows;
 }

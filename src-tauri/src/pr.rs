@@ -198,7 +198,7 @@ fn resolve_github_com_host(host: &str, is_ssh: bool) -> Option<String> {
 }
 
 /// The remote `gh repo set-default` chose (`remote.<name>.gh-resolved = base`), if any.
-fn parse_gh_resolved(config: &str) -> Option<String> {
+pub(crate) fn parse_gh_resolved(config: &str) -> Option<String> {
     config.lines().find_map(|l| {
         let (key, val) = l.split_once(' ')?;
         let name = key.strip_prefix("remote.")?.strip_suffix(".gh-resolved")?;
@@ -209,7 +209,7 @@ fn parse_gh_resolved(config: &str) -> Option<String> {
 /// Order in which remotes are tried as the PR repository, the same as `gh`: the
 /// `gh repo set-default` remote, then `upstream`, `github`, `origin`, then the rest (in the fork
 /// workflow the pull requests live on `upstream`).
-fn remote_order(remotes: &[String], resolved: Option<&str>) -> Vec<String> {
+pub(crate) fn remote_order(remotes: &[String], resolved: Option<&str>) -> Vec<String> {
     let mut out: Vec<String> = remotes.to_vec();
     out.sort_by_key(|r| match r.as_str() {
         r if Some(r) == resolved => 0,

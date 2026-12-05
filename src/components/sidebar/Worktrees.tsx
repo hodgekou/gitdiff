@@ -1,7 +1,7 @@
 // Sidebar "worktrees" section: one row per worktree of the repository. A click opens the worktree's
 // tab or goes to it; it never changes what another tab shows.
 import { memo } from "react";
-import { Check, Copy, Eraser, ExternalLink, FolderGit2, FolderOpen, Lock, LockOpen, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { BrushCleaning, Check, Copy, Eraser, ExternalLink, FolderGit2, FolderOpen, Lock, LockOpen, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { git, errMsg, type WorktreeInfo } from "../../api/git";
 import { useRepos } from "../../store/repo";
 import { useUnread } from "../../store/unread";
@@ -13,6 +13,8 @@ import { showMenu, toast, type MenuItem } from "../ui";
 import { isMac } from "../shortcuts";
 import { useT } from "../../i18n";
 import { m } from "../../i18n/locales/worktree";
+import { m as cm } from "../../i18n/locales/cleanup";
+import { openBranchCleanup } from "../BranchCleanupDialog";
 
 /** Context menu of one worktree (sidebar row and graph chip). */
 export function worktreeMenu(root: string, wt: WorktreeInfo): MenuItem[] {
@@ -61,6 +63,8 @@ export function worktreeSectionMenu(root: string): MenuItem[] {
       disabled: !wops.worktreesOf(root).some((w) => w.prunable),
       onClick: () => void wops.pruneWorktrees(root),
     },
+    "sep",
+    { label: cm.t("openMenu"), icon: <BrushCleaning size={16} />, onClick: () => openBranchCleanup(root, "worktree") },
   ];
 }
 

@@ -88,6 +88,7 @@ pub fn run() {
             commands::remote_urls,
             cleanup::cleanup_scan,
             cleanup::delete_remote_branches,
+            cleanup::cleanup_worktrees,
             commands::log,
             commands::commit_detail,
             commands::status,

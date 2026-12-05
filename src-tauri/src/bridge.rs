@@ -41,6 +41,11 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
             arg(a, "repo")?,
             arg(a, "includeRemotes")?,
             arg(a, "allRemotes")?,
+            arg(a, "base")?,
+        ))),
+        "cleanup_worktrees" => val(block_on(crate::cleanup::cleanup_worktrees(
+            arg(a, "repo")?,
+            arg(a, "base")?,
         ))),
         "delete_remote_branches" => val(block_on(crate::cleanup::delete_remote_branches(
             arg(a, "repo")?,

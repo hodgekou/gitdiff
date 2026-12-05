@@ -1,7 +1,7 @@
 // High-level git operations shared by toolbar, sidebar, graph and panels.
 // Each op: asks for input/confirmation if needed, runs git, toasts the result,
 // records undo where it's safe, and refreshes the repo.
-import { git, errMsg, FETCH_SKIPPED, type Action, type CleanupBranch, type CommitResult, type HeadGuard, type HeadInfo, type RefInfo } from "../api/git";
+import { git, errMsg, FETCH_SKIPPED, type Action, type CleanupBranch, type CommitResult, type HeadGuard, type HeadInfo, type RefInfo, type WorktreeExpect } from "../api/git";
 import { refreshAfterWrite, repos, type RepoData, type UndoEntry } from "./repo";
 import { settings } from "./settings";
 import { toast, promptDialog, confirmDialog, chooseDialog, openDialog } from "../components/ui";
@@ -964,10 +964,21 @@ export async function fetchAll(root: string, background = false) {
 // --- branch cleanup
 /** Refresh only the remote-tracking refs eligible for cleanup: of every remote (`all`) or of the
  *  user's own. True when this succeeded (or there is no remote to fetch). */
-export async function fetchForCleanup(root: string, all = false): Promise<boolean> {
-  const ok = await run(root, m.t("fetch"), () => act(root, { type: "fetchForCleanup", all }), { network: true, quiet: true });
+/** `base`: full ref of the base asked for (its remote is fetched too, even a read-only one); null = automatic. */
+/** Fetch for the cleanup dialog. `ok`: the remotes to clean up were fetched; `baseFetched`: so was
+ *  the base's remote (a read-only `upstream` may fail alone, and the base is then as last fetched). */
+export async function fetchForCleanup(root: string, all = false, base: string | null = null): Promise<{ ok: boolean; baseFetched: boolean }> {
+  let out = "";
+  const ok = await run(
+    root,
+    m.t("fetch"),
+    async () => {
+      out = await act(root, { type: "fetchForCleanup", all, base });
+    },
+    { network: true, quiet: true },
+  );
   if (ok) lastGitSync.set(root, Date.now());
-  return ok;
+  return { ok, baseFetched: ok && out !== "base-stale" };
 }
 
 export interface CleanupOutcome {
@@ -977,52 +988,93 @@ export interface CleanupOutcome {
 }
 
 /** For remote branches offered only because their changes are in the base (squash / rebase merge):
- *  which ones, and each remote's base branch as scanned. */
+ *  which ones, and the base as scanned (with the remote it is on). */
 export interface CleanupBaseGuard {
   contentOnly: ReadonlySet<string>;
-  bases: ReadonlyMap<string, { name: string; sha: string }>;
-  /** local branch (full ref) → the linked worktree to remove before deleting it */
+  base: { remote: string | null; name: string; sha: string } | null;
+  /** local branch (full ref) → the worktree (in `worktrees`) to remove before deleting it */
   worktrees?: ReadonlyMap<string, string>;
   /** remote branch (full ref) → the local branch it is the copy of: deleted only if that one was */
   copies?: ReadonlyMap<string, string>;
 }
 
+/** A worktree bulk cleanup removes, as it was seen (`missing`: only its record is cleared). */
+export interface CleanupWorktreeItem {
+  path: string;
+  expect: WorktreeExpect;
+}
+
+/** Key of a worktree's outcome among the branch outcomes. */
+export const worktreeOutcomeKey = (path: string) => `worktree:${path}`;
+
 /**
- * Delete the given branches: local ones with `branch -D` (only while they still point at the
- * scanned sha; one undo entry restores them all), then remote ones per remote with a lease on
- * the scanned sha; `guard.contentOnly` ones only while the remote's base is unchanged too.
- * A local branch in `guard.worktrees` first has its worktree removed (never forced: one with
- * changes or untracked files is kept, and so is the branch).
- * Never throws: every branch gets an outcome. `onProgress(done)` after each step.
+ * Remove one worktree for bulk cleanup: never forced, and only while it is still as seen (the
+ * backend checks HEAD, branch, lock, missing directory and operations in progress). A tab open on
+ * it must be idle: its file watcher is stopped first (on Windows it holds the directory open) and
+ * started again if the removal fails. Returns the tab to close, or throws.
+ */
+async function removeWorktreeForCleanup(root: string, w: CleanupWorktreeItem): Promise<string | null> {
+  const tab = repos().tabs.find((t) => samePath(t, w.path)) ?? null;
+  if (tab && isBusy(tab)) throw new Error(cm.t("worktreeTabBusy", { op: repos().repos[tab]?.busy ?? m.t("queued") }));
+  const gitDir = tab ? repos().repos[tab]?.info.gitDir : undefined;
+  if (tab) await git.unwatchRepo(tab).catch(() => {});
+  try {
+    await act(root, { type: "worktreeRemove", path: w.path, force: false, expect: w.expect });
+  } catch (e) {
+    if (tab && gitDir && repos().repos[tab]) await git.watchRepo(tab, gitDir).catch(() => {});
+    throw e;
+  }
+  return tab;
+}
+
+/**
+ * Remove the given worktrees, then delete the given branches: local ones with `branch -D` (only
+ * while they still point at the scanned sha; one undo entry restores them all), then remote ones
+ * per remote with a lease on the scanned sha; `guard.contentOnly` ones only while the base is
+ * unchanged too. A local branch in `guard.worktrees` is deleted only if that worktree was removed
+ * (never forced: one with changes, untracked files or an operation in progress is kept, and so is
+ * the branch). Tabs of removed worktrees are closed.
+ * Never throws: every branch and worktree (`worktreeOutcomeKey`) gets an outcome. `onProgress(done)` after each step.
  */
 export async function deleteBranchesBulk(
   root: string,
   branches: CleanupBranch[],
   onProgress: (done: number) => void,
-  guard: CleanupBaseGuard = { contentOnly: new Set(), bases: new Map() },
+  guard: CleanupBaseGuard = { contentOnly: new Set(), base: null },
+  worktrees: readonly CleanupWorktreeItem[] = [],
 ): Promise<CleanupOutcome[]> {
   const results = new Map<string, CleanupOutcome>();
   const set = (b: CleanupBranch, ok: boolean, message: string | null) => results.set(b.full, { full: b.full, ok, message });
+  const setWt = (path: string, ok: boolean, message: string | null) =>
+    results.set(worktreeOutcomeKey(path), { full: worktreeOutcomeKey(path), ok, message });
   let done = 0;
   const local = branches.filter((b) => b.kind === "local");
   const remote = branches.filter((b) => b.kind === "remote");
+  const closeAfter: string[] = [];
 
-  if (local.length) {
+  if (local.length || worktrees.length) {
     const deleted: { name: string; sha: string }[] = [];
     await run(
       root,
       cm.t("busyLocal"),
       async () => {
+        for (const w of worktrees) {
+          try {
+            const tab = await removeWorktreeForCleanup(root, w);
+            if (tab) closeAfter.push(tab);
+            setWt(w.path, true, null);
+          } catch (e) {
+            setWt(w.path, false, errMsg(e));
+          }
+          onProgress(++done);
+        }
         for (const b of local) {
           const wt = guard.worktrees?.get(b.full);
-          if (wt) {
-            try {
-              await act(root, { type: "worktreeRemove", path: wt, force: false });
-            } catch (e) {
-              set(b, false, cm.t("worktreeRemoveFailed", { error: errMsg(e) }));
-              onProgress(++done);
-              continue;
-            }
+          const wtResult = wt ? results.get(worktreeOutcomeKey(wt)) : undefined;
+          if (wt && !wtResult?.ok) {
+            set(b, false, cm.t("worktreeRemoveFailed", { error: wtResult?.message ?? cm.t("notRun") }));
+            onProgress(++done);
+            continue;
           }
           try {
             const was = shaOf(await act(root, { type: "deleteBranch", name: b.name, force: true, expect: b.sha }));
@@ -1092,7 +1144,7 @@ export async function deleteBranchesBulk(
               root,
               name,
               list.map((b) => ({ name: shortName(b), sha: b.sha, content: guard.contentOnly.has(b.full) })),
-              guard.bases.get(name) ?? null,
+              guard.base,
             );
             list.forEach((b, i) => set(b, res[i]?.ok ?? false, res[i]?.message ?? null));
           } catch (e) {
@@ -1106,8 +1158,11 @@ export async function deleteBranchesBulk(
     );
   }
 
+  // the directories are gone: their tabs go too, without a question that could keep them
+  for (const tab of closeAfter) await closeTab(tab, true);
   // Not run at all (another network op was running, or an update is being installed).
-  return branches.map((b) => results.get(b.full) ?? { full: b.full, ok: false, message: cm.t("notRun") });
+  const keys = [...branches.map((b) => b.full), ...worktrees.map((w) => worktreeOutcomeKey(w.path))];
+  return keys.map((k) => results.get(k) ?? { full: k, ok: false, message: cm.t("notRun") });
 }
 
 export async function pull(root: string, mode = settings().pullMode) {

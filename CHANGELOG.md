@@ -4,8 +4,15 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- **Clean up branches and worktrees** (renamed from Clean up branches) also cleans up worktrees. A new Worktrees tab lists worktrees whose branch is being deleted, detached worktrees whose commit is merged or old, and worktrees whose folder is gone (only git's record is cleared). Before anything is deleted, each worktree is checked for uncommitted or untracked files, changes hidden from `git status` (assume-unchanged / skip-worktree), an operation in progress (rebase, merge, bisect…), submodules and locks; worktrees that fail a check are kept, and bulk cleanup never forces a removal. A worktree that changed after the check is not removed. Files ignored by `.gitignore` (such as `node_modules`) go with the folder, as with `git worktree remove`.
+- Each branch has a **Skip** button. Skipped names are remembered per repository, apply to local and remote branches of that name, and can be unskipped from the Kept group. `develop` is skipped by default and can now be unskipped.
+
 ### Changed
 
+- The cleanup dialog groups its options under Filters and When deleting a branch. "Merged into the base branch" now compares against one base branch, chosen from a list that says whether each is local or remote. By default it is the default branch (else master/main) of the remote `gh` resolves to, then `upstream`, `github`, `origin`, else the local one (other remotes only when chosen); a fork's read-only `upstream` is fetched for this even though its branches are never cleaned up. The choice is remembered per repository, and the "last commit older than" period is remembered too.
+- **New worktree** has a Choose… button that opens the system folder picker for the worktree's folder.
 - The README and project website now feature six screenshots (Zen mode, branch cleanup, GitHub accounts over SSH, staging by file type, the commit graph and opening files in an editor), with the other features listed in one line each.
 
 ## [0.9.0] - 2026-12-05

@@ -194,7 +194,7 @@ export type Action =
   | { type: "editRemote"; name: string; newName: string; url?: string | null; pushUrl?: string | null }
   | { type: "removeRemote"; name: string }
   /** all: every cleanable remote; else only the user's own */
-  | { type: "fetchForCleanup"; all?: boolean }
+  | { type: "fetchForCleanup"; all?: boolean; base?: string | null }
   /** `background`: automatic fetch; the backend skips repos whose own config runs programs. */
   | { type: "fetch"; remote: string | null; prune: boolean; background?: boolean }
   | { type: "pull"; mode: "default" | "ff-only" | "merge" | "rebase" }
@@ -206,7 +206,8 @@ export type Action =
   | { type: "resolveWith"; path: string; side: "ours" | "theirs" }
   /** newBranch set: create it at `start`; else `start` is an existing local branch, or any rev with `detach`. Returns the new path. */
   | { type: "worktreeAdd"; path: string; newBranch: string | null; start: string; detach: boolean; replaceMissing?: boolean }
-  | { type: "worktreeRemove"; path: string; force: boolean }
+  /** `expect` (bulk cleanup): removed only while it still is as seen; `missing`: only its record is cleared */
+  | { type: "worktreeRemove"; path: string; force: boolean; expect?: WorktreeExpect | null }
   | { type: "worktreeLock"; path: string; reason: string | null }
   | { type: "worktreeUnlock"; path: string }
   | { type: "worktreePrune" };
@@ -230,10 +231,26 @@ export interface CleanupBranch {
   /** null: not merged */
   merged: MergeKind | null;
 }
+/** The local master / main, or one remote's default branch. */
+export interface BaseCandidate {
+  /** "refs/heads/master" | "refs/remotes/upstream/master" */
+  full: string;
+  /** branch name without the remote ("master") */
+  name: string;
+  /** null: the local branch */
+  remote: string | null;
+  sha: string;
+}
 export interface CleanupScan {
-  /** "master" / "main"; null when the repository has neither */
+  /** branch name of the base the branches were compared with; null when there is no candidate */
   base: string | null;
-  baseRefs: string[];
+  baseRef: BaseCandidate | null;
+  /** local ones first, then one per remote */
+  baseCandidates: BaseCandidate[];
+  /** full ref picked when none is asked for (gh's remote order, then the local master / main) */
+  autoBase: string | null;
+  /** remote → its default branch (refs/remotes/<r>/HEAD) */
+  remoteDefaults: Record<string, string>;
   branches: CleanupBranch[];
   headUpstream: string | null;
   /** all configured remotes, including those excluded from cleanup */
@@ -246,6 +263,36 @@ export interface CleanupScan {
   contentRemotes: string[];
   /** the content check didn't finish for every branch: some may show as unmerged */
   contentIncomplete: boolean;
+}
+/** What bulk cleanup saw of a worktree it removes. */
+export interface WorktreeExpect {
+  head: string | null;
+  branch: string | null;
+  missing: boolean;
+  /** full ref that must still contain HEAD (a detached worktree listed as merged into the base) */
+  within?: string | null;
+}
+/** `cleanup_worktrees`: a worktree and whether it can be removed without losing anything. */
+export interface WorktreeCheck {
+  path: string;
+  head: string | null;
+  branch: string | null;
+  bare: boolean;
+  locked: boolean;
+  lockReason: string | null;
+  prunable: boolean;
+  isMain: boolean;
+  isCurrent: boolean;
+  /** committer date of HEAD, unix seconds (0 unknown) */
+  time: number;
+  /** HEAD is in the base */
+  merged: boolean;
+  /** "unchecked": main, current, bare, locked or missing: never checked */
+  /** "hidden": files `git status` doesn't look at (assume-unchanged, or skip-worktree and on disk) */
+  state: "clean" | "dirty" | "op" | "submodule" | "hidden" | "unknown" | "unchecked";
+  /** entries `git status` lists ("dirty"); 0 = too many to count */
+  changes: number;
+  op: Operation | null;
 }
 /** `delete_remote_branches`: one per requested branch, in order. */
 export interface RemoteDeleteResult { name: string; ok: boolean; message: string | null }
@@ -262,10 +309,14 @@ export const git = {
   repoState: (repo: string) => invoke<RepoState>("repo_state", { repo }),
   remoteUrls: (repo: string, name: string) => invoke<RemoteUrls>("remote_urls", { repo, name }),
   /** includeRemotes false: local branches only. allRemotes false: of the remotes, only the user's own. */
-  cleanupScan: (repo: string, includeRemotes: boolean, allRemotes: boolean) => invoke<CleanupScan>("cleanup_scan", { repo, includeRemotes, allRemotes }),
+  /** `base`: full ref of the base asked for; null = automatic */
+  cleanupScan: (repo: string, includeRemotes: boolean, allRemotes: boolean, base: string | null) =>
+    invoke<CleanupScan>("cleanup_scan", { repo, includeRemotes, allRemotes, base }),
+  /** `base`: sha of the base, to tell which HEADs it contains */
+  cleanupWorktrees: (repo: string, base: string | null) => invoke<WorktreeCheck[]>("cleanup_worktrees", { repo, base }),
   /** `branches[].name` without the `<remote>/` prefix; `sha`: only delete while the branch still points there */
-  /** `content` branches are deleted only while the remote's base is still at `base.sha`. */
-  deleteRemoteBranches: (repo: string, remote: string, branches: { name: string; sha: string; content: boolean }[], base: { name: string; sha: string } | null) =>
+  /** `content` branches are deleted only while the base (`base.remote`'s `base.name`) is still at `base.sha`. */
+  deleteRemoteBranches: (repo: string, remote: string, branches: { name: string; sha: string; content: boolean }[], base: { remote: string | null; name: string; sha: string } | null) =>
     invoke<RemoteDeleteResult[]>("delete_remote_branches", { repo, remote, branches, base }),
   log: (repo: string, tips: string[], limit: number) => invoke<Commit[]>("log", { repo, tips, limit }),
   commitDetail: (repo: string, sha: string) => invoke<CommitDetail>("commit_detail", { repo, sha }),
