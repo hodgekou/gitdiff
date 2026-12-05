@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="GitDiff 是一款适用于 macOS 和 Windows 的轻量 Git 客户端。沿着提交图追踪分支合并，在标签页间切换工作树，逐行挑选要提交的改动。">
+  <meta name="description" content="GitDiff 是一款适用于 macOS 和 Windows 的轻量 Git 客户端。沿着提交图追踪分支合并，在标签页间切换工作树，逐行挑选要提交的改动，在本地审查 GitHub PR。">
   <title>GitDiff · 适用于 macOS 和 Windows 的 Git 客户端</title>
   <link rel="icon" href="gitdiff.png">
   <link rel="stylesheet" href="site.css">
@@ -12,14 +12,14 @@
 </head>
 <body>
   <header><a class="brand" href="zh-CN.html"><img src="gitdiff.png" width="30" height="30" alt="">GitDiff</a>
-    <nav aria-label="导航"><a href="#features">功能</a><a href="https://github.com/hodgekou/gitdiff">GitHub ↗</a><a class="language" lang="en" href="index.html">English</a></nav>
+    <nav aria-label="导航"><a href="#features">功能</a><a href="#more">更多</a><a href="https://github.com/hodgekou/gitdiff">GitHub ↗</a><a class="language" lang="en" href="index.html">English</a></nav>
   </header>
   <main>
     <section class="hero">
       <div class="intro">
         <p class="platform"><i></i> macOS <span>/</span> Windows</p>
         <h1>提交历史，<br><em>一目了然。</em></h1>
-        <p class="lead">在轻量桌面客户端里看清每条分支的来龙去脉，切换工作树，逐行挑选要提交的改动。</p>
+        <p class="lead">在轻量桌面客户端里看清每条分支的来龙去脉，切换工作树，逐行挑选要提交的改动，把 GitHub PR 拉到本地逐个文件审查。</p>
         <blockquote class="motto"><p lang="zh-CN">看清每一行代码 Diff。AI 很强大，但出了事故，公司会让你滚蛋，而不是 AI。</p></blockquote>
         <div class="actions"><a class="primary" href="https://github.com/hodgekou/gitdiff/releases/latest">下载 GitDiff ↓</a><a href="https://github.com/hodgekou/gitdiff/blob/main/README.zh-CN.md#安装">安装指南 ↗</a></div>
       </div>
@@ -33,17 +33,31 @@
       <h2>看看 GitDiff 能做什么</h2>
       <div class="explorer">
         <div class="choices">
+        <a class="choice" href="screenshots/zen.png"><b>Zen 模式</b><span>只留下 diff 和文件列表，专心审查改动。在列表里切换文件，按 Esc 恢复原来的布局。</span></a>
+        <a class="choice" href="screenshots/branch-cleanup.png"><b>一键清理分支</b><span>找出已合并进 main / master（包括 Squash 和 Rebase 合并）、长期没有提交或上游已被删除的分支，连同工作树和远端分支一起删除。删掉的本地分支一步就能撤销。</span></a>
+        <a class="choice" href="screenshots/ssh-accounts.png"><b>管理 GitHub 账号</b><span>列出 ~/.ssh/config 里通往 GitHub 的连接和各自登录的账号，不离开软件就能添加新连接。克隆和推送时选用哪个账号，推送被拒绝时换一个账号重新推送。</span></a>
+        <a class="choice" href="screenshots/stage-by-type.png"><b>按文件类型暂存</b><span>按源码、测试、Mock、生成文件、配置、文档筛选未提交的改动，一键暂存筛选出的文件，让一次提交只解决一件事。</span></a>
         <a class="choice" href="screenshots/graph-light.png"><b>提交图</b><span>沿横竖连线追踪分支与合并，点选一次提交，查看它改了哪些文件。</span></a>
-        <a class="choice" href="screenshots/worktrees-zh.png"><b>工作树标签页</b><span>保留手头的开发进度，在独立检出目录审查另一个分支。从侧边栏或提交图就能切换工作树。</span></a>
-        <a class="choice" href="screenshots/diff-split.png"><b>逐行暂存</b><span>并排或单栏对照改动，按文件、按块或按选中的行暂存，让一次提交只解决一件事。</span></a>
         <a class="choice" href="screenshots/open-in-editor.png"><b>跳转编辑器</b><span>从差异视图跳到编辑器里的对应行。每个仓库都可以记住各自的编辑器。</span></a>
-        <a class="choice" href="screenshots/terminal.png"><b>内置终端</b><span>在当前仓库打开终端，也可以在命令行运行 gd，用 GitDiff 打开所在目录。</span></a>
         </div>
-        <figure><a id="preview" href="screenshots/graph-light.png"><img src="screenshots/graph-light.png" alt="提交图"></a>
-          <figcaption><span id="caption">提交图</span><a id="full" href="screenshots/graph-light.png">查看原图 ↗</a></figcaption>
+        <figure><a id="preview" href="screenshots/zen.png"><img src="screenshots/zen.png" alt="Zen 模式"></a>
+          <figcaption><span id="caption">Zen 模式</span><a id="full" href="screenshots/zen.png">查看原图 ↗</a></figcaption>
           <p id="detail"></p>
         </figure>
       </div>
+    </section>
+    <section id="more" class="more" aria-labelledby="more-title">
+      <h2 id="more-title">还能做这些</h2>
+      <ul class="more-list">
+        <li><b>工作树标签页</b><span>每个工作树一个标签页，保留手头的进度，同时审查另一个分支。</span></li>
+        <li><b>逐行暂存</b><span>并排或单栏查看改动，按文件、按块或按选中的行暂存。</span></li>
+        <li><b>内置终端</b><span>每个仓库都有终端面板，在命令行运行 gd 就能用 GitDiff 打开所在目录。</span></li>
+        <li><b>在本地审查 PR</b><span>把 GitHub PR 拉到本地，按文件类型筛选，逐个文件标记已看。</span></li>
+        <li><b>比较两个标签</b><span>从远端拉取两个标签，在本地只读查看它们之间的提交和改动。</span></li>
+        <li><b>操作可以撤销</b><span>分支、合并、变基、重置等操作都能撤销，仓库在那之后有变化时撤销会被拒绝。</span></li>
+        <li><b>处理冲突</b><span>在冲突视图里逐个文件解决合并、变基和拣选的冲突。</span></li>
+        <li><b>安全的自动更新</b><span>在后台下载新版本，校验签名后经你确认才安装。</span></li>
+      </ul>
     </section>
     <section class="projects" aria-labelledby="projects-title">
       <div class="projects-heading">

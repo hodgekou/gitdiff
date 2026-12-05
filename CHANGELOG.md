@@ -4,6 +4,10 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Changed
+
+- The README and project website now feature six screenshots (Zen mode, branch cleanup, GitHub accounts over SSH, staging by file type, the commit graph and opening files in an editor), with the other features listed in one line each.
+
 ## [0.9.0] - 2026-12-05
 
 ### Added
