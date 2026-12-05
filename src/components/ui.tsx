@@ -286,6 +286,8 @@ interface DialogSpec {
   fields?: Field[];
   checks?: CheckField[];
   choices?: { value: string; label: string; description?: string }[];
+  /** the choice selected (and focused) at first; defaults to the first one */
+  initialChoice?: string;
   okText?: string;
   cancelText?: string;
   danger?: boolean;
@@ -303,6 +305,12 @@ const useDialog = create<{ dialog: DialogState | null; set: (d: DialogState | nu
  * the open one (that silently aborted e.g. a push waiting for its confirmation): it waits its turn.
  */
 const dialogQueue: DialogState[] = [];
+
+/** The choice a dialog starts on: `initialChoice` when it is one of the choices, else the first. */
+function initialChoiceOf(d: DialogSpec): string | undefined {
+  const cs = d.choices ?? [];
+  return cs.some((c) => c.value === d.initialChoice) ? d.initialChoice : cs[0]?.value;
+}
 
 export function openDialog(spec: DialogSpec): Promise<DialogResult | null> {
   return new Promise((resolve) => {
@@ -365,7 +373,7 @@ export async function confirmDialog(opts: { title: string; message?: string; okT
 
 /** Pick one of several options. Resolves to the chosen value or null. */
 export async function chooseDialog(opts: {
-  title: string; message?: string; choices: { value: string; label: string; description?: string }[]; okText?: string;
+  title: string; message?: string; choices: { value: string; label: string; description?: string }[]; initialChoice?: string; okText?: string;
 }): Promise<string | null> {
   const r = await openDialog({ ...opts });
   return r?.choice ?? null;
@@ -404,7 +412,7 @@ function Dialog() {
     if (dialog) {
       setValues(Object.fromEntries((dialog.fields ?? []).map((f) => [f.key, f.initial ?? ""])));
       setChecks(Object.fromEntries((dialog.checks ?? []).map((c) => [c.key, !!c.initial])));
-      setChoice(dialog.choices?.[0]?.value);
+      setChoice(initialChoiceOf(dialog));
       setError(null);
     }
   }
@@ -495,6 +503,8 @@ function Dialog() {
   }, [dialog]);
 
   if (!dialog) return null;
+  // once per render: with thousands of choices (tags) a lookup per row adds up
+  const initialChoice = initialChoiceOf(dialog);
   return (
     <div className="dialog-backdrop" onMouseDown={() => close(null)}>
       <div className="dialog" ref={boxRef} role={dialog.danger ? "alertdialog" : "dialog"} aria-modal="true" aria-label={dialog.title} tabIndex={-1} style={{ outline: "none" }} onMouseDown={(e) => e.stopPropagation()}>
@@ -546,10 +556,10 @@ function Dialog() {
         ))}
         {dialog.choices && (
           <div className="dialog-choices">
-            {dialog.choices.map((c, i) => (
+            {dialog.choices.map((c) => (
               <label key={c.value} className={`dialog-choice${choice === c.value ? " active" : ""}`}>
                 <input
-                  ref={i === 0 ? (el) => { firstChoice.current = el; } : undefined}
+                  ref={c.value === initialChoice ? (el) => { firstChoice.current = el; } : undefined}
                   type="radio"
                   name="dialog-choice"
                   checked={choice === c.value}

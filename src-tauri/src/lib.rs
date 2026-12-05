@@ -4,6 +4,7 @@ mod cleanup;
 mod cleanup_content;
 mod cli_install;
 mod commands;
+mod compare;
 mod editors;
 mod env;
 mod git;
@@ -144,6 +145,7 @@ pub fn run() {
             pr::pr_list,
             pr::pr_fetch,
             pr::pr_commit_files,
+            compare::compare_tags,
         ])
         .run(tauri::generate_context!())
         .expect("error while running GitDiff");

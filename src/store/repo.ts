@@ -31,6 +31,8 @@ export type Selection =
   | { kind: "commit"; sha: string }
   | { kind: "stash"; sha: string; index: number }
   | { kind: "pr"; number: number }
+  /** two tags compared (store/compare.ts) */
+  | { kind: "compare"; base: string; head: string }
   | null;
 
 export interface UndoEntry {
@@ -380,7 +382,8 @@ const familyOf = (root: string) => {
 const closedScenes = new Map<string, Selection>();
 const MAX_CLOSED_SCENES = 200;
 function rememberClosedScene(root: string, r: RepoData | undefined) {
-  if (!r?.selection || r.selection.kind === "wip") {
+  // a comparison is fetched on demand: not restored with the tab
+  if (!r?.selection || r.selection.kind === "wip" || r.selection.kind === "compare") {
     closedScenes.delete(root);
     return;
   }
