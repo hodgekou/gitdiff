@@ -25,19 +25,22 @@ export const useGh = create<GhStore>(() => ({ status: null, loading: false, erro
 export const accessKey = (login: string, target: string) => `${login.toLowerCase()}\0${target}`;
 
 let inFlight: Promise<GhStatus | null> | null = null;
+let seq = 0;
 
-/** gh's state (backend-cached for a minute); `refresh` looks for gh and its accounts again. */
+/** gh's state (backend-cached for a minute); `refresh` looks for gh and its accounts again. Only the
+ *  latest request writes the store, so an older answer arriving late can't replace a newer one. */
 export function loadGh(refresh = false): Promise<GhStatus | null> {
   if (inFlight && !refresh) return inFlight;
+  const mine = ++seq;
   useGh.setState({ loading: true });
   const run = ghApi
     .status(refresh)
     .then((status) => {
-      useGh.setState({ status, loading: false, error: null });
+      if (mine === seq) useGh.setState({ status, loading: false, error: null });
       return status;
     })
     .catch((e) => {
-      useGh.setState({ loading: false, error: errMsg(e) });
+      if (mine === seq) useGh.setState({ loading: false, error: errMsg(e) });
       return null;
     })
     .finally(() => {

@@ -1,7 +1,7 @@
 //! Pull Requests: which GitHub repositories a clone belongs to (its remotes, and for a fork its
 //! parent), listing their pull requests through `gh` as the account bound to the repository
 //! (`crate::gh`), and fetching one into the local repository
-//! (`refs/pull/<n>/head -> refs/gitdiff/pr/<owner>/<repo>/<n>`) for offline Diff / Blame / History.
+//! (`refs/pull/<n>/head -> refs/gitdiff/prs/<owner>/<repo>/<n>`) for offline Diff / Blame / History.
 //! The frontend keeps the per-repository account and parent/fork choice; it falls back to the
 //! public GitHub API for public repositories when gh is missing or signed out.
 
@@ -113,27 +113,36 @@ pub struct ParsedRemote {
 /// Parse a remote URL into `(host, owner, repo, is_ssh)`.
 pub fn parse_remote_url(url: &str) -> Option<ParsedRemote> {
     let trimmed = url.trim().trim_end_matches('/');
-    let (host, path, is_ssh) = if let Some(rest) = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-    {
-        let rest = rest.split('@').next_back()?;
-        let (h, p) = rest.split_once('/')?;
-        (h.to_string(), p, false)
-    } else if let Some(rest) = trimmed.strip_prefix("ssh://") {
-        let rest = rest.split('@').next_back()?;
-        let (h, p) = rest.split_once('/')?;
+    // The authority ends at the first '/'; user info is what precedes its last '@'. An '@'
+    // later in the path never moves the host (`https://evil.example/x@github.com/o/r`).
+    let authority_host = |rest: &str| -> Option<(String, String)> {
+        let (authority, path) = rest.split_once('/')?;
+        let host_port = authority.rsplit('@').next()?;
+        Some((host_port.to_string(), path.to_string()))
+    };
+    let lower = trimmed.to_ascii_lowercase();
+    let (host, path, is_ssh) = if lower.starts_with("https://") || lower.starts_with("http://") {
+        let rest = &trimmed[trimmed.find("://")? + 3..];
+        let (h, p) = authority_host(rest)?;
+        (h, p, false)
+    } else if lower.starts_with("ssh://") {
+        let (h, p) = authority_host(&trimmed["ssh://".len()..])?;
         (h.split(':').next()?.to_string(), p, true)
+    } else if lower.contains("://") {
+        return None;
     } else if let Some((left, p)) = trimmed.split_once(':') {
         // SCP-style: git@github.com:owner/repo.git or git@github-work:owner/repo.git
         let h = left.split('@').next_back()?;
         if h.is_empty() || h.contains('/') {
             return None;
         }
-        (h.to_string(), p, true)
+        (h.to_string(), p.to_string(), true)
     } else {
         return None;
     };
+    if host.is_empty() || host.contains('@') {
+        return None;
+    }
 
     let path = path.trim_start_matches('/').trim_end_matches(".git");
     let mut parts = path.split('/');
@@ -244,17 +253,19 @@ pub struct PrContext {
 }
 
 /// Same remote names as `pr_context` would return, picked from `remotes` (github.com ones).
+/// `push_remotes`: where the current branch pushes (`branch.<name>.pushRemote`, then
+/// `remote.pushDefault`), in that order.
 pub(crate) fn pick_anchor(
     remotes: &[String],
-    push_default: Option<&str>,
+    push_remotes: &[String],
     resolved: Option<&str>,
 ) -> (Option<String>, Option<String>) {
     let has = |n: &str| remotes.iter().any(|r| r == n);
     let legacy = remote_order(remotes, resolved).into_iter().next();
     let anchor = if has("origin") {
         Some("origin".to_string())
-    } else if let Some(p) = push_default.filter(|p| has(p)) {
-        Some(p.to_string())
+    } else if let Some(p) = push_remotes.iter().find(|p| has(p)) {
+        Some(p.clone())
     } else {
         legacy.clone()
     };
@@ -328,9 +339,20 @@ fn context(repo: &Path) -> PrContext {
         &["config", "--get-regexp", r"^remote\..*\.gh-resolved$"],
     )
     .and_then(|c| parse_gh_resolved(&c));
-    let push_default = git::try_run(repo, &["config", "--get", "remote.pushDefault"])
-        .map(|s| s.trim().to_string());
-    let (anchor, legacy) = pick_anchor(&gh_names, push_default.as_deref(), resolved.as_deref());
+    let config = |key: &str| {
+        git::try_run(repo, &["config", "--get", key])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let mut push_remotes = Vec::new();
+    if let Some(branch) = git::try_run(repo, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .map(|s| s.trim().to_string())
+        .filter(|b| !b.is_empty())
+    {
+        push_remotes.extend(config(&format!("branch.{branch}.pushRemote")));
+    }
+    push_remotes.extend(config("remote.pushDefault"));
+    let (anchor, legacy) = pick_anchor(&gh_names, &push_remotes, resolved.as_deref());
     PrContext {
         remotes,
         anchor,
@@ -876,10 +898,11 @@ fn ref_part(s: &str) -> String {
 }
 
 /// Where pull request `number` of `owner/repo` is fetched to. Parent and fork can both have a
-/// #42, so the repository is part of the name.
+/// #42, so the repository is part of the name; `prs/` keeps clear of the old
+/// `refs/gitdiff/pr/<n>` refs (a numeric owner would otherwise collide with one).
 pub(crate) fn pr_ref(owner: &str, repo: &str, number: u64) -> String {
     format!(
-        "refs/gitdiff/pr/{}/{}/{number}",
+        "refs/gitdiff/prs/{}/{}/{number}",
         ref_part(owner),
         ref_part(repo)
     )
@@ -1019,6 +1042,7 @@ pub async fn pr_fetch(
 
 /// `url` with its repository path replaced by `owner/name`: same scheme, host (SSH alias),
 /// port and SSH user; HTTPS user info is dropped. None for forms this doesn't rewrite.
+/// Callers check the result with `parse_remote_url` before using it.
 pub(crate) fn sibling_url(url: &str, owner: &str, name: &str) -> Option<String> {
     let u = url.trim();
     let lower = u.to_ascii_lowercase();
@@ -1026,11 +1050,27 @@ pub(crate) fn sibling_url(url: &str, owner: &str, name: &str) -> Option<String> 
         if lower.starts_with(scheme) {
             let rest = &u[scheme.len()..];
             let authority = rest.split('/').next()?;
-            let host_port = authority.rsplit('@').next()?;
+            let (userinfo, host_port) = match authority.rsplit_once('@') {
+                Some((u, h)) => (Some(u), h),
+                None => (None, authority),
+            };
             if host_port.is_empty() {
                 return None;
             }
-            return Some(format!("{scheme}{host_port}/{owner}/{name}.git"));
+            // Keep the user name (multi-account HTTPS setups pick their credential by it), never
+            // a password or token.
+            let user = userinfo
+                .map(|u| u.split(':').next().unwrap_or(""))
+                .filter(|u| {
+                    !u.is_empty()
+                        && u.len() <= 100
+                        && u.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                });
+            return Some(match user {
+                Some(u) => format!("{scheme}{u}@{host_port}/{owner}/{name}.git"),
+                None => format!("{scheme}{host_port}/{owner}/{name}.git"),
+            });
         }
     }
     if lower.starts_with("ssh://") {
@@ -1060,7 +1100,9 @@ pub async fn pr_add_remote(
     owner: String,
     repo_name: String,
     from: String,
+    account: Option<String>,
 ) -> CmdResult<String> {
+    check_account(account.as_deref())?;
     tauri::async_runtime::spawn_blocking(move || {
         let _tx = git::try_enter_git_op()?;
         let dir = v::dir(&repo)?;
@@ -1076,9 +1118,28 @@ pub async fn pr_add_remote(
             return Err(format!("remote {from} 不是 GitHub 仓库"));
         }
         let url = git::run(&dir, &["remote", "get-url", &from])?;
-        let new_url = sibling_url(&url, &owner, &repo_name)
+        let mut new_url = sibling_url(url.trim(), &owner, &repo_name)
             .ok_or_else(|| "无法根据现有 remote 生成地址".to_string())?;
+        // Over SSH, prefer the alias that signs in as the repository's gh account: the
+        // parent may be private to that identity.
+        if let Some(alias) = account
+            .as_deref()
+            .filter(|_| parse_remote_url(&new_url).is_some_and(|p| p.is_ssh))
+            .and_then(crate::ssh::cached_alias_for)
+        {
+            if let Ok(u) = crate::ssh::rewrite_clone_url(&new_url, &alias) {
+                new_url = u;
+            }
+        }
         let new_url = v::clone_url(&new_url)?;
+        // Whatever was built must still be github.com/<owner>/<name>.
+        match parse_remote_url(&new_url) {
+            Some(p)
+                if p.owner.eq_ignore_ascii_case(&owner)
+                    && p.repo.eq_ignore_ascii_case(&repo_name)
+                    && github_host(&p.host, p.is_ssh).is_some() => {}
+            _ => return Err("生成的地址不指向 GitHub 上的该仓库".into()),
+        }
         let mut name = "upstream".to_string();
         if crate::commands::remote_name_clash(&dir, &name, None)?.is_some() {
             name = v::remote(&format!("upstream-{}", owner.to_ascii_lowercase()))?;
@@ -1200,6 +1261,26 @@ mod tests {
             })
         );
         assert_eq!(parse_remote_url("not-a-url"), None);
+        // an '@' in the path never moves the host
+        assert_eq!(
+            parse_remote_url("https://evil.example/x@github.com/acme/atlas.git").map(|p| p.host),
+            None
+        );
+        assert_eq!(
+            parse_remote_url("https://evil.example/acme@github.com/atlas")
+                .map(|p| p.host)
+                .as_deref(),
+            None
+        );
+        assert_eq!(
+            parse_remote_url("https://u:p@github.com/acme/atlas").map(|p| p.host),
+            Some("github.com".into())
+        );
+        assert_eq!(
+            parse_remote_url("ssh://git@ssh.github.com:443/acme/atlas.git").map(|p| p.host),
+            Some("ssh.github.com".into())
+        );
+        assert_eq!(parse_remote_url("git://github.com/acme/atlas"), None);
 
         // Non-GitHub HTTPS hosts must never resolve to github.com.
         assert_eq!(resolve_github_com_host("gitlab.com", false), None);
@@ -1222,23 +1303,33 @@ mod tests {
         let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         // classic fork layout: origin = fork, upstream = parent
         assert_eq!(
-            pick_anchor(&names(&["origin", "upstream"]), None, None),
+            pick_anchor(&names(&["origin", "upstream"]), &[], None),
             (Some("origin".into()), Some("upstream".into()))
         );
         assert_eq!(
-            pick_anchor(&names(&["mine", "upstream"]), Some("mine"), None),
+            pick_anchor(&names(&["mine", "upstream"]), &names(&["mine"]), None),
             (Some("mine".into()), Some("upstream".into()))
         );
         // pushDefault naming a non-GitHub remote is ignored
         assert_eq!(
-            pick_anchor(&names(&["upstream", "company"]), Some("gitlab"), None),
+            pick_anchor(&names(&["upstream", "company"]), &names(&["gitlab"]), None),
             (Some("upstream".into()), Some("upstream".into()))
         );
         assert_eq!(
-            pick_anchor(&names(&["a", "b"]), None, Some("b")),
+            pick_anchor(&names(&["a", "b"]), &[], Some("b")),
             (Some("b".into()), Some("b".into()))
         );
-        assert_eq!(pick_anchor(&[], None, None), (None, None));
+        // the branch's pushRemote before remote.pushDefault
+        assert_eq!(
+            pick_anchor(
+                &names(&["fork", "mine", "upstream"]),
+                &names(&["fork", "mine"]),
+                None
+            )
+            .0,
+            Some("fork".into())
+        );
+        assert_eq!(pick_anchor(&[], &[], None), (None, None));
     }
 
     #[test]
@@ -1269,15 +1360,15 @@ mod tests {
     fn pr_refs_are_per_repository_and_valid() {
         assert_eq!(
             pr_ref("AfterShip", "x", 42),
-            "refs/gitdiff/pr/aftership/x/42"
+            "refs/gitdiff/prs/aftership/x/42"
         );
         assert_ne!(pr_ref("AfterShip", "x", 42), pr_ref("hodge1997", "x", 42));
         assert_eq!(
             pr_ref("acme", ".github", 1),
-            "refs/gitdiff/pr/acme/%2egithub/1"
+            "refs/gitdiff/prs/acme/%2egithub/1"
         );
-        assert_eq!(pr_ref("a", "b..c", 1), "refs/gitdiff/pr/a/b%2e%2ec/1");
-        assert_eq!(pr_ref("a", "b.lock", 1), "refs/gitdiff/pr/a/b%2elock/1");
+        assert_eq!(pr_ref("a", "b..c", 1), "refs/gitdiff/prs/a/b%2e%2ec/1");
+        assert_eq!(pr_ref("a", "b.lock", 1), "refs/gitdiff/prs/a/b%2elock/1");
         assert!(valid_repo_part("pltf-messages.as-in.com"));
         assert!(valid_repo_part("jane_acme"));
         assert!(!valid_repo_part(".."));
@@ -1294,6 +1385,14 @@ mod tests {
         );
         assert_eq!(
             o("https://user:tok@github.com/hodge1997/x.git").as_deref(),
+            Some("https://user@github.com/AfterShip/x.git")
+        );
+        assert_eq!(
+            o("https://hodge1997@github.com/hodge1997/x.git").as_deref(),
+            Some("https://hodge1997@github.com/AfterShip/x.git")
+        );
+        assert_eq!(
+            o("https://a%40b:tok@github.com/hodge1997/x.git").as_deref(),
             Some("https://github.com/AfterShip/x.git")
         );
         assert_eq!(

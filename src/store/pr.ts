@@ -212,7 +212,8 @@ const familyOf = (root: string) => {
 const toRemote = (t: PrTarget | null): PrRemote | null =>
   t ? { remote: t.remote ?? "", owner: t.owner, repo: t.repo, host: GH_HOST } : null;
 
-type Resolved = Partial<RepoPrState> & { failed?: boolean };
+/** `bind`: the account automatic choice settled on, saved only if the answer is still current. */
+type Resolved = Partial<RepoPrState> & { failed?: boolean; bind?: { key: string; login: string } };
 
 function fromList(r: GhPrList, account: string | null): Resolved {
   if (r.error) {
@@ -240,10 +241,22 @@ async function resolvePrs(root: string, recheck: boolean): Promise<Resolved> {
   }
   const gh = await loadGh(recheck);
   const usable = gh?.installed ? usableAccounts(gh.accounts) : [];
+  if (gh?.installed && gh.error) {
+    // gh is there but its account list could not be read (offline, slow keychain): ask as gh's
+    // active account and show what that says, rather than claiming nobody is signed in.
+    const targets = prTargets(ctx, null);
+    const target = targets[0];
+    const r = await prApi.list(target.owner, target.repo, null, "all");
+    return { ctx, targets, target, remote: toRemote(target), accountManual: false, switchedFrom: null, ...fromList(r, null) };
+  }
   if (!gh?.installed || !usable.length) {
     const targets = prTargets(ctx, null);
     const target = targets[0];
-    const kind: GhErrorKind = !gh?.installed ? "ghMissing" : gh.accounts.length ? "tokenInvalid" : "notLoggedIn";
+    const kind: GhErrorKind = !gh?.installed
+      ? "ghMissing"
+      : gh.accounts.some((a) => a.host === GH_HOST)
+        ? "tokenInvalid"
+        : "notLoggedIn";
     return { ctx, targets, target, remote: toRemote(target), accountManual: false, ...(await anonymous(target, kind)) };
   }
 
@@ -251,8 +264,12 @@ async function resolvePrs(root: string, recheck: boolean): Promise<Resolved> {
   const binding = settings().ghAccounts[key] ?? null;
   const multi = gh.multiAccount;
   const manual = multi && !!binding?.manual;
+  // The bound account as gh reports it now: missing (signed out) lets "auto" pick another one;
+  // present but failing keeps it, so a broken sign-in is shown instead of silently replaced.
+  const bound = binding ? gh.accounts.find((a) => a.host === GH_HOST && a.login.toLowerCase() === binding.login.toLowerCase()) : undefined;
+  const boundBroken = multi && !!bound && bound.state !== "success";
   const order = (target: PrTarget) =>
-    manual ? [binding!.login] : candidateOrder({ accounts: gh.accounts, remembered: binding?.login ?? null, ctx, target });
+    manual ? [binding!.login] : candidateOrder({ accounts: gh.accounts, remembered: bound ? binding!.login : null, ctx, target });
 
   // Fork or not: asked about the anchor, as the first account that can see it.
   if (recheck) metaCache.delete(key);
@@ -277,9 +294,13 @@ async function resolvePrs(root: string, recheck: boolean): Promise<Resolved> {
     const active = usable.find((a) => a.active)?.login ?? null;
     return { ...base, ...fromList(await prApi.list(target.owner, target.repo, null, "all"), active) };
   }
+  if (boundBroken) {
+    const login = bound!.login;
+    return { ...base, account: login, source: "none", prs: [], error: bound!.error ?? m.t("hintTokenInvalidTitle"), errorKind: "tokenInvalid", failed: true };
+  }
   if (manual) {
     const login = binding!.login;
-    if (!usable.some((a) => a.login.toLowerCase() === login.toLowerCase())) {
+    if (!bound) {
       return { ...base, account: login, source: "none", prs: [], error: m.t("accountGone", { login }), errorKind: "accountMissing", failed: true };
     }
     const r = await prApi.list(target.owner, target.repo, login, "all");
@@ -287,20 +308,27 @@ async function resolvePrs(root: string, recheck: boolean): Promise<Resolved> {
     return { ...base, ...fromList(r, login) };
   }
 
-  // Automatic: the first account that can read the pull requests; only "no access" moves on to the next one.
+  // Automatic: the first account that can read the pull requests. The remembered account is kept
+  // unless it has no access (an SSO, rate-limit or network failure is shown, not "fixed" by switching);
+  // other candidates are only tried, and their failures reported when no account works.
+  const remembered = bound ? bound.login.toLowerCase() : null;
+  let firstHard: Resolved | null = null;
   let last: Resolved | null = null;
   for (const login of order(target)) {
     const r = await prApi.list(target.owner, target.repo, login, "all");
     recordAccess(login, tk, r.error);
     if (!r.error) {
-      settings().setGhAccount(key, { login, manual: false });
       const switchedFrom = binding && binding.login.toLowerCase() !== login.toLowerCase() ? binding.login : null;
-      return { ...base, ...fromList(r, login), switchedFrom };
+      return { ...base, ...fromList(r, login), switchedFrom, bind: { key, login } };
     }
-    last ??= fromList(r, login);
-    if (r.error.kind !== "noAccess") return { ...base, ...fromList(r, login) };
+    const failed = fromList(r, login);
+    if (r.error.kind !== "noAccess") {
+      if (login.toLowerCase() === remembered) return { ...base, ...failed };
+      firstHard ??= failed;
+    }
+    last ??= failed;
   }
-  return { ...base, ...(last ?? { source: "none", prs: [], error: m.t("noAccount"), errorKind: "notLoggedIn", failed: true }) };
+  return { ...base, ...(firstHard ?? last ?? { source: "none", prs: [], error: m.t("noAccount"), errorKind: "notLoggedIn", failed: true }) };
 }
 
 /** Forget everything shown for the old target / account and drop answers still on the way. */
@@ -366,12 +394,31 @@ export const usePrStore = create<PrStore>((set, get) => ({
         threw = true;
       }
       if (genOf(root) !== gen) return; // the target or account changed meanwhile
-      const { failed, ...data } = result;
-      set((s) => patchRepo(s, root, (r) => {
+      const { failed, bind, ...data } = result;
+      // Save the automatic choice now that the answer is known to be current, never over a hand-picked account.
+      if (bind && !settings().ghAccounts[bind.key]?.manual) settings().setGhAccount(bind.key, { login: bind.login, manual: false });
+      const prev = get().byRepo[root];
+      // The repository shown changed on its own (lookup now succeeds, remote re-pointed): everything keyed by PR number
+      // belonged to the old one.
+      const moved = !!prev?.target && !!data.target && targetKey(prev.target) !== targetKey(data.target);
+      if (moved) {
+        generation.set(root, genOf(root) + 1);
+        const repos = useRepos.getState();
+        if (repos.repos[root]?.selection?.kind === "pr") {
+          repos.select(root, { kind: "wip" });
+          repos.closeDiff(root);
+        }
+      }
+      set((s) => patchRepo(s, root, (cur) => {
+        const r = moved ? { ...emptyRepoPr(), infoOpen: false } : cur;
         const hasData = r.prs.length > 0 || r.source !== "none";
         // A background refresh that failed keeps what is on screen, unless it now points elsewhere.
-        const sameTarget = !data.target || (!!r.target && targetKey(r.target) === targetKey(data.target));
-        const keep = silent && hasData && !!failed && sameTarget;
+        const keep = silent && hasData && !!failed && !moved;
+        // Merged PRs couldn't be read this time: keep the ones already shown.
+        if (!keep && data.prs && data.mergedError && !moved) {
+          const have = new Set(data.prs.map((p) => p.number));
+          data.prs = [...data.prs, ...r.prs.filter((p) => (p.state === "merged" || p.state === "closed") && !have.has(p.number))];
+        }
         return {
           ...r,
           ...(keep ? {} : data),
@@ -437,7 +484,7 @@ export const usePrStore = create<PrStore>((set, get) => ({
     const anchor = r?.ctx ? anchorRemote(r.ctx) : null;
     if (!r?.target || r.target.remote || !anchor) return;
     try {
-      const name = await prApi.addRemote(root, r.target.owner, r.target.repo, anchor.name);
+      const name = await prApi.addRemote(root, r.target.owner, r.target.repo, anchor.name, r.account);
       toast.info(m.t("remoteAdded", { name }));
       await useRepos.getState().refreshState(root);
       await get().loadPrs(root, { force: true, silent: true });
@@ -620,6 +667,7 @@ export const usePrStore = create<PrStore>((set, get) => ({
   },
 
   setCommitScope: async (root, number, sha) => {
+    const gen = genOf(root);
     set((s) =>
       patchRepo(s, root, (r) => ({
         ...r,
@@ -637,6 +685,7 @@ export const usePrStore = create<PrStore>((set, get) => ({
       } else {
         try {
           files = await prApi.commitFiles(root, sha);
+          if (genOf(root) !== gen) return;
           set((s) =>
             patchRepo(s, root, (r) => ({
               ...r,
@@ -649,6 +698,9 @@ export const usePrStore = create<PrStore>((set, get) => ({
         }
       }
     }
+    // Still looking at this PR and this commit?
+    const sel = useRepos.getState().repos[root]?.selection;
+    if (genOf(root) !== gen || sel?.kind !== "pr" || sel.number !== number || (get().byRepo[root]?.commitScope[number] ?? null) !== sha) return;
     const { config } = activePrFilterConfig(root);
     const fState = get().byRepo[root]?.filters[number] ?? { role: {}, ext: {}, glob: "" };
     const first = files.find((f) => matchesPrFilter(f.path, fState, config.rules)) ?? files[0];

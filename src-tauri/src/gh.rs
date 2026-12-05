@@ -39,6 +39,8 @@ const ENV_TOKEN_VARS: &[&str] = &["GH_TOKEN", "GITHUB_TOKEN"];
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const STATUS_TTL: Duration = Duration::from_secs(60);
+/// `gh auth token` may wait on a keychain prompt (macOS asks again after gh is upgraded).
+const TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What the installed gh can do. Detected from its help text, not its version number, so
 /// builds that backport or drop a flag are judged by what they really accept.
@@ -214,7 +216,7 @@ fn token_for(gh: &Path, login: &str) -> Result<Token, GhError> {
     }
     let mut cmd = base(gh);
     cmd.args(["auth", "token", "--hostname", HOST, "--user", login]);
-    let out = run(cmd, PROBE_TIMEOUT)?;
+    let out = run(cmd, TOKEN_TIMEOUT)?;
     let tok = String::from_utf8(out.stdout).unwrap_or_default();
     let tok = tok.trim();
     if !out.status.success()
@@ -293,9 +295,10 @@ pub(crate) fn classify(stderr: &str) -> &'static str {
     } else if s.contains("gh auth login") || s.contains("not logged in") {
         "notLoggedIn"
     } else if s.contains("could not resolve to a repository")
+        || s.contains("resource not accessible")
         || s.contains("http 404")
         || s.contains("not found")
-        || s.contains("http 403")
+        || (s.contains("http 403") && (s.contains("not accessible") || s.contains("must have")))
     {
         "noAccess"
     } else if s.contains("error connecting")
@@ -604,8 +607,13 @@ pub fn status(refresh: bool) -> GhStatus {
             }
         }
     };
+    // A failed read (offline, slow keychain) is not remembered: the next call asks gh again.
     if let Ok(mut c) = STATUS.lock() {
-        *c = Some((Instant::now(), s.clone()));
+        *c = if s.error.is_none() {
+            Some((Instant::now(), s.clone()))
+        } else {
+            None
+        };
     }
     s
 }
@@ -657,6 +665,15 @@ mod tests {
             "tokenInvalid"
         );
         assert_eq!(
+            classify("HTTP 403: Resource not accessible by personal access token"),
+            "noAccess"
+        );
+        // an IP allow list or similar refusal is not "try another account"
+        assert_eq!(
+            classify("HTTP 403: Although you appear to have the correct authorization credentials, the organization has an IP allow list enabled"),
+            "other"
+        );
+        assert_eq!(
             classify("GraphQL: API rate limit exceeded for user ID 1."),
             "rateLimited"
         );
@@ -667,6 +684,10 @@ mod tests {
         assert_eq!(
             classify("error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com"),
             "network"
+        );
+        assert_eq!(
+            classify("GraphQL: Resource not accessible by personal access token (repository.pullRequests.nodes.0.statusCheckRollup)"),
+            "noAccess"
         );
         assert_eq!(classify("something odd"), "other");
     }

@@ -2137,6 +2137,20 @@ pub(crate) fn cached_login(alias: &str) -> Option<String> {
         .login
 }
 
+/// An SSH alias that signed in as GitHub `login` in the last SSH check (cache only).
+pub(crate) fn cached_alias_for(login: &str) -> Option<String> {
+    cached(None)?
+        .hosts
+        .into_iter()
+        .find(|h| {
+            h.login
+                .as_deref()
+                .is_some_and(|l| l.eq_ignore_ascii_case(login))
+                && valid_alias(&h.alias)
+        })
+        .map(|h| h.alias)
+}
+
 /// Remotes of `dir` that push over SSH to a GitHub repository owned by the login of their
 /// SSH alias (own repos / forks, not an organisation's or a colleague's). Uses the cached
 /// SSH report, probing when there is none; empty when that can't be told.

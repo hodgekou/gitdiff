@@ -18,7 +18,6 @@ import {
   UserRound,
   X,
 } from "lucide-react";
-import type { GhError } from "../../api/gh";
 import type { PullRequest } from "../../api/pr";
 import { openLink } from "../../api/links";
 import {
@@ -28,7 +27,7 @@ import {
 import { useSettings } from "../../store/settings";
 import { useRepos } from "../../store/repo";
 import { usePrStore } from "../../store/pr";
-import { accessKey, useGh } from "../../store/gh";
+import { accessKey, useGh, type AccessCheck } from "../../store/gh";
 import { targetKey, usableAccounts } from "../../lib/ghAccount";
 import { openSettings } from "../shortcuts";
 import { GhCommand, installCommand, LOGIN_COMMAND } from "../GhCommand";
@@ -52,10 +51,13 @@ export function prContextMenu(root: string, pr: PullRequest): MenuItem[] {
   ];
 }
 
-function accessLabel(err: GhError | null | undefined): string {
-  if (err === undefined) return m.t("accessUnknown");
-  if (err === null) return m.t("accessOk");
-  return err.kind === "noAccess" ? m.t("accessNo") : m.t("accessFailed");
+/** A check older than this shows as "not checked": access can be granted or revoked meanwhile. */
+const ACCESS_TTL_MS = 30 * 60_000;
+
+function accessLabel(check: AccessCheck | undefined): string {
+  if (!check || Date.now() - check.at > ACCESS_TTL_MS) return m.t("accessUnknown");
+  if (check.error === null) return m.t("accessOk");
+  return check.error.kind === "noAccess" ? m.t("accessNo") : m.t("accessFailed");
 }
 
 /** The account menu: automatic choice, every usable gh account (with its last known access), recheck. */
@@ -78,7 +80,7 @@ export function showAccountMenu(e: { clientX: number; clientY: number; preventDe
       items.push({
         label: a.active ? `${a.login} · ${m.t("activeMark")}` : a.login,
         icon: mine ? <Check size={15} /> : <span className="pr-menu-check" />,
-        hint: tk ? accessLabel(access[accessKey(a.login, tk)]?.error) : undefined,
+        hint: tk ? accessLabel(access[accessKey(a.login, tk)]) : undefined,
         onClick: () => store.setAccount(root, a.login),
       });
     }
@@ -159,6 +161,7 @@ function PrBanners({ root }: { root: string }) {
   const r = usePrStore((s) => s.byRepo[root]);
   const dismiss = usePrStore((s) => s.dismissSwitched);
   const addRemote = usePrStore((s) => s.addTargetRemote);
+  const envTokens = useGh((s) => s.status?.envTokens.length ?? 0);
   const [adding, setAdding] = useState(false);
   if (!r?.target) return null;
   const full = `${r.target.owner}/${r.target.repo}`;
@@ -181,6 +184,7 @@ function PrBanners({ root }: { root: string }) {
           <span>
             {t("anonBanner")}
             {reason ? ` · ${reason}` : ""}
+            {envTokens > 0 && r.errorKind === "notLoggedIn" ? ` · ${t("anonEnvToken")}` : ""}
           </span>
           <button className="pr-banner-link" onClick={() => openSettings("github")}>{t("openGhSettings")}</button>
         </div>

@@ -172,8 +172,8 @@ export const prApi = {
   /** null when `account` can read the repository's pull requests. */
   probe: (owner: string, repo: string, account: string) => invoke<GhError | null>("pr_probe", { owner, repo, account }),
   /** Remote to use for owner/repo: an existing one, or a new `upstream` built from remote `from`. */
-  addRemote: (repo: string, owner: string, repoName: string, from: string) =>
-    invoke<string>("pr_add_remote", { repo, owner, repoName, from }),
+  addRemote: (repo: string, owner: string, repoName: string, from: string, account: string | null) =>
+    invoke<string>("pr_add_remote", { repo, owner, repoName, from, account }),
   fetch: (repo: string, target: PrRemote, number: number, baseRef: string, baseShaHint?: string | null) =>
     invoke<PrLocalDiff>("pr_fetch", {
       repo,
