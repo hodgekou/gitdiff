@@ -304,7 +304,7 @@ async function resolvePrs(root: string, recheck: boolean): Promise<Resolved> {
 }
 
 /** Forget everything shown for the old target / account and drop answers still on the way. */
-function resetForSwitch(root: string) {
+function resetForSwitch(root: string, target?: PrTarget) {
   generation.set(root, genOf(root) + 1);
   listInFlight.delete(root);
   usePrStore.setState((s) =>
@@ -312,8 +312,9 @@ function resetForSwitch(root: string) {
       ...emptyRepoPr(),
       ctx: r.ctx,
       targets: r.targets,
-      target: r.target,
-      remote: r.remote,
+      // the new choice shows at once, before its list arrives
+      target: target ?? r.target,
+      remote: toRemote(target ?? r.target),
       account: r.account,
       accountManual: r.accountManual,
       infoOpen: false,
@@ -392,9 +393,10 @@ export const usePrStore = create<PrStore>((set, get) => ({
 
   setTarget: (root, pref) => {
     const r = get().byRepo[root];
-    if (!r?.targets.some((t) => t.role === pref) || r.target?.role === pref) return;
+    const next = r?.targets.find((t) => t.role === pref);
+    if (!next || r?.target?.role === pref) return;
     settings().setPrTarget(familyOf(root), pref);
-    resetForSwitch(root);
+    resetForSwitch(root, next);
     void get().loadPrs(root, { force: true });
   },
 
