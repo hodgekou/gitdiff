@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="GitDiff is a lightweight Git client for macOS and Windows. Trace merges in the commit graph, open worktrees in separate tabs and stage the lines you want to commit.">
+  <meta name="description" content="GitDiff is a lightweight Git client for macOS and Windows. Trace merges in the commit graph, open worktrees in separate tabs, stage the lines you want to commit and review GitHub pull requests locally.">
   <title>GitDiff · Git client for macOS and Windows</title>
   <link rel="icon" href="gitdiff.png">
   <link rel="stylesheet" href="site.css">
@@ -12,14 +12,14 @@
 </head>
 <body>
   <header><a class="brand" href="index.html"><img src="gitdiff.png" width="30" height="30" alt="">GitDiff</a>
-    <nav aria-label="Navigation"><a href="#features">Features</a><a href="https://github.com/hodgekou/gitdiff">GitHub ↗</a><a class="language" lang="zh-CN" href="zh-CN.html">简体中文</a></nav>
+    <nav aria-label="Navigation"><a href="#features">Features</a><a href="#more">More</a><a href="https://github.com/hodgekou/gitdiff">GitHub ↗</a><a class="language" lang="zh-CN" href="zh-CN.html">简体中文</a></nav>
   </header>
   <main>
     <section class="hero">
       <div class="intro">
         <p class="platform"><i></i> macOS <span>/</span> Windows</p>
         <h1>Git history,<br><em>untangled.</em></h1>
-        <p class="lead">Follow every branch, switch worktrees, and stage exactly the lines you need in one lightweight desktop Git client.</p>
+        <p class="lead">Follow every branch, switch worktrees, stage exactly the lines you need, and review GitHub pull requests file by file, in one lightweight desktop Git client.</p>
         <blockquote class="motto"><p lang="en">Review every diff clearly. AI is powerful, but when something goes wrong, it’s you the company fires, not the AI.</p></blockquote>
         <div class="actions"><a class="primary" href="https://github.com/hodgekou/gitdiff/releases/latest">Download GitDiff ↓</a><a href="https://github.com/hodgekou/gitdiff/blob/main/README.md#install">Installation guide ↗</a></div>
       </div>
@@ -33,17 +33,31 @@
       <h2>Inside GitDiff</h2>
       <div class="explorer">
         <div class="choices">
-        <a class="choice" href="screenshots/en/graph-light.png"><b>Commit graph</b><span>Follow branches and merges along straight lines. Select a commit to inspect its files and changes.</span></a>
-        <a class="choice" href="screenshots/en/worktrees.png"><b>Worktree tabs</b><span>Leave a feature in progress and review another branch in its own checkout. Switch worktrees from the sidebar or graph.</span></a>
-        <a class="choice" href="screenshots/en/diff-split.png"><b>Line staging</b><span>Compare changes side by side or in a unified diff. Stage a file, a hunk, or just the lines that belong in this commit.</span></a>
-        <a class="choice" href="screenshots/en/open-in-editor.png"><b>Editor handoff</b><span>Jump from a diff to the same line in your editor. GitDiff remembers your editor choice for each repository.</span></a>
-        <a class="choice" href="screenshots/en/terminal.png"><b>Built-in terminal</b><span>Open a shell in the repository you’re browsing, or run gd in your terminal to open the current directory in GitDiff.</span></a>
+        <a class="choice" href="screenshots/en/zen.png"><b>Zen mode</b><span>Keep only the diff and the file list on screen while you review. Switch files in the list, and press Esc to bring the rest back.</span></a>
+        <a class="choice" href="screenshots/en/branch-cleanup.png"><b>Clean up branches</b><span>Find branches merged into main / master (squash and rebase merges included), without commits for a while, or whose upstream was deleted, and delete them with their worktrees and remote branches. Deleted local branches come back with one undo.</span></a>
+        <a class="choice" href="screenshots/en/ssh-accounts.png"><b>GitHub accounts</b><span>See the GitHub connections in ~/.ssh/config and the account each one signs in as, and add new ones without leaving the app. Choose the account to clone and push with, and push again with another account when GitHub refuses.</span></a>
+        <a class="choice" href="screenshots/en/stage-by-type.png"><b>Stage by file type</b><span>Filter uncommitted changes by source, test, mock, generated, config or docs, and stage the filtered files in one click, so each commit does one thing.</span></a>
+        <a class="choice" href="screenshots/en/graph-light.png"><b>Commit graph</b><span>Trace branches and merges through straight lanes. Select a commit to see which files changed.</span></a>
+        <a class="choice" href="screenshots/en/open-in-editor.png"><b>Open in editor</b><span>Jump from a diff to the same line in your editor. Each repository remembers its editor.</span></a>
         </div>
-        <figure><a id="preview" href="screenshots/en/graph-light.png"><img src="screenshots/en/graph-light.png" alt="Commit graph"></a>
-          <figcaption><span id="caption">Commit graph</span><a id="full" href="screenshots/en/graph-light.png">Full size ↗</a></figcaption>
+        <figure><a id="preview" href="screenshots/en/zen.png"><img src="screenshots/en/zen.png" alt="Zen mode"></a>
+          <figcaption><span id="caption">Zen mode</span><a id="full" href="screenshots/en/zen.png">Full size ↗</a></figcaption>
           <p id="detail"></p>
         </figure>
       </div>
+    </section>
+    <section id="more" class="more" aria-labelledby="more-title">
+      <h2 id="more-title">And more</h2>
+      <ul class="more-list">
+        <li><b>Worktree tabs</b><span>Each worktree opens in its own tab, so you can review another branch without losing your place.</span></li>
+        <li><b>Line staging</b><span>Read changes side by side or unified, and stage a file, a hunk or just the lines you select.</span></li>
+        <li><b>Built-in terminal</b><span>Every repository has a terminal panel, and running gd in any terminal opens the folder in GitDiff.</span></li>
+        <li><b>Review pull requests locally</b><span>Fetch GitHub pull requests, filter their files by type and mark each file as viewed.</span></li>
+        <li><b>Compare two tags</b><span>Fetch two tags from the remote and browse the commits and changes between them, read-only.</span></li>
+        <li><b>Undo for Git operations</b><span>Undo branch, merge, rebase, reset and more; the undo is refused if the repository has changed since.</span></li>
+        <li><b>Resolve conflicts</b><span>Resolve merge, rebase and cherry-pick conflicts file by file in the conflict view.</span></li>
+        <li><b>Safe updates</b><span>New versions download in the background and install, after a signature check, when you confirm.</span></li>
+      </ul>
     </section>
     <section class="projects" aria-labelledby="projects-title">
       <div class="projects-heading">
