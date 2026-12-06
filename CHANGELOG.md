@@ -4,6 +4,10 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Changed
+
+- The README and project website feature pull requests per gh account (with the parent / fork switch) and Settings › GitHub CLI, with screenshots in both languages.
+
 ## [0.10.0] - 2026-12-05
 
 ### Added

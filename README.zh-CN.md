@@ -40,12 +40,24 @@ GitDiff 是一个快速的桌面 Git 客户端，支持 **macOS** 和 **Windows*
 
 ### 在本地审查 PR
 
-侧边栏的 **Pull Requests** 通过 `gh` 列出仓库的 GitHub PR，使用这个仓库绑定的 gh 账号（自动选择或手动指定，不改动 gh 自己的默认账号）；fork 仓库可以在主项目和 fork 的 PR 之间切换。没装 `gh` 时，公开仓库用 GitHub 公开 API 列出。点开一个 PR，GitDiff 把它拉取到本地，用 diff、全文、追溯和文件历史审查，离线也能看。
+侧边栏的 **Pull Requests** 通过 `gh` 列出仓库的 GitHub PR，使用这个仓库自己的 gh 账号（见下一节）。没装 `gh` 时，公开仓库用 GitHub 公开 API 列出。点开一个 PR，GitDiff 把它拉取到本地，用 diff、全文、追溯和文件历史审查，离线也能看。
 
 - 按类型筛选文件（源码、测试、Mock、生成文件、配置、文档），也可以按扩展名或 glob 筛选。规则可以全局设置，也可以按项目设置。
 - 逐个文件标记已看，面板上显示审查进度。
 - 按 `I` 打开 **PR 详情**：描述、文件类型分布、提交、审查人和 CI 检查。
 - 把 PR 检出为新的工作树或本地分支。PR 在远端有新提交或被变基时，顶栏会提示**远端有新提交**。
+
+### 每个仓库一个 gh 账号
+
+GitDiff 通过你用 `gh auth login` 登录的账号读取 PR，每个仓库用自己的账号。默认自动选择：依次尝试仓库 SSH 连接对应的账号、和仓库 owner 同名的账号、gh 的默认账号、其余账号，用第一个能读取 PR 的。GitDiff 不切换 gh 的默认账号，也不保存令牌；选中账号的令牌只交给那一次 `gh` 命令。Pull Requests 里的账号按钮会显示哪些账号能访问这个仓库，也可以手动固定一个。
+
+`origin` 是 fork 时，可以在主项目的 PR（默认）和 fork 自己的 PR 之间切换。本地还没有指向主项目的 remote 时，点一下就能添加。
+
+![主项目 nimbus-dev/nimbus-api 的 PR，用 ada-nimbus 读取；账号菜单显示 gh 默认账号 ada-park 无权访问](docs/screenshots/pr-accounts.png)
+
+设置 → GitHub CLI 显示 gh 是否已安装，以及每个已登录账号：登录是否有效、哪个是 gh 默认账号、令牌存在哪里、有哪些权限。这个页面只读。没装 gh 或没登录时，这里和 Pull Requests 都会给出可复制的命令。
+
+![设置 → GitHub CLI：gh 2.83.0，已登录 ada-park 和 ada-nimbus](docs/screenshots/gh-cli.png)
 
 ### Zen 模式
 
