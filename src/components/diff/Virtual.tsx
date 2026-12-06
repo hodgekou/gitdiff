@@ -241,9 +241,13 @@ function EmbeddedScroller({
     const ro = new ResizeObserver(onScroll);
     ro.observe(el);
     if (content.current) ro.observe(content.current);
+    // moved into / out of view without a scroll or a size change of its own (a file above was folded)
+    const io = new IntersectionObserver(onScroll, { root: el });
+    if (content.current) io.observe(content.current);
     return () => {
       el.removeEventListener("scroll", onScroll);
       ro.disconnect();
+      io.disconnect();
       cancelAnimationFrame(raf.current);
     };
   }, [el, measure]);

@@ -125,6 +125,8 @@ export default function AllFilesView({
     const k = scopeKey(c.scope);
     const e = entries.find((x) => x.target.path === c.path && scopeKey(reviews.get(x.key)!.scope) === k);
     if (e && isFolded(e)) setFolded((f) => ({ ...f, [e.key]: false }));
+    // the comment, not the file header, is scrolled to: the file's pin must not pull the view back
+    pin.current = null;
   }, [focus, comments, entries, reviews, isFolded]);
 
   const navFor = (key: string) => {
@@ -252,6 +254,12 @@ export default function AllFilesView({
       el.scrollTop = sec.offsetTop;
       pin.current = { key: e.key, until: Date.now() + 2000 };
       setCurKey(e.key);
+      // the open file follows also when the view couldn't scroll (short list, last files): no scroll event
+      const k = targetKey(e.target);
+      if (reported.current !== k) {
+        reported.current = k;
+        onCurrentRef.current(e);
+      }
     },
     [el],
   );
@@ -275,19 +283,22 @@ export default function AllFilesView({
   const curTargetKey = targetKey(current);
   useLayoutEffect(() => {
     if (!el) return;
-    if (reported.current === curTargetKey) return;
     const e = findEntry(list, current);
-    reported.current = curTargetKey;
-    if (e) scrollToEntry(e);
-    else {
-      // the open file isn't listed (filtered out, staged away …): the file shown at the top becomes the open
-      // one, so the toolbar (open in editor, blame …) acts on a file that is on screen
+    if (!e) {
+      // the open file isn't listed (filtered out, staged away …), also when it was the one reported: the
+      // file shown at the top becomes the open one, so the toolbar (open in editor, blame …) acts on a file
+      // that is on screen
       const top = entryAtTop() ?? entries[0];
-      if (top) {
-        reported.current = targetKey(top.target);
+      const k = top && targetKey(top.target);
+      if (top && k !== curTargetKey && reported.current !== k) {
+        reported.current = k;
         onCurrentRef.current(top);
       }
+      return;
     }
+    if (reported.current === curTargetKey) return;
+    reported.current = curTargetKey;
+    scrollToEntry(e);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [el, curTargetKey, list]);
 

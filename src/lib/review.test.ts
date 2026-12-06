@@ -6,6 +6,7 @@ import {
   exportReview,
   fenceFor,
   isSensitivePath,
+  mdLiteral,
   oneLine,
   parseReviewStore,
   relocate,
@@ -178,9 +179,33 @@ test("relocate: same place, the one place it moved to, hidden, or moved", () => 
   assert.deepEqual(relocate({ start: 2, end: 2, snap: ["}"] }, lines(["a", "}"])), { start: 2, end: 2 });
   // no code kept (sensitive file): stays where it was written
   assert.deepEqual(relocate({ start: 2, end: 3, snap: [] }, lines(["a", "b", "c"])), { start: 2, end: 3 });
+  // the only copy shown, but the lines saved around it disagree: not moved there
+  const around = { start: 2, end: 2, snap: ["return compute(x)"], before: ["func a() {"], after: ["}"] };
+  assert.deepEqual(relocate(around, lines(["func a() {", "changed()", "}", "", "func b() {", "return compute(x)", "// other"])), { lost: "moved" });
+  assert.deepEqual(relocate(around, lines(["// new", "func a() {", "return compute(x)", "}"])), { start: 3, end: 3 });
+  // whole file shown: lines past its end are gone (and the comment found where it went), not hidden
+  const far = { start: 20, end: 20, snap: ["return compute(x)"], before: ["func a() {"], after: ["}"] };
+  assert.deepEqual(relocate(far, lines(["func a() {", "return compute(x)", "}"]), true), { start: 2, end: 2 });
+  assert.deepEqual(relocate(far, lines(["func a() {", "return compute(x)", "}"])), { lost: "hidden" });
+  assert.deepEqual(relocate({ start: 20, end: 20, snap: [] }, lines(["a"]), true), { lost: "moved" });
   // a line longer than what is kept still matches its kept beginning
   const long = "x".repeat(2500);
   assert.deepEqual(relocate({ start: 1, end: 1, snap: [long.slice(0, 2000)] }, lines([long])), { start: 1, end: 1 });
+});
+
+test("store: commit scopes need real revision ids", () => {
+  const raw = (sha: string, parent: string | null) => JSON.stringify({ v: 1, roots: { "/r": [{ ...c({}), scope: { kind: "commit", sha, parent } }] } });
+  assert.equal(parseReviewStore(raw("9f3c2ab1234", "1111111aaaa"))["/r"]?.length, 1);
+  assert.equal(parseReviewStore(raw("9f3c2ab1234", "EMPTY"))["/r"]?.length, 1);
+  assert.equal(parseReviewStore(raw("9f3c2ab1234", null))["/r"]?.length, 1);
+  assert.equal(parseReviewStore(raw("x\n## y", null))["/r"], undefined);
+  assert.equal(parseReviewStore(raw("9f3c2ab1234", "abc\ndef1"))["/r"], undefined);
+});
+
+test("export: scope titles from ref names are literal text", () => {
+  assert.equal(mdLiteral("v1 → <b>x</b>_y"), "v1 → \\<b\\>x\\</b\\>\\_y");
+  const t = exportReview([c({ scope: { kind: "commit", sha: "9f3c2ab1234", parent: "1111111aaaa", title: "v1 → <img src=x>" } })], { repo: "r", branch: "b", withCode: false });
+  assert.ok(t.includes("## v1 → \\<img src=x\\>（9f3c2ab）"), t);
 });
 
 test("store: code of sensitive files is dropped when loading", () => {

@@ -319,10 +319,15 @@ function DiffViewInner({
   const jumpTo = (c: ReviewComment) => {
     const k = scopeKey(c.scope);
     const hit = list?.entries.find((e) => e.target.path === c.path && scopeKey(scopeOfTarget(root, e.target)) === k);
+    // comments are in the diff: File / Blame / History show none
     if (hit) {
+      setView("diff");
       openDiff(root, hit.target);
       useReview.getState().jump(c.id);
-    } else if (!all && target.path === c.path && scopeKey(review.scope) === k) useReview.getState().jump(c.id);
+    } else if (!all && target.path === c.path && scopeKey(review.scope) === k) {
+      setView("diff");
+      useReview.getState().jump(c.id);
+    }
     else if (scopes.includes(k)) toast.info(tr("jumpGone", { scope: scopeLabel(c.scope) }));
     else toast.info(tr("jumpOther", { scope: scopeLabel(c.scope) }));
   };

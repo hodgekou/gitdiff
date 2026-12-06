@@ -29,8 +29,22 @@ export default function ReviewDrawer({
   const comments = useRootComments(root);
   const inScope = useMemo(() => comments.filter((c) => scopes.includes(scopeKey(c.scope))), [comments, scopes]);
   const shown = useMemo(() => sortComments(listAll ? comments : inScope, scopes), [listAll, comments, inScope, scopes]);
-  // the text a copy failed to put on the clipboard: only for the worktree it came from
-  const failedHere = failed && rootKey(failed.root) === rootKey(root) ? failed.text : null;
+  // the comments a copy failed to put on the clipboard (only for the worktree it came from), as they are now:
+  // a deleted one is gone from the text, an edited one shows its new text
+  const failedHere = useMemo(() => {
+    if (!failed || rootKey(failed.root) !== rootKey(root)) return null;
+    const ids = new Set(failed.ids);
+    const list = comments.filter((c) => ids.has(c.id));
+    return list.length ? reviewText(root, list, failed.scopeOrder) : null;
+  }, [failed, root, comments, withCode]);
+  // the diff shows something else now: the failed copy is no longer what the drawer is about
+  const scopesKey = scopes.join("\n");
+  const firstScopes = useRef(scopesKey);
+  useEffect(() => {
+    if (firstScopes.current === scopesKey) return;
+    firstScopes.current = scopesKey;
+    if (useReview.getState().failed) setOpts({ failed: null });
+  }, [scopesKey, setOpts]);
   const text = useMemo(() => (open ? (failedHere ?? reviewText(root, shown, scopes)) : ""), [open, failedHere, root, shown, scopes, withCode]);
   const pre = useRef<HTMLPreElement>(null);
 

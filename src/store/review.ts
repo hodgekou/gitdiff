@@ -61,8 +61,8 @@ interface ReviewStore {
   withCode: boolean;
   /** scroll the diff to this comment (`at`: when asked; an old request is ignored) */
   focus: { id: string; at: number } | null;
-  /** text the last copy could not put on the clipboard, and its worktree (the drawer shows it to copy by hand) */
-  failed: { root: string; text: string } | null;
+  /** the comments the last copy could not put on the clipboard (the drawer shows them to copy by hand) */
+  failed: { root: string; ids: string[]; scopeOrder?: readonly string[] } | null;
 
   open: (e: ReviewEditor) => void;
   /** close the editor; `keep` = text to keep as a draft (empty: drop the draft) */
@@ -78,9 +78,14 @@ interface ReviewStore {
   jump: (id: string) => void;
 }
 
+/** the stored comments; a store that loading changed (code of sensitive files dropped …) is written back */
+let rewriteLoaded = false;
 function load(): Record<string, ReviewComment[]> {
   try {
-    return parseReviewStore(localStorage.getItem(KEY));
+    const raw = localStorage.getItem(KEY);
+    const roots = parseReviewStore(raw);
+    rewriteLoaded = !!raw && serializeReviewStore(roots) !== raw;
+    return roots;
   } catch {
     return {};
   }
@@ -135,6 +140,11 @@ export const useReview = create<ReviewStore>((set, get) => ({
     if (!e || !text) return;
     const rk = rootKey(e.root);
     const list = get().byRoot[rk] ?? [];
+    if (!e.id && list.length >= MAX_PER_ROOT) {
+      // never drop another comment to make room: the editor stays open with its text
+      toast.error(rm.t("tooMany", { n: MAX_PER_ROOT }));
+      return;
+    }
     let next: ReviewComment[];
     if (e.id) next = list.map((c) => (c.id === e.id ? { ...c, body: text } : c));
     else {
@@ -155,7 +165,7 @@ export const useReview = create<ReviewStore>((set, get) => ({
         body: text,
         created: Date.now(),
       };
-      next = [...list, c].slice(-MAX_PER_ROOT);
+      next = [...list, c];
     }
     liveText.delete(draftKey(e));
     const { [draftKey(e)]: _old, ...drafts } = get().drafts;
@@ -232,6 +242,7 @@ useReview.subscribe((s) => {
     save();
   }, 300);
 });
+if (rewriteLoaded) save();
 function flush() {
   if (saveTimer === undefined) return;
   window.clearTimeout(saveTimer);
@@ -283,7 +294,7 @@ export async function copyReview(root: string, list: readonly ReviewComment[], s
     toast.ok(rm.t("copied", { n: list.length }));
     return true;
   } catch {
-    useReview.setState({ drawerOpen: true, failed: { root, text } });
+    useReview.setState({ drawerOpen: true, failed: { root, ids: list.map((c) => c.id), scopeOrder } });
     toast.error(rm.t("copyFailed"));
     return false;
   }

@@ -278,7 +278,15 @@ async function prune(root: string): Promise<boolean> {
   const gone = worktreesOf(root).filter((w) => w.prunable).map((w) => w.path);
   const n = gone.length;
   const ok = await simple(root, () => git.action(runnerFor(root), { type: "worktreePrune" }), m.t("pruned", { n }));
-  if (ok) for (const p of gone) forgetComments(p);
+  if (!ok) return ok;
+  // only the worktrees git really dropped (a folder that came back in the meantime is kept by git)
+  try {
+    await repos().refreshState(root);
+  } catch {
+    return ok;
+  }
+  const left = worktreesOf(root);
+  for (const p of gone) if (!left.some((w) => samePath(w.path, p))) forgetComments(p);
   return ok;
 }
 

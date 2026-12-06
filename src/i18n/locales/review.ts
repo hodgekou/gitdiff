@@ -70,6 +70,7 @@ export const m = defineMessages({
     deleteOk: "删除",
     copied: "已复制 {n} 条修改意见，粘贴给 Claude Code 或 Codex 即可",
     copyFailed: "复制失败，已展开预览并选中内容，可以手动复制",
+    tooMany: "这个工作区已有 {n} 条修改意见，先复制或删除一些再添加",
     storeFailed: "修改意见没能保存到本机（存储空间不足或不可用），重启后会丢失。可以先复制出来",
     jumpOther: "这条意见属于「{scope}」，先打开它再定位",
 
@@ -164,6 +165,7 @@ export const m = defineMessages({
     deleteOk: "Delete",
     copied: "Copied {n} comments. Paste them into Claude Code or Codex.",
     copyFailed: "Couldn't copy. The preview is open and selected: copy it by hand.",
+    tooMany: "This worktree already has {n} comments: copy or delete some before adding more",
     storeFailed: "Comments couldn't be saved on this computer (storage full or unavailable) and would be lost on restart. Copy them out first.",
     jumpOther: "This comment belongs to “{scope}”: open that first",
 

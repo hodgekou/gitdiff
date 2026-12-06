@@ -23,7 +23,7 @@ import {
 import { Code, MAX_DISPLAY_CHARS, charWidth, lineHeight, useHighlighted } from "./Code";
 import { VirtualScroller, prefixOffsets, rowAt, type EmbedScroll, type VirtualHandle } from "./Virtual";
 import { createLimiter } from "../../lib/limit";
-import { MAX_SNAP, relocate, scopeKey, type ReviewScope, type SideLine } from "../../lib/review";
+import { MAX_SNAP, isSensitiveComment, relocate, scopeKey, type ReviewScope, type SideLine } from "../../lib/review";
 import { draftKey, useReview, useRootComments, type ReviewEditor } from "../../store/review";
 import { NoteThread, estimateNote, useNoteHeight, type NoteItem } from "./Notes";
 import { rootKey, type ReviewSide } from "../../lib/review";
@@ -412,7 +412,7 @@ function DiffRows({
     };
     const editing = editor && mine(editor) ? editor : null;
     for (const c of comments) {
-      const r = relocate(c, sideLines[c.side]);
+      const r = relocate(c, sideLines[c.side], range !== "hunks");
       if ("lost" in r) {
         if (editing?.id !== c.id) top.push({ kind: "comment", c, lost: r.lost });
         continue;
@@ -427,7 +427,7 @@ function DiffRows({
     }
     if (editing) put(editing.side, editing.end, { kind: "editor", e: editing });
     return { at, top, marked, moves, editing };
-  }, [comments, sideLines, drafts, editor, mine]);
+  }, [comments, sideLines, drafts, editor, mine, range]);
   const relocateComments = useReview((s) => s.relocate);
   useEffect(() => {
     if (review && placement.moves.length) relocateComments(review.root, placement.moves);
@@ -577,7 +577,8 @@ function DiffRows({
 
   // ---- comments: jump to one (from the comments drawer), drag "+" over lines to comment on a range
   useEffect(() => {
-    if (!focus || Date.now() - focus.at > 5000) return;
+    // (a file that takes long to load still gets the jump, a stale request doesn't)
+    if (!focus || Date.now() - focus.at > 20000) return;
     const idx = rows.findIndex(
       (r) => r.k === "note" && [...(r.old?.items ?? []), ...(r.new?.items ?? [])].some((it) => it.kind === "comment" && it.c.id === focus.id),
     );
@@ -603,6 +604,8 @@ function DiffRows({
     end = Math.min(end, start + MAX_SNAP - 1);
     const range = lines.filter((l) => l.no >= start && l.no <= end);
     if (!range.length) return;
+    // a sensitive file (.env, keys …): no code in the editor, drafts or the comment
+    const code = !isSensitiveComment({ path: target.path, oldPath: target.oldPath ?? null });
     useReview.getState().open({
       root: review.root,
       scope: review.scope,
@@ -612,9 +615,9 @@ function DiffRows({
       kind: side === "new" ? "new" : range.every((l) => l.type === "del") ? "del" : "old",
       start,
       end,
-      snap: range.map((l) => l.text),
-      before: lines.filter((l) => l.no >= start - 3 && l.no < start).map((l) => l.text),
-      after: lines.filter((l) => l.no > end && l.no <= end + 3).map((l) => l.text),
+      snap: code ? range.map((l) => l.text) : [],
+      before: code ? lines.filter((l) => l.no >= start - 3 && l.no < start).map((l) => l.text) : [],
+      after: code ? lines.filter((l) => l.no > end && l.no <= end + 3).map((l) => l.text) : [],
     });
   };
   const openEditorRef = useRef(openEditor);

@@ -100,6 +100,11 @@ export function oneLine(s: string): string {
   return s.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
+/** Text shown literally by Markdown (names from the repository in a heading: tags, branches). */
+export function mdLiteral(s: string): string {
+  return oneLine(s).replace(/[\\`*_[\]<>&|~]/g, (ch) => "\\" + ch);
+}
+
 /** An inline code span the text can't close or break out of (paths, names from the repository). */
 export function codeSpan(s: string): string {
   const t = oneLine(s);
@@ -184,7 +189,7 @@ export function exportReview(list: readonly ReviewComment[], o: ExportOptions): 
     const k = scopeKey(c.scope);
     if (k !== group) {
       group = k;
-      out.push("", m.t("exportGroup", { label: oneLine(scopeLabel(c.scope)), ref: scopeRef(c.scope) }));
+      out.push("", m.t("exportGroup", { label: mdLiteral(scopeLabel(c.scope)), ref: mdLiteral(scopeRef(c.scope)) }));
     }
     out.push("", `${++n}. ${pathText(c)} ${whereText(c)}`);
     if (o.withCode) {
@@ -222,28 +227,34 @@ export type Placement = { start: number; end: number } | { lost: "moved" | "hidd
  *   surrounding lines match best, if one does);
  * - else `moved`: the code changed, or is too short to be recognised elsewhere.
  */
-export function relocate(c: Pick<ReviewComment, "start" | "end" | "snap"> & Partial<Pick<ReviewComment, "before" | "after">>, lines: readonly SideLine[]): Placement {
+export function relocate(
+  c: Pick<ReviewComment, "start" | "end" | "snap"> & Partial<Pick<ReviewComment, "before" | "after">>,
+  lines: readonly SideLine[],
+  /** `lines` are the whole side (full-file view): lines missing there are gone, not hidden */
+  complete = false,
+): Placement {
   const snap = c.snap;
   const span = snap.length || c.end - c.start + 1;
   const byNo = new Map<number, string>();
   for (const l of lines) byNo.set(l.no, l.text.slice(0, MAX_LINE));
-  for (let k = 0; k < span; k++) if (!byNo.has(c.start + k)) return { lost: "hidden" };
-  if (!snap.length || snap.every((t, k) => byNo.get(c.start + k) === t)) return { start: c.start, end: c.start + span - 1 };
+  let all = true;
+  for (let k = 0; k < span && all; k++) all = byNo.has(c.start + k);
+  if (!all && (!complete || !snap.length)) return { lost: all || !complete ? "hidden" : "moved" };
+  if (all && (!snap.length || snap.every((t, k) => byNo.get(c.start + k) === t))) return { start: c.start, end: c.start + span - 1 };
   if (snap.join("").trim().length < MIN_MOVE_CHARS) return { lost: "moved" };
   const matchAt = (no: number) => snap.every((t, k) => byNo.get(no + k) === t);
   const found = [...byNo.keys()].filter(matchAt).sort((a, b) => a - b);
   if (!found.length) return { lost: "moved" };
-  let at = found[0];
-  if (found.length > 1) {
-    const before = c.before ?? [];
-    const after = c.after ?? [];
-    const score = (no: number) =>
-      before.filter((t, k) => byNo.get(no - before.length + k) === t).length + after.filter((t, k) => byNo.get(no + span + k) === t).length;
-    const scores = found.map(score);
-    const best = Math.max(...scores);
-    if (best === 0 || scores.filter((x) => x === best).length > 1) return { lost: "moved" };
-    at = found[scores.indexOf(best)];
-  }
+  // the lines around the new place must agree with those saved around the old one (at least one of them,
+  // when any were saved); among several places, the one agreeing best
+  const before = c.before ?? [];
+  const after = c.after ?? [];
+  const score = (no: number) =>
+    before.filter((t, k) => byNo.get(no - before.length + k) === t).length + after.filter((t, k) => byNo.get(no + span + k) === t).length;
+  const scores = found.map(score);
+  const best = Math.max(...scores);
+  if ((best === 0 && before.length + after.length > 0) || scores.filter((x) => x === best).length > 1) return { lost: "moved" };
+  const at = found[scores.indexOf(best)];
   return { start: at, end: at + span - 1 };
 }
 
@@ -252,13 +263,15 @@ export function relocate(c: Pick<ReviewComment, "start" | "end" | "snap"> & Part
 const isStr = (v: unknown): v is string => typeof v === "string";
 const strs = (v: unknown, max: number): string[] | null =>
   Array.isArray(v) && v.every(isStr) ? v.slice(0, max).map((s) => s.slice(0, MAX_LINE)) : null;
+/** a commit id as git prints it (sha-1 or sha-256) */
+const isRev = (v: unknown): v is string => isStr(v) && /^[0-9a-f]{7,64}$/i.test(v);
 const posInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v > 0;
 
 function parseScope(v: unknown): ReviewScope | null {
   if (!v || typeof v !== "object") return null;
   const s = v as Record<string, unknown>;
   if (s.kind === "unstaged" || s.kind === "staged") return { kind: s.kind };
-  if (s.kind === "commit" && isStr(s.sha) && s.sha && (s.parent === null || isStr(s.parent))) {
+  if (s.kind === "commit" && isRev(s.sha) && (s.parent === null || s.parent === "EMPTY" || isRev(s.parent))) {
     const scope: ReviewScope = { kind: "commit", sha: s.sha, parent: s.parent as string | null };
     if (isStr(s.title) && s.title) scope.title = s.title.slice(0, 200);
     return scope;
