@@ -40,12 +40,24 @@ Switch between **side by side** and **unified**, and between **changes only** an
 
 ### Review pull requests locally
 
-The **Pull Requests** section of the sidebar lists the repository’s GitHub pull requests through `gh`, as the gh account bound to that repository (chosen automatically or by hand, without changing gh’s own active account); for a fork it switches between the parent’s and the fork’s pull requests. Without `gh`, public repositories are listed through the public GitHub API. Open one and GitDiff fetches it, so you review it with diff, full file, blame and file history, offline too.
+The **Pull Requests** section of the sidebar lists the repository’s GitHub pull requests through `gh`, as the repository’s own gh account (see below). Without `gh`, public repositories are listed through the public GitHub API. Open one and GitDiff fetches it, so you review it with diff, full file, blame and file history, offline too.
 
 - Filter files by type (source, test, mock, generated, config, docs), by extension or by glob. Rules can be set globally or per project.
 - Mark files as viewed; the panel shows how far you are.
 - Press `I` for the PR info: description, file types, commits, reviewers and checks.
 - Check the PR out as a new worktree or local branch. When the PR gets new commits or is rebased on the remote, the header shows **Remote updated**.
+
+### One gh account per repository
+
+GitDiff reads pull requests through the accounts you signed in to with `gh auth login`, and each repository gets its own. By default the account is picked automatically: the account behind the repository’s SSH connection, an account named like the repository’s owner, gh’s active account, then the others, keeping the first that can read the pull requests. GitDiff never switches gh’s active account and stores no token; the chosen account’s token goes to that single `gh` command only. The account button in the Pull Requests section shows which accounts can access the repository and lets you pin one.
+
+When `origin` is a fork, switch between the parent’s pull requests (the default) and the fork’s own. If no remote points at the parent yet, one click adds it.
+
+![Pull Requests of the parent nimbus-dev/nimbus-api read as ada-nimbus; the account menu shows that ada-park, gh’s default account, has no access](docs/screenshots/en/pr-accounts.png)
+
+Settings → GitHub CLI shows whether gh is installed and every signed-in account: whether its sign-in still works, which one is gh’s default, where its token is stored and its scopes. The page is read-only. When gh is missing or signed out, it and the Pull Requests section show the command to copy.
+
+![Settings → GitHub CLI with gh 2.83.0 and the signed-in accounts ada-park and ada-nimbus](docs/screenshots/en/gh-cli.png)
 
 ### Zen mode
 
