@@ -123,7 +123,7 @@ export const DEFAULTS: Settings = {
   activeTab: null,
   hiddenRefs: {},
   terminalShell: "",
-  autoFetchMinutes: 10,
+  autoFetchMinutes: 1,
   logLimit: 5000,
   trustedRepos: [],
   defaultEditor: null,
@@ -300,7 +300,10 @@ export function migrateSettings(raw: unknown): Settings {
     activeTab: typeof p.activeTab === "string" && p.activeTab ? p.activeTab : null,
     hiddenRefs,
     terminalShell: typeof p.terminalShell === "string" ? p.terminalShell.slice(0, 1024) : d.terminalShell,
-    autoFetchMinutes: num(p.autoFetchMinutes, d.autoFetchMinutes, 0, 1440, true),
+    // Older saves persisted the 10-minute default alongside explicit preferences.
+    autoFetchMinutes: p.settingsVersion === undefined && p.autoFetchMinutes === 10
+      ? d.autoFetchMinutes
+      : num(p.autoFetchMinutes, d.autoFetchMinutes, 0, 1440, true),
     logLimit: num(p.logLimit, d.logLimit, 100, 100_000, true),
     trustedRepos: strList(p.trustedRepos, 10_000),
     defaultEditor: isEditorId(p.defaultEditor) ? p.defaultEditor : null,

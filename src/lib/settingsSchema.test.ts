@@ -12,6 +12,14 @@ test("missing / garbage storage yields defaults", () => {
   assert.deepEqual(migrateSettings(42), DEFAULTS);
 });
 
+test("auto-fetch defaults to one minute and migrates old ten-minute settings", () => {
+  assert.equal(parseSettings(null).autoFetchMinutes, 1);
+  assert.equal(migrateSettings({ autoFetchMinutes: 10 }).autoFetchMinutes, 1);
+  assert.equal(migrateSettings({ settingsVersion: 2, autoFetchMinutes: 10 }).autoFetchMinutes, 10);
+  assert.equal(migrateSettings({ autoFetchMinutes: 0 }).autoFetchMinutes, 0);
+  assert.equal(migrateSettings({ autoFetchMinutes: 5 }).autoFetchMinutes, 5);
+});
+
 test("wrong types fall back per field", () => {
   const s = migrateSettings({
     hiddenRefs: null,

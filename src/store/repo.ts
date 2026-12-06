@@ -703,7 +703,7 @@ export function startTabSweep(everyMs = 60_000): () => void {
 // --- app-initiated refresh vs. the watcher
 /**
  * After the app itself changed a repo and re-read it, the fs watcher reports the same change again
- * (~350 ms debounce in the backend + 250 ms here). Coalesce events inside the quiet interval into a
+ * after the backend debounce. Coalesce events inside the quiet interval into a
  * trailing refresh. The watcher cannot distinguish our own writes from external changes.
  */
 const QUIET_MS = 1000;
@@ -766,10 +766,8 @@ function scheduleBackgroundCount(root: string) {
 }
 
 /**
- * Coalesce refresh requests coming from the fs watcher (debounce; the refreshes themselves are single-flight).
- * Only the active tab re-reads anything: an inactive one is just marked stale (no git process) and catches
- * up when activated. A refs-only event (e.g. FETCH_HEAD) re-reads the status only if HEAD moved, and the
- * log only if a ref / HEAD / stash changed.
+ * The watcher already batches file saves. Refresh the active worktree immediately unless a pending
+ * batch or an app write needs coalescing. Inactive tabs defer their full refresh until activation.
  */
 export function scheduleRefresh(root: string, refs: boolean, worktree: boolean, files = worktree) {
   const s0 = useRepos.getState();
@@ -781,8 +779,12 @@ export function scheduleRefresh(root: string, refs: boolean, worktree: boolean, 
     if (files) scheduleBackgroundCount(root);
     return;
   }
-  const p = pending[root] ?? { refs: false, worktree: false, files: false };
-  const next = { refs: p.refs || refs, worktree: p.worktree || worktree, files: p.files || files };
+  const p = pending[root];
+  if (files && worktree && !refs && !p && !quiet.get(root)?.running && quietDelay(root, false, true) <= 0) {
+    void s0.refreshStatus(root);
+    return;
+  }
+  const next = { refs: refs || !!p?.refs, worktree: worktree || !!p?.worktree, files: files || !!p?.files };
   pending[root] = next;
   window.clearTimeout(refreshTimers[root]);
   refreshTimers[root] = window.setTimeout(async () => {

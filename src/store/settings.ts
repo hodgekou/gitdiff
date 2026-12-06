@@ -109,7 +109,7 @@ function save() {
       set: _a, addRecent: _b, setHidden: _c, trustRepo: _d, setRepoEditor: _e, saveCustomEditor: _f, removeCustomEditor: _g, setPrFilterGlobal: _h, setPrFilterProject: _i,
       setCleanupSkips: _j, setCleanupBase: _k, setGhAccount: _l, setPrTarget: _m, ...data
     } = useSettings.getState();
-    localStorage.setItem(KEY, JSON.stringify(data));
+    localStorage.setItem(KEY, JSON.stringify({ ...data, settingsVersion: 2 }));
   } catch {
     /* storage unavailable: settings stay in memory */
   }
