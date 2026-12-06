@@ -6,7 +6,9 @@ import type { PrFileChange } from "../../api/pr";
 import { relativeTime, splitPath } from "../../lib/format";
 import { useRepos } from "../../store/repo";
 import { useSettings } from "../../store/settings";
-import { useCompareStore } from "../../store/compare";
+import { compareFileTarget, useCompareStore } from "../../store/compare";
+import { entryKey, usePublishDiffList, type DiffList } from "../../store/diffList";
+import { dirGroupOrder } from "../../lib/tree";
 import { useT } from "../../i18n";
 import { m } from "../../i18n/locales/compare";
 import { m as panelM } from "../../i18n/locales/panel";
@@ -40,6 +42,18 @@ export default function ComparePanel({ root, base, head }: { root: string; base:
     }
     return [...map.entries()].sort(([a], [b]) => a.localeCompare(b));
   }, [listMode, files]);
+
+  // the diff view's "All files" mode shows exactly what this panel lists, in the same order
+  const published = useMemo<DiffList | null>(() => {
+    if (!data) return null;
+    const ordered = listMode === "tree" ? dirGroupOrder(files, (f) => f.path) : files;
+    return {
+      key: `compare:${base}:${head}:${data.baseSha}:${data.headSha}`,
+      title: `${base} → ${head}`,
+      entries: ordered.map((f) => ({ key: entryKey("commit", f.path), group: "commit" as const, target: compareFileTarget(data, f) })),
+    };
+  }, [data, files, listMode, base, head]);
+  usePublishDiffList(root, published);
 
   if (!data) {
     return (

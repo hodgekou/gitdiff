@@ -1020,6 +1020,7 @@ async function removeWorktreeForCleanup(root: string, w: CleanupWorktreeItem): P
   if (tab) await git.unwatchRepo(tab).catch(() => {});
   try {
     await act(root, { type: "worktreeRemove", path: w.path, force: false, expect: w.expect });
+    void import("./review").then((r) => r.useReview.getState().forgetRoot(w.path)).catch(() => {});
   } catch (e) {
     if (tab && gitDir && repos().repos[tab]) await git.watchRepo(tab, gitDir).catch(() => {});
     throw e;

@@ -16,7 +16,9 @@ import { analyzePrFiles, cycleChip, isFilterActive, matchesPrFilter, type PrFilt
 import { splitPath } from "../../lib/format";
 import { useRepos } from "../../store/repo";
 import { useSettings } from "../../store/settings";
-import { usePrStore } from "../../store/pr";
+import { prFileDiffTarget, usePrStore } from "../../store/pr";
+import { entryKey, usePublishDiffList, type DiffList } from "../../store/diffList";
+import { dirGroupOrder } from "../../lib/tree";
 import PrFilterSettingsDialog from "./PrFilterSettingsDialog";
 import RoleChips from "./RoleChips";
 import { useT } from "../../i18n";
@@ -89,6 +91,28 @@ export default function PrPanel({ root, number }: { root: string; number: number
     }
     return [...map.entries()].sort(([a], [b]) => a.localeCompare(b));
   }, [listMode, visibleFiles]);
+
+  // the diff view's "All files" mode shows what this list shows (hidden viewed files stay hidden there,
+  // also the open one), in the same order
+  const published = useMemo<DiffList | null>(() => {
+    if (!diff) return null;
+    const files = scopedFiles.filter(
+      (f) => matchesPrFilter(f.path, filterState, activeCfg.rules) && !(hideViewed && viewed[`${number}\0${f.path}`]),
+    );
+    const ordered = listMode === "tree" ? dirGroupOrder(files, (f) => f.path) : files;
+    return {
+      key: `pr:${number}:${commitScope ?? ""}:${diff.headSha}`,
+      title: `PR #${number}`,
+      entries: ordered.map((f) => ({
+        key: entryKey("commit", f.path),
+        group: "commit" as const,
+        target: prFileDiffTarget(diff, f, commitScope),
+        pr: number,
+        viewed: !!viewed[`${number}\0${f.path}`],
+      })),
+    };
+  }, [diff, scopedFiles, filterState, activeCfg.rules, hideViewed, viewed, number, listMode, commitScope]);
+  usePublishDiffList(root, published);
 
   if (fetching && !diff) {
     return (

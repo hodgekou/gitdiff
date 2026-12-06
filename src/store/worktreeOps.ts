@@ -208,6 +208,7 @@ export async function removeWorktree(root: string, wt: WorktreeInfo): Promise<bo
         return false;
       }
     }
+    forgetComments(wt.path);
     const open = tabOf(wt.path);
     // the directory is gone: the tab goes with it, without a question that could keep it
     if (open) await ops.closeTab(open, true);
@@ -310,4 +311,9 @@ export async function recreateWorktree(root: string, wt: WorktreeInfo, branch = 
   );
   if (ok) await useRepos.getState().openRepo(created || wt.path);
   return ok;
+}
+
+/** The line comments of a removed worktree go with it (loaded lazily: the review store imports the PR stores). */
+export function forgetComments(path: string) {
+  void import("./review").then((r) => r.useReview.getState().forgetRoot(path)).catch(() => {});
 }

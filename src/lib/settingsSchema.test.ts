@@ -214,3 +214,9 @@ test("gh account bindings and parent/fork choices: validated, unknown shapes dro
   assert.deepEqual(migrateSettings({ ghAccounts: [], prTargets: null }).ghAccounts, {});
   assert.deepEqual(parseSettings(JSON.stringify(s)), s);
 });
+
+test("diff scope: file by default, all kept, junk falls back", () => {
+  assert.equal(migrateSettings({}).diffScope, "file");
+  assert.equal(migrateSettings({ diffScope: "all" }).diffScope, "all");
+  assert.equal(migrateSettings({ diffScope: "everything" }).diffScope, "file");
+});

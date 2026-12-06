@@ -20,6 +20,9 @@ import { conflictSides, describeConflict } from "../diff/ConflictView";
 import { splitLines } from "../diff/FileView";
 import FileList, { PathTreeToggle, type FileRow } from "./FileList";
 import CommitBox from "./CommitBox";
+import { entryKey, usePublishDiffList, type DiffList } from "../../store/diffList";
+import { treeOrder } from "../../lib/tree";
+import { m as rm } from "../../i18n/locales/review";
 import { fileItems, ignoreMenu } from "./fileMenu";
 import { useT } from "../../i18n";
 import { m } from "../../i18n/locales/panel";
@@ -93,6 +96,21 @@ export default function WipPanel({ root }: { root: string }) {
   const unstaged = useMemo(() => filterWip(allUnstaged, roles, rules), [allUnstaged, roles, rules]);
   const staged = useMemo(() => filterWip(allStaged, roles, rules), [allStaged, roles, rules]);
   const stageSet = useMemo(() => stageTargets(allUnstaged, roles, rules), [allUnstaged, roles, rules]);
+  // the diff view's "All files" mode shows exactly what this panel lists, in the same order
+  const listMode = useSettings((s) => s.fileListMode);
+  const published = useMemo<DiffList | null>(() => {
+    if (!status) return null;
+    const order = (fs: FileChange[]) => (listMode === "tree" ? treeOrder(fs, (f) => f.path) : fs);
+    const entries = (["unstaged", "staged"] as const).flatMap((source) =>
+      order(source === "unstaged" ? unstaged : staged).map((f) => ({
+        key: entryKey(source, f.path),
+        group: source,
+        target: { source, path: f.path, oldPath: f.oldPath, status: f.status } satisfies DiffTarget,
+      })),
+    );
+    return { key: "wip", title: rm.t("contextWip"), entries };
+  }, [status, unstaged, staged, listMode]);
+  usePublishDiffList(root, published);
   const conflicts = useMemo<ConflictRow[]>(
     () => (status?.conflicted ?? []).map((c) => ({ path: c.path, status: "U", xy: c.xy, oldPath: null })),
     [status],

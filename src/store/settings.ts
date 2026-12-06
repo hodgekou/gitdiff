@@ -6,7 +6,7 @@ import type { CustomEditor } from "../api/editors";
 import type { PrFilterConfig } from "../lib/prFilter";
 import type { AccountBinding, PrTargetPref } from "../lib/ghAccount";
 
-export type { Theme, DiffMode, DiffLayout, DiffRange, PullMode, Columns, Settings } from "../lib/settingsSchema";
+export type { Theme, DiffMode, DiffLayout, DiffRange, DiffScope, PullMode, Columns, Settings } from "../lib/settingsSchema";
 
 const KEY = "gitdiff.settings.v1";
 
