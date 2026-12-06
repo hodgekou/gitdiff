@@ -4,6 +4,8 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-06
+
 ### Added
 
 - **All files in one scroll.** The diff toolbar switches between One file and All files. All files shows every file of the list on the right (working tree, commit, stash, pull request or tag comparison, in the list's order and filter) one after another, each with a sticky header: status, path, +/− counts, comment count, Stage / Unstage whole file, Viewed for pull requests, and a button to open it on its own. Files load as they scroll near, the file list follows the scroll, `]` / `[` move between files and ⌥↓ / ⌥↑ between changes across files. Viewed and generated files start folded. The choice is remembered.
@@ -261,7 +263,8 @@ The first release, for macOS (universal, Apple silicon and Intel) and Windows (x
 - A trust prompt before running git in a repository whose own configuration would start programs.
 - One-line install scripts for macOS (`scripts/install.sh`) and Windows (`scripts/install.ps1`) that check each download against the release's `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/hodgekou/gitdiff/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/hodgekou/gitdiff/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/hodgekou/gitdiff/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/hodgekou/gitdiff/compare/v0.8.0...v0.9.0
