@@ -80,12 +80,34 @@ export function whereText(c: Pick<ReviewComment, "side" | "kind" | "start" | "en
   return c.kind === "del" ? m.t("whereDel", { lines }) : m.t("whereOld", { lines });
 }
 
-/** Files whose code never goes into the clipboard (keys, certificates, env files with secrets). */
+/** Files whose code is never kept with a comment nor copied (keys, certificates, env files with secrets). */
 const SENSITIVE =
-  /(^|\/)\.env(\.(?!(example|sample|template)$)[^/]*)?$|\.(pem|key|p12|pfx)$|(^|\/)(id_rsa|id_ed25519|id_ecdsa)$|(^|\/)(credentials|secrets)[^/]*$/i;
+  /(^|\/)\.env(\.[^/]*)?$|\.(pem|key|p12|pfx)$|(^|\/)(id_rsa|id_ed25519|id_ecdsa)$|(^|\/)(credentials|secrets)[^/]*$/i;
+/** env templates without secrets: only these exact (lower-case) names; `.env.Example` is still sensitive */
+const ENV_TEMPLATE = /(^|\/)\.env\.(example|sample|template)$/;
 
 export function isSensitivePath(path: string): boolean {
-  return SENSITIVE.test(path);
+  return SENSITIVE.test(path) && !ENV_TEMPLATE.test(path);
+}
+
+/** A comment on a sensitive file (or one renamed from it) keeps no code. */
+export function isSensitiveComment(c: Pick<ReviewComment, "path" | "oldPath">): boolean {
+  return isSensitivePath(c.path) || (!!c.oldPath && isSensitivePath(c.oldPath));
+}
+
+/** Text for one line of the Markdown: control characters (git allows a newline in a file name) escaped. */
+export function oneLine(s: string): string {
+  return s.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+/** An inline code span the text can't close or break out of (paths, names from the repository). */
+export function codeSpan(s: string): string {
+  const t = oneLine(s);
+  let longest = 0;
+  for (const run of t.match(/`+/g) ?? []) longest = Math.max(longest, run.length);
+  const fence = "`".repeat(longest + 1);
+  const pad = t.startsWith("`") || t.endsWith("`") ? " " : "";
+  return fence + pad + t + pad + fence;
 }
 
 const LANGS: Record<string, string> = {
@@ -112,7 +134,7 @@ export function fenceFor(lines: readonly string[]): string {
 }
 
 function pathText(c: ReviewComment): string {
-  return c.oldPath && c.oldPath !== c.path ? m.t("renamedFrom", { path: c.path, old: c.oldPath }) : c.path;
+  return c.oldPath && c.oldPath !== c.path ? m.t("renamedFrom", { path: codeSpan(c.path), old: codeSpan(c.oldPath) }) : codeSpan(c.path);
 }
 
 export interface ExportOptions {
@@ -150,18 +172,23 @@ export function sortComments(list: readonly ReviewComment[], scopeOrder: readonl
  * comment: path + place, the code saved with the comment, the comment.
  */
 export function exportReview(list: readonly ReviewComment[], o: ExportOptions): string {
-  const out: string[] = [m.t("exportIntro"), m.t("exportQuote"), o.branch ? m.t("exportRepo", { repo: o.repo, branch: o.branch }) : m.t("exportRepoNoBranch", { repo: o.repo })];
+  const repo = codeSpan(o.repo);
+  const out: string[] = [
+    m.t("exportIntro"),
+    m.t("exportQuote"),
+    o.branch ? m.t("exportRepo", { repo, branch: codeSpan(o.branch) }) : m.t("exportRepoNoBranch", { repo }),
+  ];
   let group = "";
   let n = 0;
   for (const c of sortComments(list, o.scopeOrder)) {
     const k = scopeKey(c.scope);
     if (k !== group) {
       group = k;
-      out.push("", m.t("exportGroup", { label: scopeLabel(c.scope), ref: scopeRef(c.scope) }));
+      out.push("", m.t("exportGroup", { label: oneLine(scopeLabel(c.scope)), ref: scopeRef(c.scope) }));
     }
     out.push("", `${++n}. ${pathText(c)} ${whereText(c)}`);
     if (o.withCode) {
-      if (isSensitivePath(c.path) || (c.oldPath && isSensitivePath(c.oldPath))) out.push(m.t("exportSensitive"));
+      if (isSensitiveComment(c)) out.push(m.t("exportSensitive"));
       else if (c.snap.length) {
         const fence = fenceFor(c.snap);
         out.push(fence + codeLang(c.path), ...c.snap, fence);
@@ -182,31 +209,42 @@ export interface SideLine {
 /** Lines shorter than this (in total, trimmed) are too common ("}", "") to be recognised elsewhere. */
 const MIN_MOVE_CHARS = 8;
 
+/** Where a comment goes in the lines shown, or why it has no place there. */
+export type Placement = { start: number; end: number } | { lost: "moved" | "hidden" };
+
 /**
- * Where a comment's lines are now, among the lines of its side that the diff shows: the same place if the
- * text there is unchanged, else the one place with the same text (all lines in a row). null when the text
- * is gone, appears several times, or is too short to tell.
+ * Where a comment's lines are now, among the lines of its side that the diff shows.
+ * - `hidden`: the lines it was written on are not all shown (other context, a hunks-only view): nothing
+ *   can be told from here, and it is never moved from here (a copy of its code elsewhere on screen
+ *   proves nothing about the hidden lines).
+ * - the same place when the text there is unchanged (or no code was kept: a sensitive file);
+ * - else the one place shown with the same text (all lines in a row; among several, the one whose
+ *   surrounding lines match best, if one does);
+ * - else `moved`: the code changed, or is too short to be recognised elsewhere.
  */
-export function relocate(c: Pick<ReviewComment, "start" | "end" | "snap">, lines: readonly SideLine[]): { start: number; end: number } | null {
+export function relocate(c: Pick<ReviewComment, "start" | "end" | "snap"> & Partial<Pick<ReviewComment, "before" | "after">>, lines: readonly SideLine[]): Placement {
   const snap = c.snap;
-  if (!snap.length) return null;
+  const span = snap.length || c.end - c.start + 1;
   const byNo = new Map<number, string>();
-  for (const l of lines) byNo.set(l.no, l.text);
-  if (snap.every((t, k) => byNo.get(c.start + k) === t)) return { start: c.start, end: c.start + snap.length - 1 };
-  if (snap.join("").trim().length < MIN_MOVE_CHARS) return null;
-  const sorted = [...lines].sort((a, b) => a.no - b.no);
-  let found = -1;
-  for (let i = 0; i + snap.length <= sorted.length; i++) {
-    let ok = true;
-    for (let k = 0; k < snap.length && ok; k++) {
-      const l = sorted[i + k];
-      ok = l.no === sorted[i].no + k && l.text === snap[k];
-    }
-    if (!ok) continue;
-    if (found >= 0) return null; // several places
-    found = sorted[i].no;
+  for (const l of lines) byNo.set(l.no, l.text.slice(0, MAX_LINE));
+  for (let k = 0; k < span; k++) if (!byNo.has(c.start + k)) return { lost: "hidden" };
+  if (!snap.length || snap.every((t, k) => byNo.get(c.start + k) === t)) return { start: c.start, end: c.start + span - 1 };
+  if (snap.join("").trim().length < MIN_MOVE_CHARS) return { lost: "moved" };
+  const matchAt = (no: number) => snap.every((t, k) => byNo.get(no + k) === t);
+  const found = [...byNo.keys()].filter(matchAt).sort((a, b) => a - b);
+  if (!found.length) return { lost: "moved" };
+  let at = found[0];
+  if (found.length > 1) {
+    const before = c.before ?? [];
+    const after = c.after ?? [];
+    const score = (no: number) =>
+      before.filter((t, k) => byNo.get(no - before.length + k) === t).length + after.filter((t, k) => byNo.get(no + span + k) === t).length;
+    const scores = found.map(score);
+    const best = Math.max(...scores);
+    if (best === 0 || scores.filter((x) => x === best).length > 1) return { lost: "moved" };
+    at = found[scores.indexOf(best)];
   }
-  return found >= 0 ? { start: found, end: found + snap.length - 1 } : null;
+  return { start: at, end: at + span - 1 };
 }
 
 // ---------------------------------------------------------------- persistence
@@ -238,18 +276,21 @@ export function parseComment(v: unknown): ReviewComment | null {
   if (c.side !== "old" && c.side !== "new") return null;
   if (c.kind !== "new" && c.kind !== "del" && c.kind !== "old") return null;
   if (!posInt(c.start) || !posInt(c.end) || c.end < c.start) return null;
+  const oldPath = isStr(c.oldPath) && c.oldPath ? c.oldPath : null;
+  // code of a sensitive file is never kept (also not from a store written before this rule)
+  const keep = !isSensitiveComment({ path: c.path, oldPath });
   return {
     id: c.id,
     scope,
     path: c.path,
-    oldPath: isStr(c.oldPath) && c.oldPath ? c.oldPath : null,
+    oldPath,
     side: c.side,
     kind: c.side === "new" ? "new" : c.kind === "new" ? "old" : c.kind,
     start: c.start,
     end: c.end,
-    snap,
-    before: strs(c.before, CONTEXT) ?? [],
-    after: strs(c.after, CONTEXT) ?? [],
+    snap: keep ? snap : [],
+    before: keep ? (strs(c.before, CONTEXT) ?? []) : [],
+    after: keep ? (strs(c.after, CONTEXT) ?? []) : [],
     body: c.body.slice(0, MAX_BODY),
     created: typeof c.created === "number" && Number.isFinite(c.created) ? c.created : 0,
   };

@@ -23,7 +23,7 @@ import {
 import { Code, MAX_DISPLAY_CHARS, charWidth, lineHeight, useHighlighted } from "./Code";
 import { VirtualScroller, prefixOffsets, rowAt, type EmbedScroll, type VirtualHandle } from "./Virtual";
 import { createLimiter } from "../../lib/limit";
-import { relocate, scopeKey, type ReviewScope, type SideLine } from "../../lib/review";
+import { MAX_SNAP, relocate, scopeKey, type ReviewScope, type SideLine } from "../../lib/review";
 import { draftKey, useReview, useRootComments, type ReviewEditor } from "../../store/review";
 import { NoteThread, estimateNote, useNoteHeight, type NoteItem } from "./Notes";
 import { rootKey, type ReviewSide } from "../../lib/review";
@@ -413,11 +413,8 @@ function DiffRows({
     const editing = editor && mine(editor) ? editor : null;
     for (const c of comments) {
       const r = relocate(c, sideLines[c.side]);
-      if (!r) {
-        if (editing?.id !== c.id) {
-          const visible = sideLines[c.side].some((l) => l.no >= c.start && l.no <= c.end);
-          top.push({ kind: "comment", c, lost: visible ? "moved" : "hidden" });
-        }
+      if ("lost" in r) {
+        if (editing?.id !== c.id) top.push({ kind: "comment", c, lost: r.lost });
         continue;
       }
       if (r.start !== c.start || r.end !== c.end) moves.push({ id: c.id, ...r });
@@ -585,11 +582,12 @@ function DiffRows({
       (r) => r.k === "note" && [...(r.old?.items ?? []), ...(r.new?.items ?? [])].some((it) => it.kind === "comment" && it.c.id === focus.id),
     );
     if (idx < 0) return;
-    useReview.setState({ focus: null });
-    // after the all-files view scrolled to this file (parents' effects run after this one)
+    // after the all-files view scrolled to this file (parents' effects run after this one); the request is
+    // consumed only once the scroll happened (clearing it first would re-run this effect and cancel the frame)
     const id = requestAnimationFrame(() => {
       const vh = handle.current?.viewH() ?? 600;
       handle.current?.scrollToY(Math.max(0, offsets[idx] - vh / 3));
+      if (useReview.getState().focus === focus) useReview.setState({ focus: null });
     });
     return () => cancelAnimationFrame(id);
   }, [focus, rows, offsets]);
@@ -600,6 +598,9 @@ function DiffRows({
   const openEditor = (side: ReviewSide, start: number, end: number) => {
     if (!review) return;
     const lines = sideLines[side];
+    // a comment keeps at most MAX_SNAP lines of code: a longer drag is cut there, so the range saved is the
+    // range whose code is kept
+    end = Math.min(end, start + MAX_SNAP - 1);
     const range = lines.filter((l) => l.no >= start && l.no <= end);
     if (!range.length) return;
     useReview.getState().open({

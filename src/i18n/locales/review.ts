@@ -15,8 +15,8 @@ export const m = defineMessages({
     scopeStaged: "已暂存的改动",
     scopeCommit: "提交 {sha}",
     scopeTitled: "{title}（{sha}）",
-    refUnstaged: "行号以工作区文件为准",
-    refStaged: "行号以暂存区为准",
+    refUnstaged: "新代码行号以工作区文件为准，旧代码行号以暂存区为准",
+    refStaged: "新代码行号以暂存区为准，旧代码行号以 HEAD 为准",
     refCommit: "新代码行号以 {sha} 为准，旧代码行号以 {parent} 为准",
     refRoot: "行号以 {sha} 为准",
     whereNew: "新代码 {lines}",
@@ -70,6 +70,7 @@ export const m = defineMessages({
     deleteOk: "删除",
     copied: "已复制 {n} 条修改意见，粘贴给 Claude Code 或 Codex 即可",
     copyFailed: "复制失败，已展开预览并选中内容，可以手动复制",
+    storeFailed: "修改意见没能保存到本机（存储空间不足或不可用），重启后会丢失。可以先复制出来",
     jumpOther: "这条意见属于「{scope}」，先打开它再定位",
 
     // ---- all files
@@ -110,8 +111,8 @@ export const m = defineMessages({
     scopeStaged: "Staged changes",
     scopeCommit: "Commit {sha}",
     scopeTitled: "{title} ({sha})",
-    refUnstaged: "line numbers are from the working tree file",
-    refStaged: "line numbers are from the index",
+    refUnstaged: "new lines numbered as in the working tree file, old lines as in the index",
+    refStaged: "new lines numbered as in the index, old lines as in HEAD",
     refCommit: "new lines numbered as in {sha}, old lines as in {parent}",
     refRoot: "line numbers are from {sha}",
     whereNew: "new code, {lines}",
@@ -163,6 +164,7 @@ export const m = defineMessages({
     deleteOk: "Delete",
     copied: "Copied {n} comments. Paste them into Claude Code or Codex.",
     copyFailed: "Couldn't copy. The preview is open and selected: copy it by hand.",
+    storeFailed: "Comments couldn't be saved on this computer (storage full or unavailable) and would be lost on restart. Copy them out first.",
     jumpOther: "This comment belongs to “{scope}”: open that first",
 
     scopeGroup: "Scope",

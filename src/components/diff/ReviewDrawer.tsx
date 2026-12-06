@@ -2,7 +2,7 @@
 // a preview of the Markdown that is copied for an AI, copy, and delete.
 import { useEffect, useMemo, useRef } from "react";
 import { X } from "lucide-react";
-import { scopeKey, scopeLabel, sortComments, whereText, type ReviewComment } from "../../lib/review";
+import { rootKey, scopeKey, scopeLabel, sortComments, whereText, type ReviewComment } from "../../lib/review";
 import { copyReview, reviewText, useReview, useRootComments } from "../../store/review";
 import { confirmDialog } from "../ui";
 import { useT } from "../../i18n";
@@ -29,19 +29,21 @@ export default function ReviewDrawer({
   const comments = useRootComments(root);
   const inScope = useMemo(() => comments.filter((c) => scopes.includes(scopeKey(c.scope))), [comments, scopes]);
   const shown = useMemo(() => sortComments(listAll ? comments : inScope, scopes), [listAll, comments, inScope, scopes]);
-  const text = useMemo(() => (open ? (failed ?? reviewText(root, shown, scopes)) : ""), [open, failed, root, shown, scopes, withCode]);
+  // the text a copy failed to put on the clipboard: only for the worktree it came from
+  const failedHere = failed && rootKey(failed.root) === rootKey(root) ? failed.text : null;
+  const text = useMemo(() => (open ? (failedHere ?? reviewText(root, shown, scopes)) : ""), [open, failedHere, root, shown, scopes, withCode]);
   const pre = useRef<HTMLPreElement>(null);
 
   // copying failed: show the text selected, ready for ⌘C
   useEffect(() => {
-    if (!failed || !pre.current) return;
+    if (!failedHere || !pre.current) return;
     const r = document.createRange();
     r.selectNodeContents(pre.current);
     const sel = window.getSelection();
     sel?.removeAllRanges();
     sel?.addRange(r);
     pre.current.scrollIntoView({ block: "nearest" });
-  }, [failed]);
+  }, [failedHere]);
 
   if (!open) return null;
 
@@ -103,7 +105,7 @@ export default function ReviewDrawer({
         )}
       </div>
       <div className="rv-foot">
-        <details open={!!failed || undefined}>
+        <details open={!!failedHere || undefined}>
           <summary>{t("preview")}</summary>
           <pre className="rv-preview" ref={pre}>
             {text}

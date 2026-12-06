@@ -2,7 +2,7 @@
 // lines they are about (DiffBody renders them as rows of measured height).
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Pencil } from "lucide-react";
-import { rootKey, scopeLabel, whereText, type ReviewComment } from "../../lib/review";
+import { MAX_BODY, rootKey, scopeLabel, whereText, type ReviewComment } from "../../lib/review";
 import { relativeTime } from "../../lib/format";
 import { copyReview, draftKey, liveText, useReview, type ReviewDraft, type ReviewEditor } from "../../store/review";
 import { formatKeys } from "../shortcuts";
@@ -172,6 +172,7 @@ function NoteEditor({ e }: { e: ReviewEditor }) {
       <textarea
         ref={ta}
         className="dv-ntext"
+        maxLength={MAX_BODY}
         defaultValue={initial.text}
         placeholder={t("placeholder")}
         onChange={(ev) => liveText.set(key, ev.target.value)}

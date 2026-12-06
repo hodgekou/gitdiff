@@ -8,6 +8,7 @@ import {
   MAX_PER_ROOT,
   MAX_SNAP,
   exportReview,
+  isSensitiveComment,
   parseReviewStore,
   rootKey,
   scopeKey,
@@ -60,8 +61,8 @@ interface ReviewStore {
   withCode: boolean;
   /** scroll the diff to this comment (`at`: when asked; an old request is ignored) */
   focus: { id: string; at: number } | null;
-  /** text the last copy could not put on the clipboard (the drawer shows it to copy by hand) */
-  failed: string | null;
+  /** text the last copy could not put on the clipboard, and its worktree (the drawer shows it to copy by hand) */
+  failed: { root: string; text: string } | null;
 
   open: (e: ReviewEditor) => void;
   /** close the editor; `keep` = text to keep as a draft (empty: drop the draft) */
@@ -113,7 +114,8 @@ export const useReview = create<ReviewStore>((set, get) => ({
 
   open: (e) => {
     const cur = get().editor;
-    if (cur) get().close(liveText.get(draftKey(cur)));
+    // the open editor becomes a draft: its typed text, else (not typed in since it was resumed) its draft
+    if (cur) get().close(liveText.get(draftKey(cur)) ?? get().drafts[draftKey(cur)]?.text);
     set({ editor: e });
   },
   close: (keep) => {
@@ -136,6 +138,8 @@ export const useReview = create<ReviewStore>((set, get) => ({
     let next: ReviewComment[];
     if (e.id) next = list.map((c) => (c.id === e.id ? { ...c, body: text } : c));
     else {
+      // a sensitive file (.env, keys …): only the place and the comment are kept, never its code
+      const code = !isSensitiveComment({ path: e.path, oldPath: e.oldPath });
       const c: ReviewComment = {
         id: newId(),
         scope: e.scope,
@@ -145,9 +149,9 @@ export const useReview = create<ReviewStore>((set, get) => ({
         kind: e.side === "new" ? "new" : e.kind,
         start: e.start,
         end: e.end,
-        snap: clip(e.snap, MAX_SNAP),
-        before: clip(e.before.slice(-CONTEXT), CONTEXT),
-        after: clip(e.after, CONTEXT),
+        snap: code ? clip(e.snap, MAX_SNAP) : [],
+        before: code ? clip(e.before.slice(-CONTEXT), CONTEXT) : [],
+        after: code ? clip(e.after, CONTEXT) : [],
         body: text,
         created: Date.now(),
       };
@@ -184,11 +188,16 @@ export const useReview = create<ReviewStore>((set, get) => ({
     if (changed) set({ byRoot: { ...get().byRoot, [rk]: list } });
   },
   forgetRoot: (root) => {
+    // comments, drafts, typed text and the open editor of the worktree: a new worktree at the same path
+    // must not inherit any of them
     const rk = rootKey(root);
-    if (!get().byRoot[rk]) return;
     const { [rk]: _old, ...rest } = get().byRoot;
-    const drafts = Object.fromEntries(Object.entries(get().drafts).filter(([k]) => !k.startsWith(rk + "\0")));
-    set({ byRoot: rest, drafts, editor: get().editor && rootKey(get().editor!.root) === rk ? null : get().editor });
+    const mineKey = (k: string) => k.startsWith(rk + "\0");
+    const drafts = Object.fromEntries(Object.entries(get().drafts).filter(([k]) => !mineKey(k)));
+    for (const k of [...liveText.keys()]) if (mineKey(k)) liveText.delete(k);
+    const editor = get().editor && rootKey(get().editor!.root) === rk ? null : get().editor;
+    const failed = get().failed && rootKey(get().failed!.root) === rk ? null : get().failed;
+    set({ byRoot: _old ? rest : get().byRoot, drafts, editor, failed });
   },
   setDrawer: (open) => set(open ? { drawerOpen: true } : { drawerOpen: false, failed: null }),
   set: (p) => set(p),
@@ -199,11 +208,17 @@ const EMPTY: ReviewComment[] = [];
 /** Comments of a worktree (stable empty array when none). */
 export const useRootComments = (root: string) => useReview((s) => s.byRoot[rootKey(root)] ?? EMPTY);
 
+/** the last write failed: said once (not on every edit), again after a write succeeded */
+let saveFailed = false;
 function save() {
   try {
     localStorage.setItem(KEY, serializeReviewStore(useReview.getState().byRoot));
+    saveFailed = false;
   } catch {
-    /* storage unavailable or full: comments stay in memory */
+    // storage unavailable or full: comments stay in memory (and are written again with the next change);
+    // say so, since they would be gone after a restart
+    if (!saveFailed) toast.error(rm.t("storeFailed"));
+    saveFailed = true;
   }
 }
 let saveTimer: number | undefined;
@@ -268,7 +283,7 @@ export async function copyReview(root: string, list: readonly ReviewComment[], s
     toast.ok(rm.t("copied", { n: list.length }));
     return true;
   } catch {
-    useReview.setState({ drawerOpen: true, failed: text });
+    useReview.setState({ drawerOpen: true, failed: { root, text } });
     toast.error(rm.t("copyFailed"));
     return false;
   }

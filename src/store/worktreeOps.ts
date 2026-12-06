@@ -270,7 +270,16 @@ export async function pruneWorktrees(root: string): Promise<boolean> {
   }
   const ok = await confirmDialog({ title: m.t("pruneTitle"), message: m.t("pruneMsg", { n }), okText: m.t("pruneOk") });
   if (!ok) return false;
-  return simple(root, () => git.action(runnerFor(root), { type: "worktreePrune" }), m.t("pruned", { n }));
+  return prune(root);
+}
+
+/** `git worktree prune`; the comments of the worktrees it cleared go with them. */
+async function prune(root: string): Promise<boolean> {
+  const gone = worktreesOf(root).filter((w) => w.prunable).map((w) => w.path);
+  const n = gone.length;
+  const ok = await simple(root, () => git.action(runnerFor(root), { type: "worktreePrune" }), m.t("pruned", { n }));
+  if (ok) for (const p of gone) forgetComments(p);
+  return ok;
 }
 
 /** A worktree whose directory is gone: recreate it from its branch, or clean up git's entry. */
@@ -286,8 +295,7 @@ export async function missingWorktree(root: string, wt: WorktreeInfo): Promise<v
     ],
   });
   if (choice === "prune") {
-    const n = worktreesOf(root).filter((w) => w.prunable).length;
-    await simple(root, () => git.action(runnerFor(root), { type: "worktreePrune" }), m.t("pruned", { n }));
+    await prune(root);
   } else if (choice === "recreate" && branch) {
     await recreateWorktree(root, wt, branch);
   }

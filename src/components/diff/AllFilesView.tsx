@@ -10,7 +10,7 @@ import { useSettings } from "../../store/settings";
 import type { DiffTarget } from "../../store/repo";
 import { usePrStore } from "../../store/pr";
 import { stageFiles, unstageFiles } from "../../store/ops";
-import { scopeOfTarget, useRootComments } from "../../store/review";
+import { scopeOfTarget, useReview, useRootComments } from "../../store/review";
 import type { DiffList, DiffListEntry } from "../../store/diffList";
 import { findEntry } from "../../store/diffList";
 import { scopeKey } from "../../lib/review";
@@ -90,9 +90,15 @@ export default function AllFilesView({
 
   const rules = useSettings((s) => (s.prFilterProjects[root] ?? s.prFilterGlobal).rules);
   const toggleViewed = usePrStore((s) => s.toggleViewed);
+  /** generated files (by the PR filter rules), classified once per list / rules, not on every render */
+  const generatedFiles = useMemo(() => {
+    const out = new Set<string>();
+    for (const e of entries) if (classifyFile(e.target.path, rules).role === "generated") out.add(e.key);
+    return out;
+  }, [entries, rules]);
   const isFolded = useCallback(
-    (e: DiffListEntry) => folded[e.key] ?? (!!e.viewed || classifyFile(e.target.path, rules).role === "generated"),
-    [folded, rules],
+    (e: DiffListEntry) => folded[e.key] ?? (!!e.viewed || generatedFiles.has(e.key)),
+    [folded, generatedFiles],
   );
 
   // comments: per file, and the scope each file's comments belong to
@@ -110,6 +116,16 @@ export default function AllFilesView({
     }
     return n;
   }, [comments]);
+  // a comment jump into a folded file unfolds it (the folded file has no rows to scroll to)
+  const focus = useReview((s) => s.focus);
+  useEffect(() => {
+    if (!focus) return;
+    const c = comments.find((x) => x.id === focus.id);
+    if (!c) return;
+    const k = scopeKey(c.scope);
+    const e = entries.find((x) => x.target.path === c.path && scopeKey(reviews.get(x.key)!.scope) === k);
+    if (e && isFolded(e)) setFolded((f) => ({ ...f, [e.key]: false }));
+  }, [focus, comments, entries, reviews, isFolded]);
 
   const navFor = (key: string) => {
     let r = navs.current.get(key);
@@ -263,6 +279,15 @@ export default function AllFilesView({
     const e = findEntry(list, current);
     reported.current = curTargetKey;
     if (e) scrollToEntry(e);
+    else {
+      // the open file isn't listed (filtered out, staged away …): the file shown at the top becomes the open
+      // one, so the toolbar (open in editor, blame …) acts on a file that is on screen
+      const top = entryAtTop() ?? entries[0];
+      if (top) {
+        reported.current = targetKey(top.target);
+        onCurrentRef.current(top);
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [el, curTargetKey, list]);
 
@@ -349,7 +374,7 @@ export default function AllFilesView({
         const nComments = commentCount.get(scopeKey(review.scope) + "\0" + tg.path) ?? 0;
         const [dir, name] = splitPath(tg.path);
         const renamed = !!tg.oldPath && tg.oldPath !== tg.path;
-        const generated = classifyFile(tg.path, rules).role === "generated";
+        const generated = generatedFiles.has(e.key);
         const open = () => {
           reported.current = null;
           onCurrentRef.current(e);
