@@ -1,5 +1,9 @@
 // Run: node --experimental-strip-types --test src/lib/diff.test.ts
 import { test } from "node:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import {
   parseDiff,
@@ -144,6 +148,37 @@ index 1..2 100644
 `);
   assert.equal(f.oldPath, "tést");
   assert.equal(f.newPath, "tést");
+});
+
+test("parse quoted paths with literal supplementary characters and escaped bytes", () => {
+  const path = "🧪é\tlog";
+  const [file] = parseDiff(String.raw`diff --git "a/🧪\303\251\tlog" "b/🧪\303\251\tlog"
+old mode 100644
+new mode 100755
+`);
+  assert.equal(file.oldPath, path);
+  assert.equal(file.newPath, path);
+});
+
+test("parse and stage a Git hunk whose function context contains a Unicode line separator", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "gitdiff-hunk-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  git("init", "-q");
+  git("config", "core.autocrlf", "false");
+  const path = join(cwd, "sample.txt");
+  const prefix = "function example\u2028name()\n" + "  context\n".repeat(8);
+  writeFileSync(path, prefix + "  before\n");
+  git("add", "sample.txt");
+  const changed = prefix + "  after\n";
+  writeFileSync(path, changed);
+  const [file] = parseDiff(git("diff", "--no-ext-diff", "--no-color", "--unified=3"));
+  assert.equal(file.hunks.length, 1);
+  assert.equal(file.hunks[0].section, "function example\u2028name()");
+  const patch = buildPatch(file, [{ hunk: 0 }], false);
+  assert.ok(patch);
+  execFileSync("git", ["apply", "--cached", "-"], { cwd, input: patch });
+  assert.equal(git("show", ":sample.txt"), changed);
 });
 
 test("parse keeps CR in raw, strips for display; no-newline markers", () => {
