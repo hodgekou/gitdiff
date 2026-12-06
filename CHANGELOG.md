@@ -4,6 +4,17 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-06
+
+### Changed
+
+- The active worktree refreshes immediately when the file watcher reports a save.
+- Pull requests and remote Git refs refresh every minute by default. Existing 10-minute settings move to one minute. Other custom intervals and the off setting are preserved.
+
+### Fixed
+
+- Preserve Unicode characters in Git diff paths and hunk headers.
+
 ## [0.11.0] - 2026-12-06
 
 ### Added
@@ -263,7 +274,8 @@ The first release, for macOS (universal, Apple silicon and Intel) and Windows (x
 - A trust prompt before running git in a repository whose own configuration would start programs.
 - One-line install scripts for macOS (`scripts/install.sh`) and Windows (`scripts/install.ps1`) that check each download against the release's `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/hodgekou/gitdiff/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/hodgekou/gitdiff/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/hodgekou/gitdiff/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/hodgekou/gitdiff/compare/v0.9.0...v0.9.1

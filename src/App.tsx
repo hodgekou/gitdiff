@@ -175,12 +175,23 @@ function useBoot() {
 
   useEffect(() => {
     if (!root || !hasRemotes || minutes <= 0) return;
+    let timer: number;
     const check = () => {
+      window.clearTimeout(timer);
+      // Recheck availability while busy, and wake at the deadline if a sync is due sooner.
+      const now = Date.now();
+      const prStore = usePrStore.getState();
+      const pr = prStore.byRepo[root];
+      let delay = 30_000;
+      for (const last of [pr?.lastLoadedAt, lastGitSync.get(root)]) {
+        if (last == null) continue;
+        const remaining = last + minutes * 60_000 - now;
+        if (remaining > 0) delay = Math.min(delay, remaining);
+      }
+      timer = window.setTimeout(check, delay);
       const { active, repos } = useRepos.getState();
       const repo = repos[root];
       if (active !== root || document.hidden || !repo?.state?.remotes.length || repo.busy || isBusy(root)) return;
-      const prStore = usePrStore.getState();
-      const pr = prStore.byRepo[root];
       // `remote: null` means "no GitHub remote" (that result also carries an error), so only
       // re-check such a repo when its remotes change, not on every interval.
       const checkPr = !pr?.loaded || pr.remote || pr.checkedRemotesSig !== remotesConfigSignature(repo.state.remotes);
@@ -189,12 +200,10 @@ function useBoot() {
       }
       if (!isBackgroundFetching(root) && remoteCheckDue(lastGitSync.get(root), minutes)) void fetchAll(root, true);
     };
-    const initial = window.setTimeout(check, 2500);
-    const timer = window.setInterval(check, 30_000);
+    timer = window.setTimeout(check, 2500);
     document.addEventListener("visibilitychange", check);
     return () => {
-      window.clearTimeout(initial);
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", check);
     };
   }, [root, hasRemotes, minutes]);
