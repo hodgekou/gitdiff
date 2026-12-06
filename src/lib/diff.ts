@@ -51,20 +51,26 @@ export interface FileDiff {
 
 export const NO_NEWLINE_MARKER = "\\ No newline at end of file";
 
-const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$/;
+// Git delimits patch lines with LF. Other Unicode line separators are part of the section text.
+const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$/s;
 
 /** Decode a git C-style quoted path ("a/t\303\251st") into a JS string. */
 export function unquotePath(s: string): string {
   if (!s.startsWith('"') || s.length < 2) return s;
   const body = s.endsWith('"') ? s.slice(1, -1) : s.slice(1);
   const bytes: number[] = [];
+  const encoder = new TextEncoder();
   const pushStr = (str: string) => {
-    for (const b of new TextEncoder().encode(str)) bytes.push(b);
+    for (const b of encoder.encode(str)) bytes.push(b);
   };
   for (let i = 0; i < body.length; i++) {
     const c = body[i];
     if (c !== "\\") {
-      pushStr(c);
+      // Encode the literal run together so UTF-16 surrogate pairs stay intact.
+      const escape = body.indexOf("\\", i);
+      const end = escape === -1 ? body.length : escape;
+      pushStr(body.slice(i, end));
+      i = end - 1;
       continue;
     }
     const n = body[++i];
