@@ -1,6 +1,6 @@
 // Fetches and renders the diff of one file in hunk / inline / split mode (virtualized), with hunk and
 // line staging for working-tree diffs.
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
 import { ChevronsUpDown, LoaderCircle } from "lucide-react";
 import { git, errMsg, type DiffRequest, type DiffResult } from "../../api/git";
 import type { DiffTarget } from "../../store/repo";
@@ -21,10 +21,16 @@ import {
   hiddenAbove,
 } from "../../lib/diff";
 import { Code, MAX_DISPLAY_CHARS, charWidth, lineHeight, useHighlighted } from "./Code";
-import { VirtualScroller, prefixOffsets, rowAt, type VirtualHandle } from "./Virtual";
+import { VirtualScroller, prefixOffsets, rowAt, type EmbedScroll, type VirtualHandle } from "./Virtual";
+import { createLimiter } from "../../lib/limit";
+import { MAX_SNAP, isSensitiveComment, relocate, scopeKey, type ReviewScope, type SideLine } from "../../lib/review";
+import { draftKey, useReview, useRootComments, type ReviewEditor } from "../../store/review";
+import { NoteThread, estimateNote, useNoteHeight, type NoteItem } from "./Notes";
+import { rootKey, type ReviewSide } from "../../lib/review";
 import { useCodeSelectAll } from "../selectAll";
 import { useT } from "../../i18n";
 import { m } from "../../i18n/locales/diff";
+import { m as rm } from "../../i18n/locales/review";
 
 /** A bound translate function (`useT(m)` / `m.t`). */
 type T = typeof m.t;
@@ -34,12 +40,30 @@ export interface DiffNav {
   next: () => void;
   /** working-tree line to open in an editor: first selected line, else the first line in view (diffs only) */
   line?: () => number | null;
+  /** embedded (all files): where each change starts, in the shared scroller's content */
+  changes?: () => number[];
+}
+
+/** Line comments on this diff: where they are kept and which diff they belong to. */
+export interface ReviewTarget {
+  root: string;
+  scope: ReviewScope;
+}
+
+/** Diff requests of the all-files view: at most this many at once (scrolling quickly must not flood git). */
+const embedLimiter = createLimiter(4);
+
+/** Comments, drafts and the editor shown below one line (one side). */
+interface Thread {
+  items: NoteItem[];
 }
 
 type Row =
   | { k: "hunk"; h: number }
   | { k: "line"; h: number; i: number }
-  | { k: "pair"; h: number; l: number; r: number };
+  | { k: "pair"; h: number; l: number; r: number }
+  /** comment row below a line (`old` / `new`: threads of each side) or, `top`, the comments without a place */
+  | { k: "note"; id: string; old: Thread | null; new: Thread | null; top?: boolean };
 
 const HUNK_ROW_H = 30;
 const FULL_CONTEXT = 1_000_000;
@@ -86,6 +110,9 @@ export default function DiffBody({
   navRef,
   onClose,
   onLossy,
+  embed,
+  review,
+  onStats,
 }: {
   root: string;
   target: DiffTarget;
@@ -103,6 +130,12 @@ export default function DiffBody({
   onClose?: () => void;
   /** told whether the loaded diff is lossy (not valid UTF-8) */
   onLossy?: (lossy: boolean) => void;
+  /** part of the all-files view: rows scroll with the shared scroller */
+  embed?: EmbedScroll;
+  /** line comments can be written here */
+  review?: ReviewTarget | null;
+  /** told the added / deleted line counts of the loaded diff */
+  onStats?: (s: { add: number; del: number } | null) => void;
 }) {
   const t = useT(m);
   const tKey = targetKey(target);
@@ -131,8 +164,7 @@ export default function DiffBody({
     let alive = true;
     const seq = ++fetchSeq.current;
     setLoadingKey(reqKey);
-    git
-      .diff(root, req)
+    (embed ? embedLimiter.run(() => (alive ? git.diff(root, req) : Promise.reject(new Error("cancelled")))) : git.diff(root, req))
       .then((res) => {
         if (!alive) return;
         setData((prev) =>
@@ -172,6 +204,20 @@ export default function DiffBody({
   useEffect(() => {
     onLossy?.(lossy);
   }, [lossy, onLossy]);
+  const stats = useMemo(() => {
+    if (!file) return null;
+    let add = 0;
+    let del = 0;
+    for (const h of file.hunks)
+      for (const l of h.lines) {
+        if (l.type === "add") add++;
+        else if (l.type === "del") del++;
+      }
+    return { add, del };
+  }, [file]);
+  useEffect(() => {
+    onStats?.(stats);
+  }, [stats, onStats]);
 
   if (!shown) {
     if (loadingKey || !data)
@@ -247,6 +293,8 @@ export default function DiffBody({
         navRef={navRef}
         loadedSeq={shown?.seq ?? 0}
         reload={reload}
+        embed={embed}
+        review={review ?? null}
       />
     </>
   );
@@ -278,6 +326,8 @@ function DiffRows({
   navRef,
   loadedSeq,
   reload,
+  embed,
+  review,
 }: {
   root: string;
   target: DiffTarget;
@@ -295,8 +345,11 @@ function DiffRows({
   loadedSeq: number;
   /** re-fetch the diff; returns the fetch number that will reflect the repo as of now */
   reload: () => number;
+  embed?: EmbedScroll;
+  review: ReviewTarget | null;
 }) {
   const t = useT(m);
+  const tr = useT(rm);
   const lineH = lineHeight();
   const chW = charWidth();
   const handle = useRef<VirtualHandle | null>(null);
@@ -320,23 +373,99 @@ function DiffRows({
     if (dst.scrollLeft !== before) echo.current = dst;
   };
 
+  // ---- line comments: where each comment / draft / the editor goes, and which lines are commented
+  const uid = useId();
+  const allComments = useRootComments(review?.root ?? "");
+  const editor = useReview((s) => s.editor);
+  const drafts = useReview((s) => s.drafts);
+  const focus = useReview((s) => s.focus);
+  const sk = review ? scopeKey(review.scope) : "";
+  const path = target.path;
+  const mine = useCallback(
+    (e: Pick<ReviewEditor, "root" | "scope" | "path">) => !!review && rootKey(e.root) === rootKey(review.root) && scopeKey(e.scope) === sk && e.path === path,
+    [review, sk, path],
+  );
+  const comments = useMemo(() => (review ? allComments.filter((c) => scopeKey(c.scope) === sk && c.path === path) : []), [allComments, review, sk, path]);
+  /** the lines of each side that the diff shows */
+  const sideLines = useMemo(() => {
+    const old: (SideLine & { type: DiffLine["type"] })[] = [];
+    const nw: (SideLine & { type: DiffLine["type"] })[] = [];
+    for (const hk of file.hunks)
+      for (const l of hk.lines) {
+        if (l.oldNo !== null) old.push({ no: l.oldNo, text: l.text, type: l.type });
+        if (l.newNo !== null) nw.push({ no: l.newNo, text: l.text, type: l.type });
+      }
+    return { old, new: nw };
+  }, [file]);
+  const placement = useMemo(() => {
+    const shown = { old: new Set(sideLines.old.map((l) => l.no)), new: new Set(sideLines.new.map((l) => l.no)) };
+    const at = new Map<string, NoteItem[]>();
+    const top: NoteItem[] = [];
+    const marked = new Set<string>();
+    const moves: { id: string; start: number; end: number }[] = [];
+    const put = (side: ReviewSide, end: number, item: NoteItem) => {
+      if (!shown[side].has(end)) return void top.push(item);
+      const k = `${side}:${end}`;
+      const list = at.get(k);
+      if (list) list.push(item);
+      else at.set(k, [item]);
+    };
+    const editing = editor && mine(editor) ? editor : null;
+    for (const c of comments) {
+      const r = relocate(c, sideLines[c.side], range !== "hunks");
+      if ("lost" in r) {
+        if (editing?.id !== c.id) top.push({ kind: "comment", c, lost: r.lost });
+        continue;
+      }
+      if (r.start !== c.start || r.end !== c.end) moves.push({ id: c.id, ...r });
+      for (let n = r.start; n <= r.end; n++) marked.add(`${c.side}:${n}`);
+      if (editing?.id !== c.id) put(c.side, r.end, { kind: "comment", c });
+    }
+    for (const [k, d] of Object.entries(drafts)) {
+      if (!mine(d.editor) || (editing && draftKey(editing) === k)) continue;
+      put(d.editor.side, d.editor.end, { kind: "draft", d, key: k });
+    }
+    if (editing) put(editing.side, editing.end, { kind: "editor", e: editing });
+    return { at, top, marked, moves, editing };
+  }, [comments, sideLines, drafts, editor, mine, range]);
+  const relocateComments = useReview((s) => s.relocate);
+  useEffect(() => {
+    if (review && placement.moves.length) relocateComments(review.root, placement.moves);
+  }, [review, placement.moves, relocateComments]);
+
   const rows = useMemo(() => {
     const out: Row[] = [];
+    const { at, top } = placement;
+    if (top.length) out.push({ k: "note", id: "top", old: null, new: { items: top }, top: true });
+    const note = (oldKey: string | null, newKey: string | null) => {
+      const o = oldKey ? at.get(oldKey) : undefined;
+      const n = newKey ? at.get(newKey) : undefined;
+      if (o || n) out.push({ k: "note", id: `${oldKey ?? ""}|${newKey ?? ""}`, old: o ? { items: o } : null, new: n ? { items: n } : null });
+    };
     file.hunks.forEach((hunk, h) => {
       if (range === "hunks" || file.hunks.length > 1) out.push({ k: "hunk", h });
       if (layout === "split") {
-        for (const p of splitPairs(hunk.lines)) out.push({ k: "pair", h, l: p.left, r: p.right });
+        for (const p of splitPairs(hunk.lines)) {
+          out.push({ k: "pair", h, l: p.left, r: p.right });
+          const left = p.left >= 0 ? hunk.lines[p.left] : null;
+          const right = p.right >= 0 ? hunk.lines[p.right] : null;
+          note(left?.oldNo != null ? `old:${left.oldNo}` : null, right?.newNo != null ? `new:${right.newNo}` : null);
+        }
       } else {
-        hunk.lines.forEach((_, i) => out.push({ k: "line", h, i }));
+        hunk.lines.forEach((l, i) => {
+          out.push({ k: "line", h, i });
+          note(l.oldNo !== null && l.type !== "add" ? `old:${l.oldNo}` : null, l.newNo !== null ? `new:${l.newNo}` : null);
+        });
       }
     });
     return out;
-  }, [file, layout, range]);
+  }, [file, layout, range, placement]);
 
   // ⌘A / Ctrl+A after a click in a pane selects all of its code (every row, not only the rendered ones)
   const paneText = (which: "old" | "new" | "unified") => () => {
     const out: string[] = [];
     for (const r of rows) {
+      if (r.k === "note" || r.k === "hunk") continue;
       if (r.k === "line") out.push(file.hunks[r.h].lines[r.i].text);
       else if (r.k === "pair") {
         const idx = which === "old" ? r.l : r.r;
@@ -350,12 +479,28 @@ function DiffRows({
   const [allNew, newRef] = useCodeSelectAll(paneText("new"), paneNew);
 
   const hunkH = range === "hunks" ? HUNK_ROW_H : lineH;
-  const offsets = useMemo(() => prefixOffsets(rows.length, (i) => (rows[i].k === "hunk" ? hunkH : lineH)), [rows, hunkH, lineH]);
+  const [noteH, reportNoteH] = useNoteHeight();
+  const split = layout === "split";
+  const noteHeight = useCallback(
+    (r: Extract<Row, { k: "note" }>) => {
+      const one = (pane: string, th: Thread | null) => (th ? (noteH[`${r.id}${pane}`] ?? estimateNote(th.items)) : 0);
+      if (!split) return noteH[r.id] ?? estimateNote([...(r.old?.items ?? []), ...(r.new?.items ?? [])]);
+      return Math.max(one(":old", r.old), one(":new", r.new));
+    },
+    [noteH, split],
+  );
+  const offsets = useMemo(
+    () => prefixOffsets(rows.length, (i) => {
+      const r = rows[i];
+      return r.k === "hunk" ? hunkH : r.k === "note" ? noteHeight(r) : lineH;
+    }),
+    [rows, hunkH, lineH, noteHeight],
+  );
 
   const isChange = useCallback(
     (i: number) => {
       const r = rows[i];
-      if (r.k === "hunk") return false;
+      if (r.k === "hunk" || r.k === "note") return false;
       const ls = file.hunks[r.h].lines;
       if (r.k === "line") return ls[r.i].type !== "ctx";
       return r.l < 0 || r.r < 0 || ls[r.l].type !== "ctx";
@@ -390,6 +535,10 @@ function DiffRows({
         for (const x of starts) if (targetY(x) < top - 1) found = x;
         if (found !== undefined) handle.current?.scrollToY(targetY(found));
       },
+      changes: () => {
+        const base = handle.current?.base() ?? 0;
+        return starts.map((x) => base + offsets[x]);
+      },
       line: () => {
         const sel = selRef.current;
         if (sel.size) {
@@ -397,8 +546,11 @@ function DiffRows({
           return newSideLine(file.hunks[h], Math.min(...sel.get(h)!));
         }
         if (rows.length === 0) return null;
-        // the first row in view (a hunk header stands for the hunk's first line)
-        const r = rows[rowAt(offsets, rows.length, handle.current?.scrollTop() ?? 0)];
+        // the first row in view (a hunk header stands for the hunk's first line; a comment row for the next line)
+        let at = rowAt(offsets, rows.length, handle.current?.scrollTop() ?? 0);
+        while (at < rows.length - 1 && rows[at].k === "note") at++;
+        const r = rows[at];
+        if (r.k === "note") return null;
         if (r.k === "hunk") return newSideLine(file.hunks[r.h], 0);
         if (r.k === "line") return newSideLine(file.hunks[r.h], r.i);
         return newSideLine(file.hunks[r.h], r.r >= 0 ? r.r : r.l);
@@ -413,14 +565,116 @@ function DiffRows({
   const jumped = useRef<string>("");
   useEffect(() => {
     const key = `${layout}:${range}`;
-    if (range === "hunks" || jumped.current === key || starts.length === 0) return;
+    // embedded: the shared scroller belongs to all files, it must not jump to this one
+    if (embed || range === "hunks" || jumped.current === key || starts.length === 0) return;
     jumped.current = key;
     const id = requestAnimationFrame(() => {
       const vh = handle.current?.viewH() ?? 600;
       handle.current?.scrollToY(Math.max(0, offsets[starts[0]] - vh / 4));
     });
     return () => cancelAnimationFrame(id);
-  }, [layout, range, starts, offsets]);
+  }, [layout, range, starts, offsets, embed]);
+
+  // ---- comments: jump to one (from the comments drawer), drag "+" over lines to comment on a range
+  useEffect(() => {
+    // (a file that takes long to load still gets the jump, a stale request doesn't)
+    if (!focus || Date.now() - focus.at > 20000) return;
+    const idx = rows.findIndex(
+      (r) => r.k === "note" && [...(r.old?.items ?? []), ...(r.new?.items ?? [])].some((it) => it.kind === "comment" && it.c.id === focus.id),
+    );
+    if (idx < 0) return;
+    // after the all-files view scrolled to this file (parents' effects run after this one); the request is
+    // consumed only once the scroll happened (clearing it first would re-run this effect and cancel the frame)
+    const id = requestAnimationFrame(() => {
+      const vh = handle.current?.viewH() ?? 600;
+      handle.current?.scrollToY(Math.max(0, offsets[idx] - vh / 3));
+      if (useReview.getState().focus === focus) useReview.setState({ focus: null });
+    });
+    return () => cancelAnimationFrame(id);
+  }, [focus, rows, offsets]);
+
+  const [drag, setDrag] = useState<{ h: number; side: ReviewSide; a: number; b: number } | null>(null);
+  const dragRef = useRef(drag);
+  dragRef.current = drag;
+  const openEditor = (side: ReviewSide, start: number, end: number) => {
+    if (!review) return;
+    const lines = sideLines[side];
+    // a comment keeps at most MAX_SNAP lines of code: a longer drag is cut there, so the range saved is the
+    // range whose code is kept
+    end = Math.min(end, start + MAX_SNAP - 1);
+    const range = lines.filter((l) => l.no >= start && l.no <= end);
+    if (!range.length) return;
+    // a sensitive file (.env, keys …): no code in the editor, drafts or the comment
+    const code = !isSensitiveComment({ path: target.path, oldPath: target.oldPath ?? null });
+    useReview.getState().open({
+      root: review.root,
+      scope: review.scope,
+      path: target.path,
+      oldPath: target.oldPath ?? null,
+      side,
+      kind: side === "new" ? "new" : range.every((l) => l.type === "del") ? "del" : "old",
+      start,
+      end,
+      snap: code ? range.map((l) => l.text) : [],
+      before: code ? lines.filter((l) => l.no >= start - 3 && l.no < start).map((l) => l.text) : [],
+      after: code ? lines.filter((l) => l.no > end && l.no <= end + 3).map((l) => l.text) : [],
+    });
+  };
+  const openEditorRef = useRef(openEditor);
+  openEditorRef.current = openEditor;
+  const dragging = drag !== null;
+  useEffect(() => {
+    if (!dragging) return;
+    // the range grows over lines of the same side of the same hunk of this file only
+    const move = (e: globalThis.MouseEvent) => {
+      const el = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>("[data-cl]");
+      const p = el?.dataset.cl?.split("|");
+      const d = dragRef.current;
+      if (!p || !d || p[0] !== uid || Number(p[1]) !== d.h || p[2] !== d.side) return;
+      const no = Number(p[3]);
+      if (no !== d.b) setDrag({ ...d, b: no });
+    };
+    const up = () => {
+      const d = dragRef.current;
+      setDrag(null);
+      if (d) openEditorRef.current(d.side, Math.min(d.a, d.b), Math.max(d.a, d.b));
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+    return () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+  }, [dragging, uid]);
+  const startDrag = (h: number, side: ReviewSide, no: number) => (e: MouseEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setDrag({ h, side, a: no, b: no });
+  };
+  /** commented / being-commented state of a line of `side` */
+  const lineMark = (side: ReviewSide, no: number | null): string => {
+    if (no === null || !review) return "";
+    const ed = placement.editing;
+    const pending =
+      (drag && drag.side === side && no >= Math.min(drag.a, drag.b) && no <= Math.max(drag.a, drag.b)) ||
+      (ed && ed.side === side && no >= ed.start && no <= ed.end);
+    return (pending ? " dv-cpending" : "") + (placement.marked.has(`${side}:${no}`) ? " dv-commented" : "");
+  };
+  const addBtn = (h: number, side: ReviewSide, no: number | null) =>
+    review && no !== null ? (
+      <button type="button" className="dv-cbtn" tabIndex={-1} title={tr("addComment")} aria-label={tr("addComment")} onMouseDown={startDrag(h, side, no)}>
+        +
+      </button>
+    ) : null;
+  const noteRow = (r: Extract<Row, { k: "note" }>, key: string, pane?: "old" | "new") => {
+    const items = pane ? (pane === "old" ? r.old : r.new)?.items : [...(r.old?.items ?? []), ...(r.new?.items ?? [])];
+    return (
+      <div key={key} className={`dv-row dv-note-row${items?.length ? "" : " dv-note-empty"}`} style={{ height: noteHeight(r) }}>
+        {items?.length ? <NoteThread id={pane ? `${r.id}:${pane}` : r.id} root={review?.root ?? root} items={items} onHeight={reportNoteH} /> : null}
+      </div>
+    );
+  };
 
   // ---- highlighting
   const sides = useMemo(() => buildSides(file.hunks), [file]);
@@ -592,7 +846,8 @@ function DiffRows({
       offsets={offsets}
       count={rows.length}
       handle={handle}
-      changes={changes}
+      changes={embed ? undefined : changes}
+      embed={embed}
       className={`dv-body dv-layout-${layout} dv-range-${range}${showWs ? " dv-showws" : ""}`}
     >
       {({ first, last, offsetY }) => {
@@ -604,15 +859,21 @@ function DiffRows({
                 {slice.map((r, k) => {
                   const key = String(first + k);
                   if (r.k === "hunk") return renderHunkRow(r.h, key);
+                  if (r.k === "note") return noteRow(r, key);
                   if (r.k !== "line") return null;
                   const l = file.hunks[r.h].lines[r.i];
                   const selected = !!selMap.get(r.h)?.has(r.i);
                   const selectable = staging && l.type !== "ctx";
+                  // unified: deleted lines are commented on the old side, the others on the new side
+                  const cside: ReviewSide = l.type === "del" ? "old" : "new";
+                  const cno = cside === "old" ? l.oldNo : l.newNo;
+                  const marks = lineMark(cside, cno) + (l.type === "ctx" ? lineMark("old", l.oldNo) : "");
                   return (
                     <div
                       key={key}
-                      className={`dv-row dv-${l.type}${selected ? " dv-selected" : ""}`}
+                      className={`dv-row dv-${l.type}${selected ? " dv-selected" : ""}${marks}`}
                       style={{ height: lineH }}
+                      data-cl={review && cno !== null ? `${uid}|${r.h}|${cside}|${cno}` : undefined}
                     >
                       <div
                         className={`dv-gutter${selectable ? " dv-selectable" : ""}`}
@@ -622,6 +883,7 @@ function DiffRows({
                         <span className="dv-ln" style={{ width: dims.lnW }}>{l.oldNo ?? ""}</span>
                         <span className="dv-ln" style={{ width: dims.lnW }}>{l.newNo ?? ""}</span>
                         <span className="dv-mark">{l.type === "add" ? "+" : l.type === "del" ? "-" : ""}</span>
+                        {addBtn(r.h, cside, cno)}
                       </div>
                       <div className="dv-code">
                         <Code
@@ -650,6 +912,7 @@ function DiffRows({
               {slice.map((r, k) => {
                 const key = String(first + k);
                 if (r.k === "hunk") return renderHunkRow(r.h, key, which);
+                if (r.k === "note") return noteRow(r, key, which);
                 if (r.k !== "pair") return null;
                 const idx = which === "old" ? r.l : r.r;
                 if (idx < 0) return <div key={key} className="dv-row dv-filler" style={{ height: lineH }} />;
@@ -658,7 +921,12 @@ function DiffRows({
                 const selected = !!selMap.get(r.h)?.has(idx);
                 const selectable = staging && l.type !== "ctx";
                 return (
-                  <div key={key} className={`dv-row dv-${l.type}${selected ? " dv-selected" : ""}`} style={{ height: lineH }}>
+                  <div
+                    key={key}
+                    className={`dv-row dv-${l.type}${selected ? " dv-selected" : ""}${lineMark(which, no)}`}
+                    style={{ height: lineH }}
+                    data-cl={review && no !== null ? `${uid}|${r.h}|${which}|${no}` : undefined}
+                  >
                     <div
                       className={`dv-gutter${selectable ? " dv-selectable" : ""}`}
                       onMouseDown={selectable ? gutterClick(r.h, idx) : undefined}
@@ -666,6 +934,7 @@ function DiffRows({
                     >
                       <span className="dv-ln" style={{ width: dims.lnW }}>{no ?? ""}</span>
                       <span className="dv-mark">{l.type === "add" ? "+" : l.type === "del" ? "-" : ""}</span>
+                      {addBtn(r.h, which, no)}
                     </div>
                     <div className="dv-code">
                       <Code

@@ -16,9 +16,24 @@ export interface VRange {
 }
 
 export interface VirtualHandle {
+  /** scroll so that row-space `y` is at the top of the view */
   scrollToY: (y: number) => void;
+  /** row-space y at the top of the view */
   scrollTop: () => number;
   viewH: () => number;
+  /** embedded: where row-space 0 is in the shared scroller's content (0 when not embedded) */
+  base: () => number;
+}
+
+/**
+ * Embedded mode (the "All files" diff): many scrollers' rows share one outer scrolling element. Each
+ * keeps a sticky viewport inside its own block, below the sticky file header, and renders the rows that
+ * the outer element's visible part covers.
+ */
+export interface EmbedScroll {
+  el: HTMLElement;
+  /** px at the top of `el` covered by sticky headers */
+  stickyTop: number;
 }
 
 const OVERSCAN = 8;
@@ -46,6 +61,27 @@ export function prefixOffsets(count: number, height: (i: number) => number): Flo
 }
 
 export function VirtualScroller({
+  offsets,
+  count,
+  handle,
+  className,
+  changes,
+  embed,
+  children,
+}: {
+  offsets: ArrayLike<number>;
+  count: number;
+  handle?: RefObject<VirtualHandle | null>;
+  className?: string;
+  changes?: { offsets: readonly number[]; label: (index: number) => string };
+  embed?: EmbedScroll;
+  children: (r: VRange) => ReactNode;
+}) {
+  if (embed) return <EmbeddedScroller offsets={offsets} count={count} handle={handle} className={className} embed={embed}>{children}</EmbeddedScroller>;
+  return <OwnScroller offsets={offsets} count={count} handle={handle} className={className} changes={changes}>{children}</OwnScroller>;
+}
+
+function OwnScroller({
   offsets,
   count,
   handle,
@@ -103,6 +139,7 @@ export function VirtualScroller({
       },
       scrollTop: () => top,
       viewH: () => viewH,
+      base: () => 0,
     };
   });
 
@@ -155,6 +192,95 @@ export function VirtualScroller({
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+function EmbeddedScroller({
+  offsets,
+  count,
+  handle,
+  className,
+  embed,
+  children,
+}: {
+  offsets: ArrayLike<number>;
+  count: number;
+  handle?: RefObject<VirtualHandle | null>;
+  className?: string;
+  embed: EmbedScroll;
+  children: (r: VRange) => ReactNode;
+}) {
+  const content = useRef<HTMLDivElement>(null);
+  const total = offsets[count] ?? 0;
+  const contentH = total + BOTTOM_PAD;
+  // top: row-space y at the top of the sticky viewport; shown: the block is within the visible part
+  const [view, setView] = useState({ top: 0, viewH: 0, shown: false, base: 0 });
+  const raf = useRef(0);
+  const { el, stickyTop } = embed;
+
+  const measure = useCallback(() => {
+    const c = content.current;
+    if (!c) return;
+    const er = el.getBoundingClientRect();
+    const cr = c.getBoundingClientRect();
+    const base = cr.top - er.top + el.scrollTop;
+    const viewH = Math.max(0, Math.min(el.clientHeight - stickyTop, contentH));
+    const top = Math.min(Math.max(0, el.scrollTop + stickyTop - base), Math.max(0, contentH - viewH));
+    const shown = cr.bottom > er.top + stickyTop && cr.top < er.bottom;
+    setView((v) => (v.top === top && v.viewH === viewH && v.shown === shown && v.base === base ? v : { top, viewH, shown, base }));
+  }, [el, stickyTop, contentH]);
+
+  useLayoutEffect(() => {
+    measure();
+    const onScroll = () => {
+      cancelAnimationFrame(raf.current);
+      raf.current = requestAnimationFrame(measure);
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    const ro = new ResizeObserver(onScroll);
+    ro.observe(el);
+    if (content.current) ro.observe(content.current);
+    // moved into / out of view without a scroll or a size change of its own (a file above was folded)
+    const io = new IntersectionObserver(onScroll, { root: el });
+    if (content.current) io.observe(content.current);
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      ro.disconnect();
+      io.disconnect();
+      cancelAnimationFrame(raf.current);
+    };
+  }, [el, measure]);
+
+  useEffect(() => {
+    if (!handle) return;
+    handle.current = {
+      scrollToY: (y) => {
+        const c = content.current;
+        if (!c) return;
+        const base = c.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+        el.scrollTop = Math.max(0, base + y - stickyTop);
+      },
+      scrollTop: () => view.top,
+      viewH: () => view.viewH,
+      base: () => view.base,
+    };
+  });
+
+  let first = 0;
+  let last = 0;
+  if (count > 0 && view.shown) {
+    first = Math.max(0, rowAt(offsets, count, view.top) - OVERSCAN);
+    last = Math.min(count, rowAt(offsets, count, view.top + view.viewH) + 1 + OVERSCAN);
+  }
+  const offsetY = count > 0 ? offsets[first] - view.top : 0;
+  return (
+    <div className={`vs-embedded ${className ?? ""}`}>
+      <div className="vs-content" ref={content} style={{ height: contentH }}>
+        <div className="vs-viewport" style={{ height: view.viewH, top: stickyTop }}>
+          {children({ first, last, offsetY, viewH: view.viewH })}
+        </div>
+      </div>
     </div>
   );
 }

@@ -47,3 +47,29 @@ export function compactTree<T>(nodes: TreeNode<T>[]): TreeNode<T>[] {
     return { ...cur, children: compactTree(cur.children) };
   });
 }
+
+/** Items in the order a (compacted) file tree lists them: depth first, folders before files. */
+export function treeOrder<T>(items: readonly T[], getPath: (t: T) => string): T[] {
+  const out: T[] = [];
+  const walk = (nodes: TreeNode<T>[]) => {
+    for (const n of nodes) {
+      if (n.item !== undefined) out.push(n.item);
+      else walk(n.children);
+    }
+  };
+  walk(compactTree(buildTree([...items], getPath)));
+  return out;
+}
+
+/** Items grouped by folder (folders sorted by name, items keep their order inside one): the PR / compare lists. */
+export function dirGroupOrder<T>(items: readonly T[], getPath: (t: T) => string): T[] {
+  const groups = new Map<string, T[]>();
+  for (const it of items) {
+    const p = getPath(it);
+    const k = p.slice(0, p.lastIndexOf("/") + 1).replace(/\/$/, "") || "/";
+    const g = groups.get(k);
+    if (g) g.push(it);
+    else groups.set(k, [it]);
+  }
+  return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).flatMap(([, g]) => g);
+}

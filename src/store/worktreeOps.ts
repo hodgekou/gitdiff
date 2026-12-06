@@ -208,6 +208,7 @@ export async function removeWorktree(root: string, wt: WorktreeInfo): Promise<bo
         return false;
       }
     }
+    forgetComments(wt.path);
     const open = tabOf(wt.path);
     // the directory is gone: the tab goes with it, without a question that could keep it
     if (open) await ops.closeTab(open, true);
@@ -269,7 +270,24 @@ export async function pruneWorktrees(root: string): Promise<boolean> {
   }
   const ok = await confirmDialog({ title: m.t("pruneTitle"), message: m.t("pruneMsg", { n }), okText: m.t("pruneOk") });
   if (!ok) return false;
-  return simple(root, () => git.action(runnerFor(root), { type: "worktreePrune" }), m.t("pruned", { n }));
+  return prune(root);
+}
+
+/** `git worktree prune`; the comments of the worktrees it cleared go with them. */
+async function prune(root: string): Promise<boolean> {
+  const gone = worktreesOf(root).filter((w) => w.prunable).map((w) => w.path);
+  const n = gone.length;
+  const ok = await simple(root, () => git.action(runnerFor(root), { type: "worktreePrune" }), m.t("pruned", { n }));
+  if (!ok) return ok;
+  // only the worktrees git really dropped (a folder that came back in the meantime is kept by git)
+  try {
+    await repos().refreshState(root);
+  } catch {
+    return ok;
+  }
+  const left = worktreesOf(root);
+  for (const p of gone) if (!left.some((w) => samePath(w.path, p))) forgetComments(p);
+  return ok;
 }
 
 /** A worktree whose directory is gone: recreate it from its branch, or clean up git's entry. */
@@ -285,8 +303,7 @@ export async function missingWorktree(root: string, wt: WorktreeInfo): Promise<v
     ],
   });
   if (choice === "prune") {
-    const n = worktreesOf(root).filter((w) => w.prunable).length;
-    await simple(root, () => git.action(runnerFor(root), { type: "worktreePrune" }), m.t("pruned", { n }));
+    await prune(root);
   } else if (choice === "recreate" && branch) {
     await recreateWorktree(root, wt, branch);
   }
@@ -310,4 +327,9 @@ export async function recreateWorktree(root: string, wt: WorktreeInfo, branch = 
   );
   if (ok) await useRepos.getState().openRepo(created || wt.path);
   return ok;
+}
+
+/** The line comments of a removed worktree go with it (loaded lazily: the review store imports the PR stores). */
+export function forgetComments(path: string) {
+  void import("./review").then((r) => r.useReview.getState().forgetRoot(path)).catch(() => {});
 }

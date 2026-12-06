@@ -5,8 +5,9 @@ import { common } from "./locales/common.ts";
 import { m as lib } from "./locales/lib.ts";
 import { m as ops } from "./locales/ops.ts";
 import { m as shortcuts } from "./locales/shortcuts.ts";
+import { m as review } from "./locales/review.ts";
 
-const tables = { common, lib, ops, shortcuts };
+const tables = { common, lib, ops, shortcuts, review };
 const params = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((x) => x[1]).sort();
 
 for (const [name, msgs] of Object.entries(tables)) {

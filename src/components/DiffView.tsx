@@ -13,8 +13,11 @@ import {
   Columns2,
   Ellipsis,
   Maximize,
+  File as FileIcon,
   FileDiff,
+  Files,
   FileText,
+  MessageSquare,
   FoldVertical,
   History as HistoryIcon,
   Rows3,
@@ -40,7 +43,13 @@ import { isImeKey } from "../lib/keys";
 import { withOldPaths } from "../lib/paths";
 import { useT } from "../i18n";
 import { m } from "../i18n/locales/diff";
-import DiffBody, { targetKey, type DiffNav } from "./diff/DiffBody";
+import DiffBody, { targetKey, type DiffNav, type ReviewTarget } from "./diff/DiffBody";
+import AllFilesView, { type FileNav } from "./diff/AllFilesView";
+import ReviewDrawer from "./diff/ReviewDrawer";
+import { findEntry, useDiffList, type DiffList, type DiffListEntry } from "../store/diffList";
+import { scopeOfTarget, useReview, useRootComments } from "../store/review";
+import { scopeKey, scopeLabel, type ReviewComment } from "../lib/review";
+import { m as rm } from "../i18n/locales/review";
 import FileView, { splitLines } from "./diff/FileView";
 import ConflictView, { conflictSides, describeConflict, useOperation } from "./diff/ConflictView";
 import BlameView from "./diff/BlameView";
@@ -75,9 +84,9 @@ const RANGES: { value: DiffRange; label: MsgKey; tip: MsgKey; icon: typeof Rows3
  */
 type Tier = "full" | "labels" | "icons" | "tiny";
 function tierFor(width: number): Tier {
-  if (width >= 868) return "full";
-  if (width >= 644) return "labels";
-  if (width >= 416) return "icons";
+  if (width >= 1060) return "full";
+  if (width >= 780) return "labels";
+  if (width >= 480) return "icons";
   return "tiny";
 }
 
@@ -131,10 +140,20 @@ export default function DiffView(zenControls: ZenControls) {
     const r = s.active ? s.repos[s.active] : null;
     return r && r.center.kind === "diff" ? r.center.target : null;
   });
+  const diffScope = useSettings((s) => s.diffScope);
+  const list = useDiffList(root ?? "");
   if (!root || !target) return <div className="empty">{t("noFile")}</div>;
+  // "All files" needs the right panel's list; the open file changes while scrolling, so the view is keyed
+  // by the list then
+  // (a conflicted file is never listed: it opens on its own in the conflict view)
+  const all = diffScope === "all" && !!list && list.entries.length > 0 && !(target.status === "U" && !findEntry(list, target));
   // keyed per repo + file: the File / Blame / History mode must not leak to another tab or file
-  return <DiffViewInner key={root + "\u0000" + targetKey(target)} root={root} target={target} {...zenControls} />;
+  const key = all ? `${root}\u0000all\u0000${list.key}` : root + "\u0000" + targetKey(target);
+  return <DiffViewInner key={key} root={root} target={target} list={list} all={all} {...zenControls} />;
 }
+
+/** View to start in after leaving "All files" for File / Blame / History (the view is re-mounted). */
+let nextView: View | null = null;
 
 /**
  * The target with its status refreshed from the live repo status: e.g. an untracked file ("?") becomes
@@ -160,8 +179,16 @@ function liveTarget(
   return { target: { ...target, status: hit.status, oldPath: hit.oldPath ?? target.oldPath ?? null }, gone: false, conflict: null, submodule };
 }
 
-function DiffViewInner({ root, target: selected, zen, toggleZen }: { root: string; target: DiffTarget } & ZenControls) {
+function DiffViewInner({
+  root,
+  target: selected,
+  list,
+  all,
+  zen,
+  toggleZen,
+}: { root: string; target: DiffTarget; list: DiffList | null; all: boolean } & ZenControls) {
   const t = useT(m);
+  const tr = useT(rm);
   const zoom = useSettings((s) => s.zoom);
   const status = useRepos((s) => s.repos[root]?.status ?? null);
   const live = useMemo(() => liveTarget(selected, status), [selected, status]);
@@ -180,7 +207,15 @@ function DiffViewInner({ root, target: selected, zen, toggleZen }: { root: strin
   const conflictDesc = conflict ? describeConflict(conflict.xy, conflictSides(operation)) : null;
   // the last loaded diff was not valid UTF-8 (reported by DiffBody)
   const [lossy, setLossy] = useState(false);
-  const [view, setView] = useState<View>("diff");
+  const [view, setView] = useState<View>(() => {
+    const v = nextView ?? "diff";
+    nextView = null;
+    return v;
+  });
+  const fileNavRef = useRef<FileNav | null>(null);
+  const openDiff = useRepos((s) => s.openDiff);
+  const entry = useMemo(() => findEntry(list, selected), [list, selected]);
+  const drawerOpen = useReview((s) => s.drawerOpen);
   const [acting, setActing] = useState(false);
   const navRef = useRef<DiffNav | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -216,8 +251,15 @@ function DiffViewInner({ root, target: selected, zen, toggleZen }: { root: strin
       if (document.querySelector(".dialog-backdrop, .pr-modal-backdrop, .menu")) return;
       if (e.key === "Escape") {
         if (e.repeat) return;
-        if (zen) toggleZen();
+        // one layer at a time: comments drawer, Zen, the diff
+        if (useReview.getState().drawerOpen) useReview.getState().setDrawer(false);
+        else if (zen) toggleZen();
         else closeDiff(root);
+        return;
+      }
+      if ((e.key === "]" || e.key === "[") && !e.altKey && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        fileStepRef.current(e.key === "]" ? 1 : -1);
         return;
       }
       if ((e.key === "f" || e.key === "F") && !e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
@@ -238,6 +280,60 @@ function DiffViewInner({ root, target: selected, zen, toggleZen }: { root: strin
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [root, closeDiff, zen, toggleZen]);
+
+  // ] / [: next / previous file of the list (all files: scroll there)
+  const fileStep = (d: 1 | -1) => {
+    if (all) {
+      if (d > 0) fileNavRef.current?.next();
+      else fileNavRef.current?.prev();
+      return;
+    }
+    if (!list || !entry) return;
+    const i = list.entries.indexOf(entry) + d;
+    if (i >= 0 && i < list.entries.length) openDiff(root, list.entries[i].target);
+  };
+  const fileStepRef = useRef(fileStep);
+  fileStepRef.current = fileStep;
+  const setScope = (scope: "file" | "all") => {
+    if (scope === "all") setView("diff");
+    set({ diffScope: scope });
+  };
+  /** in "All files", File / Blame / History open the current file on its own */
+  const pickView = (v: View) => {
+    if (all && v !== "diff") {
+      nextView = v;
+      set({ diffScope: "file" });
+      return;
+    }
+    setView(v);
+  };
+
+  // ---- line comments: the scope(s) shown, the toolbar count, jumps from the drawer
+  const review = useMemo<ReviewTarget>(() => ({ root, scope: scopeOfTarget(root, target) }), [root, targetKey(target)]);
+  const scopes = useMemo(() => {
+    const keys = list && (all || entry) ? list.entries.map((e) => scopeKey(scopeOfTarget(root, e.target))) : [scopeKey(review.scope)];
+    return [...new Set(keys)];
+  }, [list, all, entry, root, review]);
+  const rootComments = useRootComments(root);
+  const scopeCount = useMemo(() => rootComments.filter((c) => scopes.includes(scopeKey(c.scope))).length, [rootComments, scopes]);
+  const jumpTo = (c: ReviewComment) => {
+    const k = scopeKey(c.scope);
+    const hit = list?.entries.find((e) => e.target.path === c.path && scopeKey(scopeOfTarget(root, e.target)) === k);
+    // comments are in the diff: File / Blame / History show none
+    if (hit) {
+      setView("diff");
+      openDiff(root, hit.target);
+      useReview.getState().jump(c.id);
+    } else if (!all && target.path === c.path && scopeKey(review.scope) === k) {
+      setView("diff");
+      useReview.getState().jump(c.id);
+    }
+    else if (scopes.includes(k)) toast.info(tr("jumpGone", { scope: scopeLabel(c.scope) }));
+    else toast.info(tr("jumpOther", { scope: scopeLabel(c.scope) }));
+  };
+  const onCurrent = (e: DiffListEntry) => openDiff(root, e.target);
+  const position = entry && list ? list.entries.indexOf(entry) : -1;
+  const canScope = !!list && (all || !!entry) && !conflict;
 
   // History is per file; blame of an untracked file is impossible (and of an unmerged one unreliable)
   useEffect(() => {
@@ -384,6 +480,12 @@ function DiffViewInner({ root, target: selected, zen, toggleZen }: { root: strin
       );
     }
     if (tiny) items.push({ label: t("zenMode"), icon: checkIcon(zen), onClick: toggleZen }, "sep");
+    if (tiny && canScope)
+      items.push(
+        { label: tr("scopeFile"), icon: checkIcon(!all), onClick: () => setScope("file") },
+        { label: tr("scopeAllFiles"), icon: checkIcon(all), onClick: () => setScope("all") },
+        "sep",
+      );
     if (tiny && showModes) items.push(...modeItems(), "sep");
     else if (tier === "full" && showModes) items.push(contextItem(), "sep");
     items.push(
@@ -409,7 +511,23 @@ function DiffViewInner({ root, target: selected, zen, toggleZen }: { root: strin
   const moreMenu = useMenuButton(moreItems);
 
   let body: ReactNode;
-  if (conflictView && conflict)
+  if (all && list)
+    body = (
+      <AllFilesView
+        root={root}
+        list={list}
+        current={selected}
+        status={status}
+        mode={diffMode}
+        showWs={showWhitespace}
+        ignoreWs={ignoreWhitespace}
+        refreshKey={statusTick}
+        navRef={navRef}
+        fileNavRef={fileNavRef}
+        onCurrent={onCurrent}
+      />
+    );
+  else if (conflictView && conflict)
     body = <ConflictView root={root} conflict={conflict} showWs={showWhitespace} refreshKey={refreshKey} navRef={navRef} />;
   else if (view === "file") body = <FileView root={root} target={target} showWs={showWhitespace} refreshKey={refreshKey} />;
   else if (view === "blame") body = <BlameView root={root} target={target} showWs={showWhitespace} refreshKey={refreshKey} />;
@@ -439,6 +557,7 @@ function DiffViewInner({ root, target: selected, zen, toggleZen }: { root: strin
         navRef={navRef}
         onClose={close}
         onLossy={setLossy}
+        review={review}
       />
     );
 
@@ -448,6 +567,21 @@ function DiffViewInner({ root, target: selected, zen, toggleZen }: { root: strin
   return (
     <div className={`dv dv-tier-${tier}`} ref={rootRef}>
       <div className="dv-header" data-tauri-drag-region={zen || undefined} style={zen && isMac ? { paddingLeft: 78 / zoom, minHeight: 38 / zoom } : undefined}>
+        {all && list ? (
+          <>
+            <div className="dv-path ellipsis" title={list.title}>
+              <span className="dv-name">{tr("allTitle")}</span>
+              <span className="muted">
+                {" · "}
+                {list.title}
+                {" · "}
+                {tr("allFiles", { n: list.entries.length })}
+              </span>
+            </div>
+            <span className="spacer" data-tauri-drag-region={zen || undefined} />
+          </>
+        ) : (
+          <>
         <span className={`st st-${target.status}`} title={t("statusTip", { status: target.status })}>
           {target.status}
         </span>
@@ -496,6 +630,8 @@ function DiffViewInner({ root, target: selected, zen, toggleZen }: { root: strin
             <span className="ellipsis">{t("unstageFile")}</span>
           </button>
         )}
+          </>
+        )}
         <button className="icon-btn dv-ibtn" title={t(zen ? "close" : "closeTip")} aria-label={t(zen ? "close" : "closeTip")} onClick={close}>
           <X size={16} />
         </button>
@@ -514,7 +650,7 @@ function DiffViewInner({ root, target: selected, zen, toggleZen }: { root: strin
                 aria-label={t(label)}
                 disabled={!!why}
                 title={why ?? (iconsOnly ? `${t(label)} · ${t(tip)}` : t(tip))}
-                onClick={() => setView(v)}
+                onClick={() => pickView(v)}
               >
                 <Icon size={15} />
                 {!iconsOnly && <span>{t(label)}</span>}
@@ -579,8 +715,26 @@ function DiffViewInner({ root, target: selected, zen, toggleZen }: { root: strin
           </div>
         )}
 
+        {canScope && !tiny && (
+          <div className="seg dv-seg" role="group" aria-label={tr("scopeGroup")}>
+            <button className={!all ? "active" : ""} aria-pressed={!all} aria-label={tr("scopeFile")} title={tr("scopeFileTip")} onClick={() => setScope("file")}>
+              <FileIcon size={15} />
+              {tier === "full" && <span>{tr("scopeFile")}</span>}
+            </button>
+            <button className={all ? "active" : ""} aria-pressed={all} aria-label={tr("scopeAllFiles")} title={tr("scopeAllTip")} onClick={() => setScope("all")}>
+              <Files size={15} />
+              {tier === "full" && <span>{tr("scopeAllFiles")}</span>}
+            </button>
+          </div>
+        )}
+
         <span className="spacer" />
 
+        {list && position >= 0 && tier === "full" && (
+          <span className="dv-pos" title={`${tr("prevFile")} · ${tr("nextFile")}`}>
+            {tr("position", { i: position + 1, n: list.entries.length })}
+          </span>
+        )}
         {!tiny && (
           <>
             <button
@@ -605,6 +759,17 @@ function DiffViewInner({ root, target: selected, zen, toggleZen }: { root: strin
           </>
         )}
         <button
+          className={`dv-tbtn dv-cbadge${scopeCount ? " dv-cbadge-has" : ""}${drawerOpen ? " dv-cbadge-on" : ""}`}
+          aria-pressed={drawerOpen}
+          onClick={() => useReview.getState().setDrawer(!drawerOpen)}
+          title={tr("commentsTip")}
+          aria-label={`${tr("commentsBtn")} ${scopeCount}`}
+        >
+          <MessageSquare size={15} />
+          {tier === "full" && <span>{tr("commentsBtn")}</span>}
+          {scopeCount > 0 && <span className="dv-cnum">{scopeCount}</span>}
+        </button>
+        <button
           className="dv-tbtn"
           disabled={!editor || ideBlocked}
           onClick={() => openInIde()}
@@ -627,7 +792,10 @@ function DiffViewInner({ root, target: selected, zen, toggleZen }: { root: strin
         </button>
       </div>
 
-      <div className="dv-main">{body}</div>
+      <div className="dv-main">
+        {body}
+        <ReviewDrawer root={root} scopes={scopes} onJump={jumpTo} />
+      </div>
     </div>
   );
 }

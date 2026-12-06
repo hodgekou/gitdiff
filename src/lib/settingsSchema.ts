@@ -24,6 +24,8 @@ export interface DiffMode {
   /** context lines around each hunk when range = "hunks" */
   context: number;
 }
+/** What the diff view shows: the open file, or all files of the right panel's list in one scroll. */
+export type DiffScope = "file" | "all";
 export const DIFF_CONTEXT_CHOICES = [3, 5, 10, 25] as const;
 export type PullMode = "ff-only" | "merge" | "rebase";
 
@@ -35,6 +37,8 @@ export interface Settings {
   diffLayout: DiffLayout;
   diffRange: DiffRange;
   diffContext: number;
+  /** diff view: one file at a time, or every file of the list in one scroll */
+  diffScope: DiffScope;
   showWhitespace: boolean;
   ignoreWhitespace: boolean;
   zoom: number; // 0.7 - 1.6
@@ -97,6 +101,7 @@ export const DEFAULTS: Settings = {
   diffLayout: "unified",
   diffRange: "hunks",
   diffContext: 3,
+  diffScope: "file",
   showWhitespace: false,
   ignoreWhitespace: false,
   zoom: 1,
@@ -267,6 +272,7 @@ export function migrateSettings(raw: unknown): Settings {
     diffRange: oneOf(p.diffRange, ["hunks", "full"], p.diffMode === "inline" ? "full" : d.diffRange),
     // at least 1: `git apply` refuses zero-context patches without --unidiff-zero (hunk / line staging)
     diffContext: num(p.diffContext, d.diffContext, 1, 100, true),
+    diffScope: oneOf(p.diffScope, ["file", "all"], d.diffScope),
     showWhitespace: bool(p.showWhitespace, d.showWhitespace),
     ignoreWhitespace: bool(p.ignoreWhitespace, d.ignoreWhitespace),
     zoom: Math.round(num(p.zoom, d.zoom, 0.7, 1.6) * 10) / 10,

@@ -11,6 +11,10 @@ import { showMenu, type MenuItem } from "../ui";
 import FileList, { PathTreeToggle } from "./FileList";
 import { fileItems } from "./fileMenu";
 import { changeCount } from "../graph/model";
+import { entryKey, usePublishDiffList, type DiffList, type DiffListEntry } from "../../store/diffList";
+import { useSettings } from "../../store/settings";
+import { treeOrder } from "../../lib/tree";
+import { m as rm } from "../../i18n/locales/review";
 import { useT } from "../../i18n";
 import { m } from "../../i18n/locales/panel";
 
@@ -167,6 +171,28 @@ export default function CommitDetail({ root, sha, isStash }: { root: string; sha
 
   const [subject, body] = useMemo(() => (detail ? splitMessage(detail.message) : ["", ""]), [detail]);
   const counts = useMemo(() => summarize([...(detail?.files ?? []), ...(detail?.untracked ?? [])]), [detail]);
+  // the diff view's "All files" mode shows exactly what this panel lists, in the same order
+  const listMode = useSettings((s) => s.fileListMode);
+  const published = useMemo<DiffList | null>(() => {
+    if (!detail || detail.sha !== sha) return null;
+    const order = (fs: FileChange[]) => (listMode === "tree" ? treeOrder(fs, (f) => f.path) : fs);
+    const parent = detail.parents[0] ?? null;
+    const entries: DiffListEntry[] = order(detail.files).map((f) => ({
+      key: entryKey("commit", f.path),
+      group: "commit",
+      target: { source: "commit", sha: detail.sha, parent, path: f.path, oldPath: f.oldPath, status: f.status },
+    }));
+    const u = detail.parents[2];
+    if (u && detail.untracked)
+      for (const f of order(detail.untracked))
+        entries.push({
+          key: entryKey("untracked", f.path),
+          group: "untracked",
+          target: { source: "commit", sha: u, parent: "EMPTY", path: f.path, oldPath: null, status: f.status === "?" ? "A" : f.status },
+        });
+    return { key: `commit:${detail.sha}`, title: isStash ? "stash" : rm.t("scopeCommit", { sha: shortSha(detail.sha) }), entries };
+  }, [detail, sha, listMode, isStash]);
+  usePublishDiffList(root, published);
 
   const header = (
     <div className="rp-header">

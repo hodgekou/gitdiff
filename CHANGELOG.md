@@ -4,6 +4,11 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- **All files in one scroll.** The diff toolbar switches between One file and All files. All files shows every file of the list on the right (working tree, commit, stash, pull request or tag comparison, in the list's order and filter) one after another, each with a sticky header: status, path, +/− counts, comment count, Stage / Unstage whole file, Viewed for pull requests, and a button to open it on its own. Files load as they scroll near, the file list follows the scroll, `]` / `[` move between files and ⌥↓ / ⌥↑ between changes across files. Viewed and generated files start folded. The choice is remembered.
+- **Line comments to copy for an AI.** Hover a line and click the + on its left (drag for several lines) to write a comment, in unified or split view, on new, deleted or old lines. Comments are kept on this computer per worktree and scope (unstaged, staged, a commit / pull request / comparison), follow their lines when the code above them changes, and say so when their code changed or isn't shown. The Comments drawer lists them, jumps to each, and copies them as Markdown for Claude Code, Codex or another AI tool, with the code each comment is about (never for sensitive files such as `.env` or `*.pem`). Esc keeps an unsaved comment as a draft. Removing a worktree removes its comments.
+
 ### Changed
 
 - The README and project website feature pull requests per gh account (with the parent / fork switch) and Settings › GitHub CLI, with screenshots in both languages.
