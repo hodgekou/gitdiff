@@ -4,6 +4,12 @@ All notable changes to GitDiff are recorded here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-14
+
+### Fixed
+
+- The toolbar shows only the active repository's branch picker when switching between open repositories.
+
 ## [0.11.1] - 2026-12-06
 
 ### Changed
@@ -274,7 +280,8 @@ The first release, for macOS (universal, Apple silicon and Intel) and Windows (x
 - A trust prompt before running git in a repository whose own configuration would start programs.
 - One-line install scripts for macOS (`scripts/install.sh`) and Windows (`scripts/install.ps1`) that check each download against the release's `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/hodgekou/gitdiff/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/hodgekou/gitdiff/compare/v0.11.1...v1.0.0
 [0.11.1]: https://github.com/hodgekou/gitdiff/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/hodgekou/gitdiff/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/hodgekou/gitdiff/compare/v0.9.1...v0.10.0
