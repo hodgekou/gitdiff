@@ -61,12 +61,12 @@ export default function Toolbar() {
   return (
     <>
       <div className="toolbar">
-        <div className="tb-left">
+        <div className="tb-left" key={root}>
           <RepoPicker root={root} />
           <ChevronRight size={18} className="tb-chevron" />
-          <BranchPicker key={root} root={root} />
+          <BranchPicker root={root} />
           <ChevronRight size={18} className="tb-chevron" />
-          <PushAccountPicker key={root} root={root} />
+          <PushAccountPicker root={root} />
         </div>
         <div className="tb-center">
           <Actions root={root} />
